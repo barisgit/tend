@@ -56,9 +56,9 @@ fn the_daemon_keeps_healthy_destinations_going_whatever_the_others_do() {
     assert!(text.contains("failed: wrong-password (1x)"), "{text}");
 }
 
-/// What the test waits for: both healthy destinations backed up at least twice, a forget
-/// removed the older snapshot, and each passed one check; the wrong password and the hang are recorded, and an overdue alert
-/// went out.
+/// What the test waits for: both healthy destinations backed up twice, a forget removed
+/// the older snapshot and each passed one check; the wrong password and the hang are
+/// recorded; an overdue alert went out.
 fn settled(sandbox: &Sandbox, status: &Value) -> bool {
     let healthy = ["good1", "good2"].iter().all(|name| {
         let log = sandbox.read("daemon.log");

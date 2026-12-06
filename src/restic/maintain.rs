@@ -173,18 +173,27 @@ fn check_result(run: &TaskRun) -> CheckResult {
             let (failure, cause) = failure(exit, &run.errors.0);
             // Only restic's own verdict about the data is damage; a check that never reached
             // it (network, lock, password command) is a failure to retry. A backend that
-            // dropped mid-read also ends in that verdict, so network errors rule damage out.
-            let verdict = run.errors.0.iter().any(|line| {
+            // dropped mid-read also ends in that verdict: when every error behind it is a
+            // network error, it is a network failure. Retries restic recovered from sit
+            // beside real errors and do not hide them.
+            let is_verdict = |line: &String| {
                 line.contains("repository contains errors")
                     || line.contains("repository is damaged")
-            });
-            let network = run.errors.0.iter().any(|line| is_network(line));
+            };
+            let verdict = run.errors.0.iter().any(is_verdict);
+            let mut causes = run
+                .errors
+                .0
+                .iter()
+                .filter(|line| !is_verdict(line))
+                .peekable();
+            let network = causes.peek().is_some() && causes.all(|line| is_network(line));
             if verdict && !network {
                 let first = run
                     .errors
                     .0
                     .iter()
-                    .find(|line| !line.starts_with("Fatal:"))
+                    .find(|line| !is_verdict(line) && !is_network(line))
                     .or(run.errors.0.first())
                     .map_or(cause, |line| first_line(line));
                 CheckResult::Damaged { cause: first }
@@ -277,6 +286,22 @@ mod tests {
                 }
             ),
             "a backend lost mid-read is not damage"
+        );
+        let flaky = run(
+            Some(1),
+            "",
+            &[
+                "Load(<data/1f>, 0, 0) returned error, retrying after 1s: dial tcp: i/o timeout",
+                "pack 2e: does not exist",
+                "Fatal: repository contains errors",
+            ],
+        );
+        assert_eq!(
+            check_result(&flaky),
+            CheckResult::Damaged {
+                cause: "pack 2e: does not exist".to_owned()
+            },
+            "damage found over a flaky link is still damage, named by its own error"
         );
         assert!(matches!(
             check_result(&run(Some(12), "", &[])),

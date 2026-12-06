@@ -96,8 +96,10 @@ Remove `/tmp/tend-try` when done.
 ### Run it under launchd
 
 The agent starts `tend daemon` at login and restarts it whenever it exits. It reads
-`~/.config/tend/config.star` and keeps state in `~/.local/state/tend`. macOS grants Full Disk
-Access per binary path, so the binary lives at a fixed path and rebuilds replace it there.
+`~/.config/tend/config.star`, keeps state in `~/.local/state/tend` and logs to
+`~/Library/Logs/tend.log`, which the daemon moves to `tend.log.1` once it passes 10 MiB.
+macOS grants Full Disk Access per binary path, so the binary lives at a fixed path and rebuilds
+replace it there.
 
 ```sh
 cargo build --release

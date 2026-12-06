@@ -9,6 +9,7 @@
 //! macOS notifications, at most daily per condition.
 
 mod children;
+mod log_rotation;
 mod notify;
 mod orphans;
 mod probes;
@@ -149,6 +150,11 @@ impl Daemon<'_> {
     /// One scheduling pass; problems are logged and alerted, never fatal (launchd would only
     /// restart into the same problem).
     fn pass(&mut self) {
+        match log_rotation::rotate(&self.locations.log_file, log_rotation::ROTATE_AT) {
+            Ok(true) => log("rotated the log: the previous one is tend.log.1"),
+            Ok(false) => {}
+            Err(e) => log(&format!("cannot rotate the log: {e}")),
+        }
         let now = Timestamp::now();
         let free = probes::free_bytes(&self.locations.home);
         let (alerts, config_loaded) = match config::load(self.locations) {

@@ -189,17 +189,52 @@ fn a_new_daemon_stops_the_workers_a_killed_daemon_left_behind() {
     );
 }
 
-/// Polls `probe` for 30 s; panics with the daemon's log if it never yields.
+/// Under launchd the daemon's stderr is `~/Library/Logs/tend.log`; once that passes 10 MiB
+/// the daemon moves it to `tend.log.1` and goes on logging into a fresh file.
+#[test]
+fn the_daemon_rotates_its_launchd_log() {
+    let sandbox = Sandbox::new();
+    sandbox.config("");
+    let log = "home/Library/Logs/tend.log";
+    let old = format!("old\n{}\n", "x".repeat(10 * 1024 * 1024));
+    write(&sandbox.path(log), &old);
+    let stderr = File::options()
+        .append(true)
+        .open(sandbox.path(log))
+        .unwrap();
+    let child = sandbox
+        .command(&["daemon", "--poll", "1"])
+        .env("HOME", sandbox.path("home"))
+        .stdout(stderr.try_clone().unwrap())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    let daemon = Daemon {
+        sandbox: &sandbox,
+        child,
+        log,
+    };
+    wait_for(&daemon, || daemon.log().contains("rotated").then_some(()));
+    let fresh = daemon.stop();
+    assert!(fresh.len() < 4096, "{}", &fresh[..200]);
+    assert!(fresh.contains("daemon stopped"), "{fresh}");
+    let rotated = sandbox.read("home/Library/Logs/tend.log.1");
+    assert!(rotated.starts_with("old\n"), "the old log moved aside");
+}
+
+/// Polls `probe` for 30 s; panics with the end of the daemon's log if it never yields.
 fn wait_for<T>(daemon: &Daemon, mut probe: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(found) = probe() {
             return found;
         }
+        let log = daemon.log();
+        let tail: Vec<&str> = log.lines().rev().take(40).collect();
         assert!(
             Instant::now() < deadline,
-            "timed out\nlog:\n{}",
-            daemon.log()
+            "timed out\nlog (last lines, newest first):\n{}",
+            tail.join("\n")
         );
         thread::sleep(Duration::from_millis(200));
     }

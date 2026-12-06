@@ -12,7 +12,7 @@ would-delete findings, by hand or hourly from the daemon. Settled decisions are 
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
-| `tend status [--excluded]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages, check bucket, `damaged`; whether the daemon runs; what needs you |
+| `tend status [--excluded]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, `damaged`; whether the daemon runs; what needs you |
 | `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
@@ -98,7 +98,8 @@ A pass runs every minute, at once on wake from sleep and when free space on the 
 drops below 20 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
 for prune and check) stands still for 30 minutes is killed and recorded as `hung`; a slow
 upload keeps moving and is never killed. A check that loses the network mid-read is a network
-failure, not damage.
+failure, not damage. Workers a daemon killed outright left running are stopped by the next
+daemon at start.
 
 Alerts arrive as macOS notifications, at most once a day per condition, and `tend status` lists
 the same conditions under "needs you":
@@ -123,8 +124,10 @@ Remove `/tmp/tend-try` when done.
 ### Run it under launchd
 
 The agent starts `tend daemon` at login and restarts it whenever it exits. It reads
-`~/.config/tend/config.star` and keeps state in `~/.local/state/tend`. macOS grants Full Disk
-Access per binary path, so the binary lives at a fixed path and rebuilds replace it there.
+`~/.config/tend/config.star`, keeps state in `~/.local/state/tend` and logs to
+`~/Library/Logs/tend.log`, which the daemon moves to `tend.log.1` once it passes 10 MiB.
+macOS grants Full Disk Access per binary path, so the binary lives at a fixed path and rebuilds
+replace it there.
 
 ```sh
 cargo build --release

@@ -32,8 +32,7 @@ pub fn print(locations: &Locations, program: &str) -> ExitCode {
         eprintln!("warning: restic is not on PATH; the agent's PATH holds only system directories");
         SYSTEM_PATH.to_owned()
     };
-    let log = locations.home.join("Library/Logs/tend.log");
-    print!("{}", plist(&program, &path, &log));
+    print!("{}", plist(&program, &path, &locations.log_file));
     ExitCode::SUCCESS
 }
 

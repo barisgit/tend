@@ -9,7 +9,9 @@
 //! macOS notifications, at most daily per condition.
 
 mod children;
+mod log_rotation;
 mod notify;
+mod orphans;
 mod probes;
 pub mod worker;
 
@@ -78,6 +80,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
+    let previous = state.read_daemon()?.unwrap_or_default();
     let mut daemon = Daemon {
         locations,
         state,
@@ -85,7 +88,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         record: DaemonRecord {
             pid: std::process::id(),
             started: Some(Timestamp::now()),
-            notified: state.read_daemon()?.map(|r| r.notified).unwrap_or_default(),
+            notified: previous.notified,
             ..DaemonRecord::default()
         },
         children: Children::new(options.stall),
@@ -97,12 +100,14 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         locations.config_file.display(),
         options.poll.as_secs()
     ));
+    orphans::stop(&previous.workers);
     let mut wake = WakeDetector::new();
     let mut next_pass = Instant::now();
     let mut next_disk = Instant::now() + DISK_PROBE;
     let mut low_disk = false;
     while !stop.load(Ordering::Relaxed) {
         let mut ended = daemon.children.poll();
+        daemon.record_workers();
         if let Some(slept) = wake.woke() {
             log(&format!("woke after {}s asleep", slept.as_secs()));
             next_pass = Instant::now();
@@ -126,6 +131,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
     }
     log("stopping: asking workers to end");
     daemon.children.stop_all();
+    daemon.record_workers();
     log("daemon stopped");
     Ok(ExitCode::SUCCESS)
 }
@@ -144,6 +150,11 @@ impl Daemon<'_> {
     /// One scheduling pass; problems are logged and alerted, never fatal (launchd would only
     /// restart into the same problem).
     fn pass(&mut self) {
+        match log_rotation::rotate(&self.locations.log_file, log_rotation::ROTATE_AT) {
+            Ok(true) => log("rotated the log: the previous one is tend.log.1"),
+            Ok(false) => {}
+            Err(e) => log(&format!("cannot rotate the log: {e}")),
+        }
         let now = Timestamp::now();
         let free = probes::free_bytes(&self.locations.home);
         let (alerts, config_loaded) = match config::load(self.locations) {
@@ -172,6 +183,7 @@ impl Daemon<'_> {
         for (key, at) in unknown.into_iter().flatten() {
             self.record.notified.entry(key).or_insert(at);
         }
+        self.record.workers = self.children.running();
         self.record.last_pass = Some(now);
         self.record.free_bytes = free;
         if let Err(e) = self.state.write_daemon(&self.lock, &self.record) {
@@ -218,6 +230,18 @@ impl Daemon<'_> {
             }
         }
         schedule::alerts(&records, now)
+    }
+
+    /// Writes the daemon record when the set of running workers changed since the last write.
+    fn record_workers(&mut self) {
+        let running = self.children.running();
+        if running == self.record.workers {
+            return;
+        }
+        self.record.workers = running;
+        if let Err(e) = self.state.write_daemon(&self.lock, &self.record) {
+            log(&format!("cannot write the daemon record: {e:#}"));
+        }
     }
 
     /// Records the task of each worker the watchdog killed, under that destination's lock.

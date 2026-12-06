@@ -178,6 +178,34 @@ fn clean_dry_run_gives_each_candidate_the_engine_verdict() {
     );
 }
 
+/// macOS git converts argv pathspecs to NFC (`core.precomposeunicode`), so a decomposed (NFD)
+/// index entry under a decomposed directory name must still be found.
+#[test]
+fn g1_finds_a_tracked_file_whose_name_is_decomposed_unicode() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    let project = work.join("cafe\u{301}");
+    cargo_project(&project, true);
+    git(&work, &["init", "-q"]);
+    git(&work, &["config", "core.precomposeunicode", "true"]);
+    let tracked = "cafe\u{301}/target/debug/app";
+    git(
+        &work,
+        &["-c", "core.precomposeunicode=false", "add", "-f", tracked],
+    );
+    backdate(&project.join("target"));
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         rule(name = \"art\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        work.display()
+    ));
+
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    let findings = plan["data"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{plan:#}");
+    assert_eq!(findings[0]["verdict"], "blocked:G1", "{plan:#}");
+}
+
 #[test]
 fn a_rule_function_narrows_findings_and_cannot_touch_the_filesystem() {
     let sandbox = Sandbox::new();

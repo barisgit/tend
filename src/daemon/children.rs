@@ -20,6 +20,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 
 use super::{WorkerEvent, log};
 use crate::schedule::Task;
+use crate::state::WorkerPid;
 
 /// How long `stop_all` waits for workers to record an interrupted attempt before killing them.
 pub const STOP_GRACE: Duration = Duration::from_secs(30);
@@ -59,6 +60,17 @@ impl Children {
 
     pub fn is_running(&self, destination: &str) -> bool {
         self.workers.contains_key(destination)
+    }
+
+    /// The running workers, labelled by destination, for the daemon record.
+    pub fn running(&self) -> Vec<WorkerPid> {
+        self.workers
+            .iter()
+            .map(|(destination, worker)| WorkerPid {
+                label: destination.clone(),
+                pid: worker.child.id(),
+            })
+            .collect()
     }
 
     /// Starts `tend worker <destination>` in its own process group, so a kill reaches restic.

@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
-/// Home directory, config file and state directory for one tend process.
+/// Home directory, config file, state directory and daemon log for one tend process.
 #[derive(Debug, Clone)]
 pub struct Locations {
     pub home: PathBuf,
     pub config_file: PathBuf,
     pub state_dir: PathBuf,
+    /// The daemon's log under launchd (the `LaunchAgent`'s stdout and stderr), which the
+    /// daemon rotates.
+    pub log_file: PathBuf,
 }
 
 impl Locations {
@@ -27,6 +30,7 @@ impl Locations {
             config.unwrap_or_else(|| xdg("XDG_CONFIG_HOME", ".config").join("tend/config.star"));
         let state_dir = xdg("XDG_STATE_HOME", ".local/state").join("tend");
         Ok(Self {
+            log_file: home.join("Library/Logs/tend.log"),
             home,
             config_file,
             state_dir,

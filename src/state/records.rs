@@ -170,6 +170,17 @@ pub struct DaemonRecord {
     pub free_bytes: Option<u64>,
     /// Alert key to when it was last delivered; keys of cleared alerts are removed.
     pub notified: BTreeMap<String, Timestamp>,
+    /// Workers running at the last write, so a daemon that follows a killed one can stop them.
+    #[serde(default)]
+    pub workers: Vec<WorkerPid>,
+}
+
+/// A worker process the daemon started: what it works on (a destination's name) and its pid,
+/// which is also its process group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerPid {
+    pub label: String,
+    pub pid: u32,
 }
 
 /// The last real cleanup pass (`clean/last.json`): what it removed, what failed, and how

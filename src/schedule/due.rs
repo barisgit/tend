@@ -1,6 +1,7 @@
 //! When each task is due, and how an attempt's end moves its retry state.
 
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
 
 use crate::config::Destination;
 use crate::restic::{Failure, Outcome};
@@ -88,12 +89,12 @@ pub fn backup_next(pair: &PairRecord, every: SignedDuration) -> Option<Timestamp
     )
 }
 
-/// Prune is weekly; [`plan`] holds it while the destination is damaged (D21).
+/// Prune is weekly, unless [`holds`] holds it.
 pub fn prune_next(upkeep: &UpkeepRecord) -> Option<Timestamp> {
     task_next(&upkeep.prune, PRUNE_EVERY)
 }
 
-/// The rotating check is weekly; after it finds damage, the next one waits a week too unless
+/// The rotating check is weekly, unless [`holds`] holds it; after it finds damage, the next one waits a week too unless
 /// the user runs `tend check` after repairing.
 pub fn check_next(upkeep: &UpkeepRecord) -> Option<Timestamp> {
     task_next(&upkeep.check, CHECK_EVERY)
@@ -130,11 +131,52 @@ impl Plan {
     }
 }
 
-/// Decides a destination's due work from its records. `pairs` holds one record per set that
-/// backs up here. Prune and check wait while any backup here has never written a snapshot or
-/// its last attempt wrote none: they would fail for the same cause, and they take exclusive
-/// locks. An incomplete backup does not hold them: an unreadable local file says nothing
-/// about the repository.
+/// Why prune or check waits whatever its age.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hold {
+    /// A backup here has never written a snapshot, or its last attempt wrote none.
+    Backups,
+    /// A check found damage: prune pauses until the user repairs (D21).
+    Damaged,
+}
+
+impl Hold {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Backups => "waits for backups",
+            Self::Damaged => "paused: damaged",
+        }
+    }
+}
+
+/// What holds a destination's prune and check; `None` lets them run when due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holds {
+    pub prune: Option<Hold>,
+    pub check: Option<Hold>,
+}
+
+/// Prune and check wait while any backup here (`pairs` holds one record per set that backs
+/// up here) has never written a snapshot or its last attempt wrote none: they would fail for
+/// the same cause, and they take exclusive locks. An incomplete backup does not hold them: an
+/// unreadable local file says nothing about the repository. Prune also waits while damaged.
+pub fn holds(pairs: &[PairRecord], upkeep: &UpkeepRecord) -> Holds {
+    let backups = !pairs.iter().all(|pair| {
+        pair.last_snapshot.is_some()
+            && pair
+                .last_attempt
+                .as_ref()
+                .is_some_and(|a| a.outcome != Outcome::Failed)
+    });
+    let check = backups.then_some(Hold::Backups);
+    Holds {
+        prune: upkeep.damaged.as_ref().map(|_| Hold::Damaged).or(check),
+        check,
+    }
+}
+
+/// Decides a destination's due work from its records and [`holds`].
 pub fn plan(
     destination: &Destination,
     pairs: &[PairRecord],
@@ -146,16 +188,10 @@ pub fn plan(
         .filter(|pair| is_due(backup_next(pair, destination.every), now))
         .map(|pair| pair.set.clone())
         .collect();
-    let healthy = pairs.iter().all(|pair| {
-        pair.last_snapshot.is_some()
-            && pair
-                .last_attempt
-                .as_ref()
-                .is_some_and(|a| a.outcome != Outcome::Failed)
-    });
+    let held = holds(pairs, upkeep);
     Plan {
         backups,
-        prune: healthy && upkeep.damaged.is_none() && is_due(prune_next(upkeep), now),
-        check: healthy && is_due(check_next(upkeep), now),
+        prune: held.prune.is_none() && is_due(prune_next(upkeep), now),
+        check: held.check.is_none() && is_due(check_next(upkeep), now),
     }
 }

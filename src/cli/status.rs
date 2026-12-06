@@ -11,7 +11,7 @@ use super::output::{self, Table};
 use crate::config::Config;
 use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, Outcome};
-use crate::schedule::{self, Alert, DestinationRecords};
+use crate::schedule::{self, Alert, DestinationRecords, Hold};
 use crate::state::{
     CleanRecord, DaemonRecord, PairRecord, SetRecord, StateDir, TaskRecord, UpkeepRecord,
 };
@@ -52,9 +52,12 @@ struct DestinationStatus {
     every_seconds: i64,
     #[serde(flatten)]
     upkeep: UpkeepRecord,
-    /// `None`: due now. Prune is paused while `damaged` is set.
+    /// `None`: due now, unless held.
     next_prune: Option<Timestamp>,
     next_check: Option<Timestamp>,
+    /// What keeps the task from running whatever `next_*` says; `None` when nothing does.
+    prune_hold: Option<Hold>,
+    check_hold: Option<Hold>,
 }
 
 #[derive(Serialize)]
@@ -91,11 +94,14 @@ pub fn run(
     }
     for r in records {
         let every = r.destination.every;
+        let held = schedule::holds(&r.pairs, &r.upkeep);
         status.destinations.push(DestinationStatus {
             name: r.destination.name.clone(),
             every_seconds: every.as_secs(),
             next_prune: schedule::prune_next(&r.upkeep),
             next_check: schedule::check_next(&r.upkeep),
+            prune_hold: held.prune,
+            check_hold: held.check,
             upkeep: r.upkeep,
         });
         for pair in r.pairs {
@@ -210,16 +216,19 @@ fn print_pairs(status: &Status, now: Timestamp) {
 
 fn print_destinations(status: &Status, now: Timestamp) {
     let mut table = Table::new(
-        vec!["DEST", "EVERY", "STATE", "PRUNE", "CHECK", "NEXT CHECK"],
+        vec![
+            "DEST",
+            "EVERY",
+            "STATE",
+            "PRUNE",
+            "NEXT PRUNE",
+            "CHECK",
+            "NEXT CHECK",
+        ],
         vec![],
     );
     for dest in &status.destinations {
         let upkeep = &dest.upkeep;
-        let prune = if upkeep.damaged.is_some() {
-            "paused".to_owned()
-        } else {
-            task_age(&upkeep.prune, now)
-        };
         let check = format!(
             "{}, bucket {}/{CHECK_BUCKETS} cycle {}",
             task_age(&upkeep.check, now),
@@ -235,9 +244,10 @@ fn print_destinations(status: &Status, now: Timestamp) {
                 "ok"
             }
             .to_owned(),
-            prune,
+            task_age(&upkeep.prune, now),
+            next(dest.next_prune, dest.prune_hold, now),
             check,
-            until(dest.next_check, now),
+            next(dest.next_check, dest.check_hold, now),
         ]);
     }
     println!();
@@ -299,6 +309,11 @@ fn task_age(task: &TaskRecord, now: Timestamp) -> String {
         (_, _, Some(at)) => output::age(at, now),
         _ => "never".to_owned(),
     }
+}
+
+/// The hold's reason, or when the task is next due.
+fn next(at: Option<Timestamp>, hold: Option<Hold>, now: Timestamp) -> String {
+    hold.map_or_else(|| until(at, now), |h| h.describe().to_owned())
 }
 
 fn until(next: Option<Timestamp>, now: Timestamp) -> String {

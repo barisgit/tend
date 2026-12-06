@@ -25,12 +25,9 @@ Decisions 14-18 were settled on 2026-12-06 from the proposal on branch `design/p
 16. **Artifact detection is tend's own marker table in embedded Starlark, not kondo-lib (revises D6's detector).** kondo-lib's project types are a closed enum with no registration API (ESP-IDF and STM32 would need a fork), its scan stops at the first project root (missing nested projects), and it treats `build`, `bin`, `obj` and `vendor` as artifacts from a marker alone. kondo's tables remain reference material; D6's rule model and `CACHEDIR.TAG`-as-hint stand.
 17. **v1 narrows three settled details (revises D9, D10, D11):** network conditions are deferred and v1 gates on power only, because nothing verified detects a metered network or SSID from a launchd agent; secret problems are warnings, not errors, in rebuild-time `check-config`, because a locked keychain must not block unrelated rebuilds; only backup interval (`every`) and retention (`keep`) are configurable, with prune, check and drill cadences fixed until a need appears.
 18. **Design explainers are committed with the design** under `docs/explainer/`.
+19. **tend runs as a resident process under launchd (`KeepAlive`), reacting to wake and low-disk events; file watchers come only when a concrete feature needs them (settled 2026-12-06; refines D9's 15-minute checks).** The daemon schedules and spawns restic and cleanup work as child processes, so a stuck upload never stalls scheduling. It replaces the proposal's `tend-launch` launcher, tick and failed-tick counting. **Why:** idle cost is negligible (measured on this Mac: 0.75 MB RSS for an idle Rust release binary, 5.9 MB with one FSEvents watch on all of `~`), and events beat a 15-minute poll for wake and low disk. **Cost:** launchd restarts a crash, not a hang, so the daemon needs its own watchdog; every rebuild restarts it (`launchctl kickstart -k`); Full Disk Access still needs a fixed binary path. FSEvents' persistent event IDs are the growth path for an incremental walk.
 
 ## Open questions
-
-### Raised 2026-12-06: resident process instead of a 15-minute tick
-
-The proposal runs a fixed launcher binary from launchd every 15 minutes. The user asked whether tend should instead run continuously, which would also allow file watchers. To decide: what a resident process gains (wake and low-disk events, FSEvents for coverage changes) against its costs (hang detection, restart on upgrade, one more lifecycle), with measured idle memory.
 
 ### Remaining specification and implementation checks
 

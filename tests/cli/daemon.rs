@@ -35,13 +35,10 @@ fn the_daemon_keeps_healthy_destinations_going_whatever_the_others_do() {
     let log = daemon.stop();
 
     for name in ["good1", "good2"] {
+        // A backup that completes as the daemon stops skips its forget, so one more
+        // snapshot than the policy keeps may remain.
         assert!(
-            log.contains(&format!("{name}: backup code complete")) && log.contains("removed"),
-            "{log}"
-        );
-        assert_eq!(
-            snapshots(&sandbox, name),
-            1,
+            snapshots(&sandbox, name) <= 2,
             "forget keeps only the newest\n{log}"
         );
         assert_eq!(destination(&status, name)["damaged"], Value::Null);
@@ -59,15 +56,17 @@ fn the_daemon_keeps_healthy_destinations_going_whatever_the_others_do() {
     assert!(text.contains("failed: wrong-password (1x)"), "{text}");
 }
 
-/// What the test waits for: both healthy destinations backed up at least twice with forget
-/// and passed one check, the wrong password and the hang are recorded, and an overdue alert
+/// What the test waits for: both healthy destinations backed up at least twice, a forget
+/// removed the older snapshot, and each passed one check; the wrong password and the hang are recorded, and an overdue alert
 /// went out.
 fn settled(sandbox: &Sandbox, status: &Value) -> bool {
     let healthy = ["good1", "good2"].iter().all(|name| {
         let log = sandbox.read("daemon.log");
-        log.matches(&format!("{name}: backup code complete"))
-            .count()
-            >= 2
+        let backups = format!("{name}: backup code complete");
+        log.matches(&backups).count() >= 2
+            && log
+                .lines()
+                .any(|line| line.contains(&backups) && line.contains("1 snapshot(s) removed"))
             && destination(status, name)["cursor"]["bucket"] == 2
             && !pair(status, name)["forget"]["last_complete"].is_null()
     });
@@ -207,7 +206,7 @@ impl<'a> Daemon<'a> {
     fn start(sandbox: &'a Sandbox) -> Self {
         let log = File::create(sandbox.path("daemon.log")).unwrap();
         let child = sandbox
-            .command(&["daemon", "--poll", "1", "--stall", "4"])
+            .command(&["daemon", "--poll", "1", "--stall", "10"])
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()

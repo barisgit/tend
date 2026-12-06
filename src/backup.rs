@@ -4,6 +4,8 @@
 //! Each destination walks afresh because its backup may start long after another
 //! destination's: a walk made before a six-hour upload would miss what changed meanwhile.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use jiff::Timestamp;
 
 use crate::config::{BackupSet, Config, Destination};
@@ -26,8 +28,15 @@ const PROBLEMS_KEPT: usize = 20;
 pub enum Activity {
     Walking,
     Backup(Progress),
-    /// Any output of an upkeep command such as forget.
+    /// Forget is starting (once), then any progress of it.
     Upkeep,
+}
+
+/// How a caller follows and stops a backup.
+pub struct Control<'a> {
+    /// Set by a signal handler: no restic command starts once it is set.
+    pub stop: &'a AtomicBool,
+    pub on_activity: &'a mut dyn FnMut(Activity),
 }
 
 /// What one backup of a set to a destination did.
@@ -47,8 +56,9 @@ pub fn run(
     lock: &Lock,
     set: &BackupSet,
     destination: &Destination,
-    on_activity: &mut dyn FnMut(Activity),
+    control: Control,
 ) -> anyhow::Result<PairResult> {
+    let Control { stop, on_activity } = control;
     on_activity(Activity::Walking);
     let walk = walk_and_record(set, locations, state)?;
     state.write_exclude(lock, &destination.name, &set.name, &walk.exclude_file())?;
@@ -60,20 +70,19 @@ pub fn run(
         roots: &set.roots,
         exclude_file: &exclude_file,
     };
-    // A restic that cannot even start is a failed attempt like any other, so it backs off and
-    // alerts instead of failing the worker before anything is recorded.
-    let run = Restic::new(destination, locations)
-        .backup(&request, &mut |p| on_activity(Activity::Backup(p)))
-        .unwrap_or_else(|e| BackupRun {
-            exit_code: None,
-            classified: Classified {
-                outcome: Outcome::Failed,
-                cause: Some(format!("{e:#}")),
-                failure: Some(Failure::Other),
-                problems: Vec::new(),
-            },
-            summary: None,
-        });
+    let run = if stop.load(Ordering::Relaxed) {
+        not_run(
+            Outcome::Interrupted,
+            "interrupted before restic started",
+            None,
+        )
+    } else {
+        // A restic that cannot even start is a failed attempt like any other, so it backs off
+        // and alerts instead of failing the worker before anything is recorded.
+        Restic::new(destination, locations)
+            .backup(&request, &mut |p| on_activity(Activity::Backup(p)))
+            .unwrap_or_else(|e| not_run(Outcome::Failed, &format!("{e:#}"), Some(Failure::Other)))
+    };
     let problems_total = run.classified.problems.len();
     let attempt = Attempt {
         started,
@@ -94,7 +103,9 @@ pub fn run(
     let mut pair = state.pair(&set.name, &destination.name)?;
     record(&mut pair, &attempt);
     state.write_pair(lock, &pair)?;
-    let forget = if attempt.outcome == Outcome::Complete {
+    let forget = if attempt.outcome == Outcome::Complete && !stop.load(Ordering::Relaxed) {
+        // Announced before restic starts: `forget --json` prints nothing until it ends.
+        on_activity(Activity::Upkeep);
         upkeep::forget(
             config,
             locations,
@@ -112,6 +123,20 @@ pub fn run(
         attempt,
         forget,
     })
+}
+
+/// A backup that never reached restic.
+fn not_run(outcome: Outcome, cause: &str, failure: Option<Failure>) -> BackupRun {
+    BackupRun {
+        exit_code: None,
+        classified: Classified {
+            outcome,
+            cause: Some(cause.to_owned()),
+            failure,
+            problems: Vec::new(),
+        },
+        summary: None,
+    }
 }
 
 /// Walks a set and stores its walk record (under the set's lock: another destination may be

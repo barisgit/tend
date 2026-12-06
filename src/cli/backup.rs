@@ -9,12 +9,14 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context as _, bail};
 
 use super::output;
-use crate::backup::{self, Activity, PairResult};
+use crate::backup::{self, Activity, Control, PairResult};
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
 use crate::restic::{Outcome, Repository, Restic, TaskResult};
-use crate::state::StateDir;
+use crate::state::{LockError, StateDir};
 
+/// Exit code when a destination was skipped because another tend process held it.
+pub const BUSY: u8 = 75;
 /// Problems printed per incomplete attempt; the rest are counted.
 const PROBLEMS_SHOWN: usize = 5;
 
@@ -54,10 +56,11 @@ pub fn run(
     // Ctrl-C reaches restic through the terminal. A registered handler keeps tend alive to
     // record the attempt; restic's own exit says whether it was interrupted.
     let caught = Arc::new(AtomicBool::new(false));
-    let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, caught)
+    let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&caught))
         .context("cannot install the Ctrl-C handler")?;
     let mut worst = Outcome::Complete;
     let mut ran = false;
+    let mut busy = false;
     'sets: for set in sets {
         let destinations: Vec<&Destination> = set
             .to
@@ -74,7 +77,15 @@ pub fn run(
             continue;
         }
         for destination in destinations {
-            let lock = state.lock_destination(&destination.name)?;
+            let lock = match state.lock_destination(&destination.name) {
+                Ok(lock) => lock,
+                Err(error @ LockError::Busy(_)) => {
+                    eprintln!("{} -> {}: skipped, {error}", set.name, destination.name);
+                    busy = true;
+                    continue;
+                }
+                Err(LockError::Io(e)) => return Err(e),
+            };
             eprintln!(
                 "{} -> {}: walking {} root(s)",
                 set.name,
@@ -82,15 +93,11 @@ pub fn run(
                 set.roots.len()
             );
             let mut progress = progress_printer(&destination.name);
-            let result = backup::run(
-                config,
-                locations,
-                state,
-                &lock,
-                set,
-                destination,
-                &mut progress,
-            )?;
+            let control = Control {
+                stop: &caught,
+                on_activity: &mut progress,
+            };
+            let result = backup::run(config, locations, state, &lock, set, destination, control)?;
             print_result(set, &destination.name, &result);
             ran = true;
             worst = worse(worst, result.attempt.outcome);
@@ -100,10 +107,11 @@ pub fn run(
         }
     }
     signal_hook::low_level::unregister(signal);
-    if !ran {
+    if !ran && !busy {
         bail!("nothing was backed up: no selected set backs up to the selected destination");
     }
     Ok(match worst {
+        Outcome::Complete if busy => ExitCode::from(BUSY),
         Outcome::Complete => ExitCode::SUCCESS,
         Outcome::Incomplete => ExitCode::from(3),
         Outcome::Failed => ExitCode::FAILURE,

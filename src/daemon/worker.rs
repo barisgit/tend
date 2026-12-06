@@ -15,7 +15,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 
 use super::{WorkerEvent, log};
-use crate::backup::{self, Activity};
+use crate::backup::{self, Activity, Control};
 use crate::cli::output::bytes;
 use crate::config::{Config, Destination};
 use crate::locations::Locations;
@@ -52,7 +52,7 @@ pub fn run(
         }
         let set = config.set(set).context("set vanished from config")?;
         reporter.task(&Task::Backup(set.name.clone()));
-        work.backup(set, &mut reporter)?;
+        work.backup(set, stop, &mut reporter)?;
     }
     // Decide upkeep from the records the backups just wrote.
     let plan = work.plan()?;
@@ -114,9 +114,22 @@ impl Work<'_> {
     fn backup(
         &mut self,
         set: &crate::config::BackupSet,
+        stop: &AtomicBool,
         reporter: &mut Reporter,
     ) -> anyhow::Result<()> {
         let mut forget_started = false;
+        let mut on_activity = |activity| match activity {
+            Activity::Backup(progress) => reporter.counter(progress.counter()),
+            Activity::Upkeep if !forget_started => {
+                forget_started = true;
+                reporter.task(&Task::Forget(set.name.clone()));
+            }
+            Activity::Walking | Activity::Upkeep => reporter.tick(),
+        };
+        let control = Control {
+            stop,
+            on_activity: &mut on_activity,
+        };
         let result = backup::run(
             self.config,
             self.locations,
@@ -124,14 +137,7 @@ impl Work<'_> {
             self.lock,
             set,
             self.destination,
-            &mut |activity| match activity {
-                Activity::Backup(progress) => reporter.counter(progress.counter()),
-                Activity::Upkeep if !forget_started => {
-                    forget_started = true;
-                    reporter.task(&Task::Forget(set.name.clone()));
-                }
-                Activity::Walking | Activity::Upkeep => reporter.tick(),
-            },
+            control,
         )?;
         let attempt = &result.attempt;
         let mut line = format!(

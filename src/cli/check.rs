@@ -4,11 +4,12 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 
+use super::backup::BUSY;
 use crate::config::Config;
 use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, CheckResult};
 use crate::schedule;
-use crate::state::StateDir;
+use crate::state::{LockError, StateDir};
 use crate::upkeep;
 
 pub fn run(
@@ -20,7 +21,14 @@ pub fn run(
     let destination = config
         .destination(name)
         .with_context(|| format!("no destination named {name}"))?;
-    let lock = state.lock_destination(name)?;
+    let lock = match state.lock_destination(name) {
+        Ok(lock) => lock,
+        Err(error @ LockError::Busy(_)) => {
+            eprintln!("{name}: {error}; try again when it is done");
+            return Ok(ExitCode::from(BUSY));
+        }
+        Err(LockError::Io(e)) => return Err(e),
+    };
     let (bucket, result) = upkeep::check(locations, state, &lock, destination, &mut || {})?;
     let cursor = state.upkeep(name)?.cursor;
     let next = format!(

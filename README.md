@@ -10,9 +10,9 @@ yet. Settled decisions are in [the design record](docs/design.md).
 |---|---|
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
-| `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination; exit 0 complete, 3 incomplete, 1 failed, 130 interrupted |
+| `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
 | `tend status [--excluded]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages, check bucket, `damaged`; whether the daemon runs; what needs you |
-| `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged` |
+| `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
 | `tend clean --dry-run [--rule NAME]` | The cleanup plan: every candidate with the engine's verdict and size |
@@ -59,7 +59,7 @@ and never wait for each other.
 
 | Work | When |
 |---|---|
-| Backup | The last complete backup is older than the destination's `every` (default 24 h) |
+| Backup | The last snapshot is older than the destination's `every` (default 24 h). An incomplete backup still wrote a snapshot, so it waits like a complete one and shows as overdue if it keeps happening |
 | Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest |
 | Prune | Weekly, once every set going to the destination has a snapshot |
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
@@ -67,8 +67,10 @@ and never wait for each other.
 | Hold | On battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume
-drops below 20 GiB. A worker whose restic progress counters stand still for 30 minutes is
-killed and recorded as `hung`; a slow upload keeps moving and is never killed.
+drops below 20 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
+for prune and check) stands still for 30 minutes is killed and recorded as `hung`; a slow
+upload keeps moving and is never killed. A check that loses the network mid-read is a network
+failure, not damage.
 
 Alerts arrive as macOS notifications, at most once a day per condition, and `tend status` lists
 the same conditions under "needs you":

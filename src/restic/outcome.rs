@@ -77,6 +77,13 @@ const NETWORK_PATTERNS: [&str; 8] = [
     "TLS handshake timeout",
 ];
 
+/// Whether restic relays an unreachable backend in this line.
+pub fn is_network(line: &str) -> bool {
+    NETWORK_PATTERNS
+        .iter()
+        .any(|pattern| line.contains(pattern))
+}
+
 /// The failure kind and cause of a run that did not succeed, from its exit code and stderr.
 /// `exit` is `None` when restic died from a signal.
 pub fn failure(exit: Option<i32>, stderr_tail: &[String]) -> (Failure, String) {
@@ -99,10 +106,7 @@ pub fn failure(exit: Option<i32>, stderr_tail: &[String]) -> (Failure, String) {
                 || format!("restic exited {code}"),
                 |line| format!("restic exited {code}: {line}"),
             );
-            let network = stderr_tail
-                .iter()
-                .any(|line| NETWORK_PATTERNS.iter().any(|p| line.contains(p)));
-            let kind = if network {
+            let kind = if stderr_tail.iter().any(|line| is_network(line)) {
                 Failure::Network
             } else {
                 Failure::Other

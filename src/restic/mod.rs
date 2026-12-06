@@ -25,7 +25,7 @@ use crate::locations::Locations;
 
 pub use backup::{BackupRequest, BackupRun, Progress, Summary};
 pub use maintain::{CHECK_BUCKETS, CheckResult, TaskResult};
-pub use outcome::{Classified, Failure, Outcome, Problem, classify, failure};
+pub use outcome::{Classified, Failure, Outcome, Problem, classify, failure, is_network};
 
 /// Oldest restic tend supports: 0.19.0 made exit 3 cover missing sources and added exit 130;
 /// 0.19.1 stopped writing empty snapshots for inaccessible sources.

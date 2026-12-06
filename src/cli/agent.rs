@@ -11,6 +11,9 @@ use crate::locations::Locations;
 
 /// The launchd label; also the plist's file name under `~/Library/LaunchAgents/`.
 pub const LABEL: &str = "tend.daemon";
+/// Seconds launchd waits after SIGTERM before SIGKILL: longer than the daemon's grace for its
+/// workers, which run in their own process groups and would otherwise outlive a killed daemon.
+const EXIT_TIMEOUT: u64 = crate::daemon::STOP_GRACE.as_secs() + 15;
 /// Where launchd keeps a PATH without restic.
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -62,6 +65,10 @@ fn plist(program: &Path, path: &str, log: &Path) -> String {
     string(&mut text, "ProcessType", "Background");
     let _ = writeln!(
         text,
+        "  <key>ExitTimeOut</key>\n  <integer>{EXIT_TIMEOUT}</integer>"
+    );
+    let _ = writeln!(
+        text,
         "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{}</string>\n  </dict>",
         escape(path)
     );
@@ -98,6 +105,7 @@ mod tests {
         for expected in [
             "<string>/Users/me/.local/bin/tend</string>\n    <string>daemon</string>",
             "<key>KeepAlive</key>\n  <true/>",
+            "<key>ExitTimeOut</key>\n  <integer>45</integer>",
             "<string>/opt/restic/bin:/usr/bin</string>",
         ] {
             assert!(text.contains(expected), "{expected} missing from\n{text}");

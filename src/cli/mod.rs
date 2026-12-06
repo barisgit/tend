@@ -1,8 +1,8 @@
 //! Command-line interface: parses arguments, calls the domain modules, formats results.
 //!
 //! Exit codes: 0 success; 1 failure or invalid config; 2 usage error; 3 a backup wrote a
-//! snapshot but is incomplete; 75 the destination is busy (another tend holds it); 130
-//! interrupted.
+//! snapshot but is incomplete; 75 a destination was skipped because another tend process (the
+//! daemon) is working on it; 130 interrupted.
 
 mod agent;
 mod backup;

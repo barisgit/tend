@@ -22,7 +22,7 @@ use super::{WorkerEvent, log};
 use crate::schedule::Task;
 
 /// How long `stop_all` waits for workers to record an interrupted attempt before killing them.
-const STOP_GRACE: Duration = Duration::from_secs(30);
+pub const STOP_GRACE: Duration = Duration::from_secs(30);
 
 /// A worker that ended, and the task it was killed in if the watchdog killed it.
 pub struct Ended {

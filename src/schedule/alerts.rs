@@ -155,11 +155,9 @@ pub fn alerts(destinations: &[DestinationRecords], now: Timestamp) -> Vec<Alert>
 
 fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> Vec<Alert> {
     let scope = format!("{}@{}", pair.set, pair.destination);
-    let cause = pair
-        .last_attempt
-        .as_ref()
-        .and_then(|a| a.cause.as_deref())
-        .unwrap_or("no attempt recorded");
+    let cause = pair.last_attempt.as_ref().map_or("none yet", |a| {
+        a.cause.as_deref().unwrap_or(a.outcome.as_str())
+    });
     let mut alerts = Vec::new();
     if pair.retry.failures >= FAILURES_TO_ALERT {
         alerts.push(Alert::new(

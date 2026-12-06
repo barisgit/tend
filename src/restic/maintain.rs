@@ -3,11 +3,15 @@
 use anyhow::Context as _;
 use serde::Deserialize;
 
-use super::{Failure, Restic, Stream, Tail, failure, plain, run_streaming};
+use super::{Failure, Restic, Stream, Tail, failure, is_network, plain, run_streaming};
 use crate::config::Keep;
 
 /// Packs are split into this many `--read-data-subset` buckets; one is read per check.
 pub const CHECK_BUCKETS: u32 = 20;
+/// Progress lines per second for prune and check. Piped and with `--json`, both are silent
+/// until they finish, which the daemon's watchdog could not tell from a hang; with this set
+/// they print a progress line every few seconds (restic 0.19.1).
+const PROGRESS_FPS: &str = "0.2";
 
 /// How a forget or prune ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +71,7 @@ impl Restic<'_> {
             "host,tags".to_owned(),
         ];
         args.extend(keep.restic_args());
-        let run = self.run_task(&args, on_activity)?;
+        let run = self.run_task(&args, false, on_activity)?;
         Ok(match task_end(&run) {
             Some(end) => end,
             None => TaskResult::Done {
@@ -78,30 +82,46 @@ impl Restic<'_> {
 
     /// Removes data no snapshot references; repository-wide, takes an exclusive lock.
     pub fn prune(&self, on_activity: &mut dyn FnMut()) -> anyhow::Result<TaskResult> {
-        let run = self.run_task(&["prune".to_owned()], on_activity)?;
+        let run = self.run_task(&["prune".to_owned()], true, on_activity)?;
         Ok(task_end(&run).unwrap_or(TaskResult::Done { removed: 0 }))
     }
 
-    /// Checks the repository structure and reads bucket `bucket` of [`CHECK_BUCKETS`].
+    /// Checks the repository structure and reads bucket `bucket` of [`CHECK_BUCKETS`]. Plain
+    /// output, not `--json`: only plain output reports progress while reading data.
     pub fn check(&self, bucket: u32, on_activity: &mut dyn FnMut()) -> anyhow::Result<CheckResult> {
         let args = [
             "check".to_owned(),
-            "--json".to_owned(),
             format!("--read-data-subset={bucket}/{CHECK_BUCKETS}"),
         ];
-        let run = self.run_task(&args, on_activity)?;
+        let run = self.run_task(&args, true, on_activity)?;
         Ok(check_result(&run))
     }
 
-    fn run_task(&self, args: &[String], on_activity: &mut dyn FnMut()) -> anyhow::Result<TaskRun> {
+    /// Runs an upkeep command. `on_activity` fires when output moves on: a line that differs
+    /// from the one before once restic's elapsed-time prefix is ignored, so a stalled
+    /// progress line that only repeats does not count.
+    fn run_task(
+        &self,
+        args: &[String],
+        progress: bool,
+        on_activity: &mut dyn FnMut(),
+    ) -> anyhow::Result<TaskRun> {
         self.retry_dead_locks(
             || {
                 let mut command = self.command();
                 command.args(args);
+                if progress {
+                    command.env("RESTIC_PROGRESS_FPS", PROGRESS_FPS);
+                }
                 let mut stdout = String::new();
                 let mut errors = Tail::default();
+                let mut last = String::new();
                 let exit = run_streaming(command, &mut |stream, line| {
-                    on_activity();
+                    let moved = without_elapsed(line);
+                    if moved != last {
+                        moved.clone_into(&mut last);
+                        on_activity();
+                    }
                     match stream {
                         Stream::Stdout => {
                             stdout.push_str(line);
@@ -138,31 +158,28 @@ fn task_end(run: &TaskRun) -> Option<TaskResult> {
     }
 }
 
+/// A progress line without its `[m:ss]` elapsed-time prefix.
+fn without_elapsed(line: &str) -> &str {
+    line.strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(line, |(_, text)| text)
+}
+
 fn check_result(run: &TaskRun) -> CheckResult {
-    #[derive(Deserialize)]
-    struct Summary {
-        message_type: String,
-        #[serde(default)]
-        num_errors: u64,
-    }
-    let errors_found = run
-        .stdout
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Summary>(line).ok())
-        .any(|s| s.message_type == "summary" && s.num_errors > 0);
     match run.exit {
-        Some(0) if !errors_found => CheckResult::Passed,
+        Some(0) => CheckResult::Passed,
         Some(130) => CheckResult::Interrupted,
         exit => {
             let (failure, cause) = failure(exit, &run.errors.0);
             // Only restic's own verdict about the data is damage; a check that never reached
-            // it (network, lock, password command) is a failure to retry.
-            let damaged = errors_found
-                || run.errors.0.iter().any(|line| {
-                    line.contains("repository contains errors")
-                        || line.contains("repository is damaged")
-                });
-            if damaged {
+            // it (network, lock, password command) is a failure to retry. A backend that
+            // dropped mid-read also ends in that verdict, so network errors rule damage out.
+            let verdict = run.errors.0.iter().any(|line| {
+                line.contains("repository contains errors")
+                    || line.contains("repository is damaged")
+            });
+            let network = run.errors.0.iter().any(|line| is_network(line));
+            if verdict && !network {
                 let first = run
                     .errors
                     .0
@@ -215,11 +232,13 @@ mod tests {
 
     #[test]
     fn a_check_that_finds_errors_is_damage_but_one_that_cannot_reach_the_repository_is_not() {
+        // restic 0.19.1's plain stderr for a missing pack.
         let found = run(
             Some(1),
-            r#"{"message_type":"summary","num_errors":2}"#,
+            "",
             &[
                 "pack 1f37: does not exist",
+                "The repository is damaged and must be repaired. Please follow the troubleshooting guide",
                 "Fatal: repository contains errors",
             ],
         );
@@ -241,6 +260,24 @@ mod tests {
                 ..
             }
         ));
+        let dropped = run(
+            Some(1),
+            "",
+            &[
+                "download error: Get \"https://host/data/1f\": dial tcp: i/o timeout",
+                "Fatal: repository contains errors",
+            ],
+        );
+        assert!(
+            matches!(
+                check_result(&dropped),
+                CheckResult::Failed {
+                    failure: Failure::Network,
+                    ..
+                }
+            ),
+            "a backend lost mid-read is not damage"
+        );
         assert!(matches!(
             check_result(&run(Some(12), "", &[])),
             CheckResult::Failed {
@@ -248,8 +285,17 @@ mod tests {
                 ..
             }
         ));
-        let clean = run(Some(0), r#"{"message_type":"summary","num_errors":0}"#, &[]);
+        let clean = run(Some(0), "no errors were found", &[]);
         assert_eq!(check_result(&clean), CheckResult::Passed);
+    }
+
+    #[test]
+    fn a_progress_line_that_only_advances_its_clock_is_not_progress() {
+        assert_eq!(
+            without_elapsed("[1:23] 10.00%  5 / 50 packs"),
+            without_elapsed("[1:28] 10.00%  5 / 50 packs")
+        );
+        assert_eq!(without_elapsed("load indexes"), "load indexes");
     }
 
     #[test]

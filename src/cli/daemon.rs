@@ -7,13 +7,11 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 
+use super::backup::BUSY;
 use crate::config::Config;
 use crate::daemon::{self, Options};
 use crate::locations::Locations;
 use crate::state::{LockError, StateDir};
-
-/// Exit code of a worker whose destination another tend process holds (`EX_TEMPFAIL`).
-const BUSY: u8 = 75;
 
 pub fn run(
     locations: &Locations,

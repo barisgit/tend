@@ -30,6 +30,7 @@ use crate::schedule::{self, Alert, DestinationRecords, Task};
 use crate::state::{DaemonRecord, Lock, LockError, StateDir};
 use crate::upkeep;
 use children::Children;
+pub use children::STOP_GRACE;
 use probes::WakeDetector;
 
 /// Default time between passes.
@@ -146,10 +147,10 @@ impl Daemon<'_> {
     fn pass(&mut self) {
         let now = Timestamp::now();
         let free = probes::free_bytes(&self.locations.home);
-        let mut alerts = match config::load(self.locations) {
+        let (mut alerts, config_loaded) = match config::load(self.locations) {
             Ok(config) => {
                 self.record.blocked = None;
-                self.schedule(&config, now)
+                (self.schedule(&config, now), true)
             }
             Err(errors) => {
                 let detail = errors.first().map_or_else(String::new, ToString::to_string);
@@ -158,17 +159,22 @@ impl Daemon<'_> {
                         "config.star does not load; nothing is scheduled: {detail}"
                     ));
                 }
-                self.record.blocked = Some(detail.clone());
-                vec![Alert::config_invalid(
-                    detail.lines().next().unwrap_or_default(),
-                )]
+                let alert = Alert::config_invalid(detail.lines().next().unwrap_or_default());
+                self.record.blocked = Some(detail);
+                (vec![alert], false)
             }
         };
         if let Some(free) = free.filter(|&f| f < probes::LOW_DISK_BYTES) {
             alerts.push(Alert::low_disk(&bytes(free)));
         }
+        // Without a config the other conditions are unknown, not cleared: keep their rate
+        // limits so they do not all fire again once it loads.
+        let unknown = (!config_loaded).then(|| self.record.notified.clone());
         for alert in schedule::to_deliver(&alerts, &mut self.record.notified, now) {
             notify::deliver(alert);
+        }
+        for (key, at) in unknown.into_iter().flatten() {
+            self.record.notified.entry(key).or_insert(at);
         }
         self.record.last_pass = Some(now);
         self.record.free_bytes = free;

@@ -17,9 +17,24 @@ is provisional guidance only; its section 17 lists defects to avoid.
 | `just test` | All tests, including the end-to-end test against a real restic repository |
 | `just run <args>` | Runs `tend` from source |
 
+## Layout
+
+| Module | Owns |
+|---|---|
+| `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table), validation, environment checks |
+| `src/walk/` | The selection walk: layered ignore files, nested-repository rescue, exact exclude-file lines, coverage |
+| `src/restic/` | Running restic and classifying a backup's outcome |
+| `src/state/` | The state directory: per-set and per-(set, destination) records, locks, atomic writes |
+| `src/backup.rs` | One foreground backup: walk, exclude file, one restic run per destination |
+| `src/clean/` | Cleanup planning: candidate scan, rule evaluation, engine guards and verdicts |
+| `src/cli/` | Argument parsing, human tables and the `--json` envelope |
+| `tests/cli.rs` | The binary end to end against real git and restic repositories |
+
 ## Rust conventions
 
-- Edition 2024, latest stable toolchain, one binary crate. `unsafe_code` is forbidden.
+- Edition 2024, latest stable toolchain, one binary crate. `unsafe_code` is denied; the one
+  expectation is in `src/config/store.rs`, where starlark's `ProvidesStaticType` derive emits an
+  unsafe impl.
 - Clippy checks pedantic lints, function length (80 lines) and cognitive complexity (15) with
   warnings denied. Suppress only with a rule-specific `#[expect(lint, reason = "...")]`; `#[allow]`
   fails the gate. `scripts/check-quality-baseline.sh` holds file length at 600 lines and caps
@@ -31,7 +46,7 @@ is provisional guidance only; its section 17 lists defects to avoid.
 - Errors: `anyhow` with context at command level; typed enums where a caller branches
   (restic outcomes, diagnostics, verdicts).
 - Tests sit at contracts: module interfaces (walk, exclude file, config, restic outcome) and the
-  CLI. `tests/e2e.rs` drives the binary against a real restic repository. No tests that mirror the
+  CLI. `tests/cli.rs` drives the binary against a real restic repository. No tests that mirror the
   implementation.
 - Every dependency in `Cargo.toml` names the need it serves. `starlark` is pinned exactly: its API
   is unstable.

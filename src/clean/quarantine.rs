@@ -97,6 +97,8 @@ pub struct Moved {
     rule: String,
     path: PathBuf,
     held: PathBuf,
+    /// Found pending in the ledger by recovery, rather than moved by this pass.
+    retried: bool,
 }
 
 /// The quarantine directory and its ledger, under the cleanup lock.
@@ -151,6 +153,7 @@ impl Quarantine {
             rule: rule.to_owned(),
             path: path.to_path_buf(),
             held,
+            retried: false,
         })
     }
 
@@ -201,7 +204,8 @@ impl Quarantine {
             }
         };
         // A retry that removed nothing new leaves the intent pending without another line.
-        let event = event.filter(|e| !matches!(e, Event::Partial { freed: 0, .. }));
+        let event =
+            event.filter(|e| !(moved.retried && matches!(e, Event::Partial { freed: 0, .. })));
         let mut detail = detail;
         if let Some(event) = event
             && let Err(e) = self.append(&moved.id, event)
@@ -301,6 +305,7 @@ impl Quarantine {
                     id,
                     rule,
                     path,
+                    retried: true,
                 })
             })
             .collect())

@@ -139,8 +139,6 @@ fn a_candidate_opened_after_the_rename_is_put_back() {
          rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
         work.display()
     ));
-    // lsof reports real paths; the sandbox's state directory is reached through /tmp, a
-    // symlink, so the quarantine must be matched by its real path.
     let quarantine = sandbox.path("state/tend/clean/quarantine");
     fs::create_dir_all(&quarantine).unwrap();
     sandbox.fake_tool(
@@ -150,7 +148,18 @@ fn a_candidate_opened_after_the_rename_is_put_back() {
             fs::canonicalize(&quarantine).unwrap().display()
         ),
     );
-    let report = sandbox.tend_json(&["clean", "--json"]);
+    // State reached through the /tmp symlink, while lsof names /private/tmp.
+    let state = sandbox.path("state").display().to_string();
+    let output = sandbox
+        .command(&["clean", "--json"])
+        .env(
+            "XDG_STATE_HOME",
+            state.replacen("/private/tmp/", "/tmp/", 1),
+        )
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", describe(&output)));
     let action = &report["data"]["actions"][0];
     assert_eq!(action["result"], "restored", "{report:#}");
     assert!(work.join("p/target/debug/app").exists());

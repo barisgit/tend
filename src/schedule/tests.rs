@@ -286,3 +286,38 @@ fn upkeep_waits_for_healthy_backups_and_then_runs_weekly() {
     let week = plan(&dest, &[pair], &upkeep, t0() + HOUR * 24 * 7);
     assert!(week.prune && week.check);
 }
+
+#[test]
+fn held_upkeep_names_what_it_waits_for() {
+    let mut upkeep = UpkeepRecord::new("nas");
+    let never = PairRecord::new("code", "nas");
+    let held = holds(&[never], &upkeep);
+    assert_eq!(
+        (held.prune, held.check),
+        (Some(Hold::Backups), Some(Hold::Backups))
+    );
+
+    let mut failed = backed_up(t0(), Outcome::Complete);
+    record(
+        &mut failed,
+        t0() + HOUR,
+        Outcome::Failed,
+        Some(Failure::Other),
+    );
+    let held = holds(&[failed], &upkeep);
+    assert_eq!(
+        (held.prune, held.check),
+        (Some(Hold::Backups), Some(Hold::Backups))
+    );
+
+    let fine = backed_up(t0(), Outcome::Complete);
+    let held = holds(std::slice::from_ref(&fine), &upkeep);
+    assert_eq!((held.prune, held.check), (None, None));
+
+    upkeep.damaged = Some(Damaged {
+        since: t0(),
+        cause: "check found errors".to_owned(),
+    });
+    let held = holds(&[fine], &upkeep);
+    assert_eq!((held.prune, held.check), (Some(Hold::Damaged), None));
+}

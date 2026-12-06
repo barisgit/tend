@@ -149,6 +149,66 @@ fn a_check_marks_a_destination_damaged_until_a_check_passes() {
     assert_eq!(cursor(&sandbox), (3, 1));
 }
 
+/// A daemon killed outright leaves its worker running unwatched and holding the destination
+/// lock; the next daemon finds it in the daemon record and stops its process group.
+#[test]
+fn a_new_daemon_stops_the_workers_a_killed_daemon_left_behind() {
+    let sandbox = Sandbox::new();
+    sandbox.config(&format!(
+        "backup_set(name = \"code\", roots = [\"{}\"], to = [dest])\n",
+        sandbox.path("src").display()
+    ));
+    write(&sandbox.path("src/main.rs"), "fn main() {}");
+    sandbox.fake_tool("restic", "exec sleep 600");
+    sandbox.fake_tool("pmset", "echo \"Now drawing from 'AC Power'\"");
+    sandbox.fake_tool("osascript", "true");
+
+    let mut first = Daemon::start_logging(&sandbox, "first.log");
+    let worker = wait_for(&first, || {
+        let status = sandbox.tend_json(&["status", "--json"]);
+        status["data"]["daemon"]["record"]["workers"][0]["pid"].as_i64()
+    });
+    let worker = rustix::process::Pid::from_raw(i32::try_from(worker).unwrap()).unwrap();
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    assert!(group_alive(worker), "the worker outlives a killed daemon");
+
+    let second = Daemon::start_logging(&sandbox, "second.log");
+    wait_for(&second, || (!group_alive(worker)).then_some(()));
+    let log = second.stop();
+    assert!(
+        log.contains(&format!(
+            "orphaned worker dest (pid {})",
+            worker.as_raw_nonzero()
+        )),
+        "{log}"
+    );
+    assert!(
+        !log.contains("ignored SIGTERM"),
+        "it stops on SIGTERM\n{log}"
+    );
+}
+
+/// Polls `probe` for 30 s; panics with the daemon's log if it never yields.
+fn wait_for<T>(daemon: &Daemon, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out\nlog:\n{}",
+            daemon.log()
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn group_alive(leader: rustix::process::Pid) -> bool {
+    rustix::process::test_kill_process_group(leader).is_ok()
+}
+
 fn daemon_sandbox() -> Sandbox {
     let sandbox = Sandbox::new();
     write(&sandbox.path("src/main.rs"), "fn main() {}");
@@ -200,22 +260,32 @@ fn daemon_sandbox() -> Sandbox {
 struct Daemon<'a> {
     sandbox: &'a Sandbox,
     child: Child,
+    log: &'static str,
 }
 
 impl<'a> Daemon<'a> {
     fn start(sandbox: &'a Sandbox) -> Self {
-        let log = File::create(sandbox.path("daemon.log")).unwrap();
+        Self::start_logging(sandbox, "daemon.log")
+    }
+
+    /// Starts a daemon whose stderr goes to `log` in the sandbox.
+    fn start_logging(sandbox: &'a Sandbox, log: &'static str) -> Self {
+        let file = File::create(sandbox.path(log)).unwrap();
         let child = sandbox
             .command(&["daemon", "--poll", "1", "--stall", "10"])
             .stdout(Stdio::null())
-            .stderr(log)
+            .stderr(file)
             .spawn()
             .unwrap();
-        Self { sandbox, child }
+        Self {
+            sandbox,
+            child,
+            log,
+        }
     }
 
     fn log(&self) -> String {
-        self.sandbox.read("daemon.log")
+        self.sandbox.read(self.log)
     }
 
     /// Stops the daemon as launchd would and returns its log.

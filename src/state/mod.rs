@@ -23,7 +23,7 @@ use serde::de::DeserializeOwned;
 
 pub use records::{
     Attempt, DaemonRecord, Damaged, PairRecord, Retry, SetRecord, SnapshotRef, TaskError,
-    TaskRecord, UpkeepRecord,
+    TaskRecord, UpkeepRecord, WorkerPid,
 };
 
 /// The state directory.

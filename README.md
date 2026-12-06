@@ -70,7 +70,8 @@ A pass runs every minute, at once on wake from sleep and when free space on the 
 drops below 20 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
 for prune and check) stands still for 30 minutes is killed and recorded as `hung`; a slow
 upload keeps moving and is never killed. A check that loses the network mid-read is a network
-failure, not damage.
+failure, not damage. Workers a daemon killed outright left running are stopped by the next
+daemon at start.
 
 Alerts arrive as macOS notifications, at most once a day per condition, and `tend status` lists
 the same conditions under "needs you":

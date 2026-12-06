@@ -1,0 +1,28 @@
+<h2 id="upkeep" data-nav="Upkeep">Upkeep and verification</h2>
+
+Upkeep runs inside the destination's worker after its backups, so it never races them; other Macs meet it only through restic's locks (<Term recall="d11">D11</Term>).
+
+<Table rows={upkeep} cols={[{ head: "Task", value: "task" }, { head: "Due", value: "due" }, { head: "Scope", value: (u) => <code>{u.scope}</code> }, { head: "Skipped while", value: "stops" }]} />
+
+forget only ever sees this machine's host and this set's tag (observed). `--keep-within` counts from the group's newest snapshot, so a set that stops backing up never ages out. The check cursor makes D11's "5% weekly" literal: `n/20` buckets packs by the first byte of the pack ID (verified), so cycling n = 1..20 reads every pack that stays unchanged in about 20 weeks, where a random `5%` gives no such guarantee.
+
+```mermaid
+stateDiagram-v2
+	[*] --> healthy
+	healthy --> damaged: check or drill fails
+	damaged --> damaged: backups go on, forget and prune stop
+	damaged --> reverify: plain restic check passes
+	reverify --> healthy: failed bucket or drill sample passes again
+	reverify --> damaged: it fails
+```
+
+The drill picks the latest snapshot of a set, reservoir-samples 20 regular files up to 64 MiB, restores them with `--verify`, checks the restored count (a pattern matching nothing restores nothing, silently; observed), and compares SHA-256 with live files whose size, mtime, ctime and inode are unchanged. A mismatch sets **damaged**: forget and prune stop, as restic's troubleshooting guide requires during repair, and an immediate alert names the repair steps.
+
+<p class="caveat"><b>Weak, §17.5</b>The plain <code>check</code> in the clearing step reads no payload: DeepSeek corrupted a pack and plain <code>check</code> still exited 0 (observed). <code>snapshots latest</code> drills only one path group; <code>files_restored</code> counts directories; <code>check</code>'s exclusive lock blocks another Mac's backup. opus and gpt add that backups made while damaged, before <code>restic repair index</code>, reuse the missing pack yet read as complete.</p>
+
+<details>
+<summary>How is the offline password handled?</summary>
+
+`tend init <dest>` generates the password, stores it in the Keychain, creates the repository and prints the password once to keep offline. `recovery_checked = "YYYY-MM-DD"` in config is your attestation that the offline copy opened the repository; status warns when it is missing or older than 365 days (P12). Nothing can detect a piece of paper. §17.7 notes `tend init` must not print the only copy, and judges found no command that imports an existing password on a new Mac (H1).
+
+</details>

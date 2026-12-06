@@ -1,0 +1,45 @@
+<section class="band">
+
+<h2 id="decisions" data-nav="Decisions">Your five decisions</h2>
+
+Four are asked beside their evidence above; the fifth is about these pages.
+
+| Decision | Recommended |
+|---|---|
+| 1 [How Q14 closes the H2 gap](#h2) | A: tool signature inside the candidate |
+| 2 [File list or exclude list](#list-choice) | Exclude list |
+| 3 [Own marker table instead of kondo-lib](#challenges) | Yes |
+| 4 [Accept C2–C4](#challenges) | All three |
+| 5 Commit `docs/explainer/` | Yes |
+
+The exclude list is recommended against the proposal's own text, which kept the file list only because its draft won on score; the exclude-list drafts lost on defects unrelated to the list.
+
+<Question name="commit" legend="Decision 5: commit docs/explainer/, this page and the earlier one?" options={{ yes: "Yes, commit both", earlier: "Only the earlier page", no: "No, keep them local" }} recommended="yes" note />
+
+<details>
+<summary>What else does the proposal recommend?</summary>
+
+§16 lists twelve decisions, each recommended yes; the five above cover 1, 2, 3, 6, 9 (power-only) and 11. The rest:
+
+<Table rows={otherRecs} cols={[{ head: "§16 decision", value: (r) => <><b>{r.n}</b> {r.what}</> }, { head: "Recommends", value: "rec" }]} />
+
+</details>
+
+</section>
+
+<section class="minor">
+
+<h2 id="method" data-nav="Method">How the proposal was produced</h2>
+
+<details>
+<summary>How was r2-b2 chosen, and how far can the scores be trusted?</summary>
+
+A hillclimb campaign on 2026-12-02: three first drafts from opus, gpt and fable, then up to four improvement rounds, 9 candidates in all. Fresh judges scored each draft alone against a frozen rubric of nine items (R1–R9), with two gates: R1 no unflagged contradiction of D1–D13, R2 no blocking unattended data-loss path by a majority of three judges. The primary score is the mean of the gpt and opus judges; DeepSeek only lists gate failures, because a defect probe moved its scores 0.23 against 1.3–1.6 for the others.
+
+<Plot label="Primary score per candidate, gpt and opus mean" height="19rem" option={{ categories: rounds.map((r) => ({ name: r.name, note: r.note })), horizontal: true, series: [{ name: "Score", type: "bar", data: rounds.map((r) => r.score), fill: rounds.map((r) => (r.proposal ? "accent" : "hollow")), label: { digits: 2 } }], x: { min: 0, max: 10 } }} />
+
+r2-b2 won round 2 by 0.45, under the 0.5 noise threshold, and was kept because it fixed round 1's blocking finding while removing a mechanism. Rounds 3 and 4 gained nothing and the stop rule ended tuning. On six sealed scenarios it scored 7.67 against 5.17, but the R2 gate failed there. R5 simplicity stayed at 6 in every round, so the "no item below 7" target was never met. Full record: [campaign report](../../../.hillclimb/tend-design/report/report.html), local only.
+
+</details>
+
+</section>

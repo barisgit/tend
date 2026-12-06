@@ -1,0 +1,90 @@
+<h2 id="cleanup" data-nav="Cleanup and Q14">Cleanup and Q14: what may delete</h2>
+
+The proposal answers Q14 coverage first: tend deletes a path unattended only when no backup holds it and a rule claims it is regenerable. Backed-up paths are only suggested in v1. Rules find; the engine runs every check, in this order:
+
+```mermaid
+flowchart LR
+	pscan["scan<br>selectors"]:::info --> pev["evaluate<br>pure Starlark"]:::info
+	pev --> pg1["G1 path"]:::info --> pg2["G2 coverage<br>and claim"]:::warn
+	pg2 --> pg3["G3 busy"]:::info --> pg4["G4 idle"]:::info --> pg5["G5 quarantine"]:::info
+	pg5 --> pdel["delete,<br>ledger"]
+	pg1 -.-> pref["refused"]
+	pg2 -.-> psug["suggest"]
+	pg3 -.-> pblk["blocked,<br>retry"]
+	pg4 -.-> pblk
+```
+
+A rule (<Term recall="d6">D6</Term>) is a selector plus a pure `evaluate(entries, ctx)` that returns findings; it cannot read files, run processes or skip a guard. A finding may carry a **claim**, `regenerable = True`: the rule author's statement that losing the path costs only time. Coverage and claim decide permission:
+
+<Table rows={permission} cols={[{ head: "Coverage", value: "coverage" }, { head: "Claim", value: "claim" }, { head: "Unattended, mode = \"delete\"", value: (r) => <span class={`mark ${r.unattended.mark}`}>{r.unattended.text}</span> }, { head: "tend clean --item", value: (r) => <span class={`mark ${r.interactive.mark}`}>{r.interactive.text}</span> }]} />
+
+Coverage is recomputed for each candidate right before its quarantine rename, reading the ignore files as they are then, and an unreadable ignore file or missing root makes the whole set count as covered. No rule, detector or `CACHEDIR.TAG` changes coverage, so a false detection can never drop a path from backup.
+
+<p class="caveat"><b>What this relaxes</b><code>docs/design.md</code> keeps a blanket "snapshot before cleaning a project's artifacts" guard and says not to relax it before Q14 is decided. The proposal drops it for uncovered paths: no backup holds them, so the guard would only make deletion wait on a healthy backup (ten days in T4, during T2's disk emergency) without making a byte recoverable.</p>
+
+Consent is the mode: a rule acts only after you set `mode = "delete"`, normally after `tend clean --dry-run --rule R`. A separate approval fingerprint was dropped as protecting nothing the guards do not.
+
+<h3 id="guards">Guards</h3>
+
+<Table rows={guards} cols={[{ head: "Guard", value: (g) => `${g.id} ${g.name}` }, { head: "Passes when", value: "check" }, { head: "Otherwise", value: "fail" }]} />
+
+The quarantine is `~/.local/state/tend/quarantine/`, never selected for backup; a same-directory rename would stop matching the `.gitignore` line and get uploaded. Rename needs one volume: paths elsewhere are refused (observed: roots, `~/Library` and `/private/var/folders` share one here). Illustrative cases:
+
+<Table rows={cases} cols={[{ head: "Path", value: (c) => <code>{c.path}</code>, note: "why" }, { head: "Rule", value: "rule" }, { head: "Coverage", value: "coverage" }, { head: "Outcome", value: (c) => <span class={`mark ${c.outcome.mark}`}>{c.outcome.text}</span> }]} />
+
+<details>
+<summary>What does a rule look like?</summary>
+
+Illustrative, from §8.1. A command is declared at the top of the config with a fixed argv; a rule can only name it.
+
+```python
+command("simctl-delete-unavailable",
+        argv = ["xcrun", "simctl", "delete", "unavailable"])
+
+def derived_data(entries, ctx):
+    days = 3 if ctx.low_disk else 14
+    return [finding(e, regenerable = True, why = "DerivedData idle %dd" % e.idle_days)
+            for e in entries if e.idle_days >= days]
+
+rule(name = "xcode-derived-data",
+     scan = children("~/Library/Developer/Xcode/DerivedData"),
+     evaluate = derived_data,
+     unless_running = ["Xcode", "xcodebuild"],
+     mode = "delete")
+```
+
+Selectors: `children`, `glob`, `path`, `artifacts(roots, table)`, `nothing`. `ctx` holds `now`, `home`, `temp_dir`, `machine`, `free_bytes`, `low_disk`. Cleanup runs hourly, and at once below 20 GiB free, before backups. `cache-maintain.py`'s Chrome clones, Turbo and `uv` caches, logs, temp, DerivedData and simulator runtimes each map to one rule (§8.6).
+
+</details>
+
+<h3 id="h2">The H2 gap: a false claim on never-backed-up data</h3>
+
+The shipped artifact table claims `build/` beside `sdkconfig` and `CMakeLists.txt` (ESP-IDF) when git ignores it. A held-out scenario put hand-made KiCad fabrication outputs there:
+
+```mermaid
+flowchart LR
+	h2b["build/<br>KiCad fab outputs,<br>gitignored"] --> h2c{"covered?"}
+	h2c -->|"no"| h2r{"claimed?"}
+	h2r -->|"yes: sdkconfig<br>+ CMakeLists.txt"| h2g["G1–G5 pass"]
+	h2g --> h2d["removed in<br>the same pass"]:::bad
+	h2r -.-> h2e["exposure hides<br>claimed entries"]:::warn
+```
+
+G1 passes (no tracked file, no `.git`), G3 passes (nothing open), G4 passes (fab outputs sit idle). G5 empties the quarantine in the same pass: no snapshot, no undo, and `tend exposure` never showed the directory as unbacked. opus and DeepSeek rated it blocking, gpt high; it is Q14's core question, what may delete data no backup holds.
+
+Fixes from §17.1, with their effect on H2 and on T2's low-disk incident. A needs a signature only a build tool writes (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file) inside the candidate; it closes H2 at its cause while keeping unattended cleanup. B adds recovery for false claims A does not foresee, at a week of held disk.
+
+<div class="wide">
+
+<Question name="q14" legend="Decision 1: how does Q14 close the H2 gap?" rows={fixes} cols={[{ head: "Option", value: "name" }, { head: "H2", value: (f) => <span class={`mark ${f.h2.mark}`}>{f.h2.text}</span>, note: "h2note" }, { head: "T2, 5 GB free", value: (f) => <span class={`mark ${f.t2.mark}`}>{f.t2.text}</span>, note: "t2note" }, { head: "Cost", value: "cost" }]} recommended="A. Tool signature inside the candidate" note />
+
+</div>
+
+<details>
+<summary>What else did the judges propose?</summary>
+
+- List claimed uncovered paths in `tend exposure` instead of hiding them (gpt, opus).
+- Allow unattended uncovered deletion only inside backup roots or known cache and temp locations, suggest elsewhere (gpt); round 3's exclude-list draft had a fixed list of user-data locations where no rule deletes unattended.
+- Declared commands carry no coverage or claim and run in delete mode; opus notes this narrows "a subprocess action must not bypass the safety contract" (non-blocking).
+
+</details>

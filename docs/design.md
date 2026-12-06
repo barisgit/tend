@@ -2,6 +2,7 @@
 
 Design phase: personal macOS tool first, server support later; no implementation exists in this repository.
 Source: T3 Code thread `1d22cad6-a04f-47cf-99e2-786ea8f6cea8` (30 runs, read through item 187); question numbers below follow the original questions, not the thread's later renumbered summaries. Later user corrections take precedence.
+Decisions 14-18 were settled on 2026-12-06 from the proposal on branch `design/proposal` (`docs/proposed-design.md`) and its explainer `docs/explainer/proposal/proposal.html`; the rest of that proposal is not settled.
 
 ## Settled decisions
 
@@ -19,26 +20,21 @@ Source: T3 Code thread `1d22cad6-a04f-47cf-99e2-786ea8f6cea8` (30 runs, read thr
 12. **Defer user-facing restore tooling: plain `restic restore` is sufficient; backups require no tend-specific format, metadata or index to restore.** Keep `machine = "mbp"` in configuration and pass it as restic's host, rather than deriving identity from the hostname, so a replacement Mac can continue the same snapshot history.
 13. **A destination is exactly one restic repository; a backup set can target several, each receiving its own direct `restic backup`, not `restic copy`.** Independent destinations provide redundancy; sets/machines may share a repository for deduplication, while separate destinations provide isolation at the cost of separate initial uploads and repository-wide prune contention.
 
+14. **Cleanup permission is coverage first (answers Q14).** Detection never removes a path from backup: only the user's roots, ignore files and `exclude` decide coverage. A path a backup covers is never deleted unattended in v1, only suggested. An uncovered path is deleted unattended only when a rule in `mode = "delete"` claims it regenerable, the engine guards pass (path invariants, coverage recomputed at action time and failing closed, not in use, idle), and a signature the build tool itself writes lies inside the candidate (for example `CMakeCache.txt`, `CACHEDIR.TAG` or a package manager's state file); user rules declare their signature. This replaces the blanket "snapshot before cleaning a project's artifacts" guard, because a snapshot cannot protect a path no backup holds. **Why the signature:** held-out scenario H2 (hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`) was deleted with no backup and no undo when markers alone decided. **Cost:** cleanup frees nothing for an artifact type until its signature is known; which real artifacts carry one needs a spike. The original three-class model (Protected/Rebuildable/Unprotected) is not adopted.
+15. **tend hands restic an exact exclude file; restic walks the roots.** tend walks each set with the same ignore semantics (layered `.gitignore` and `.resticignore`, set `exclude`, nested-repository rescue per D5) and writes the paths to exclude; it does not hand restic a file list. **Why:** an exclude file fails toward backing up more (a directory created or moved during a run stays under its root), while a file list fails toward silently missing data (restic exits 0 when a listed directory vanishes mid-run). Measured on `~/Programming_local` (30 GB): 2,772 exclude lines versus 9,930 list entries, 61-63 s versus 56 s dry-run wall time, a superset of the files. **Cost:** exclude patterns need escaping (verified on restic 0.19.1) and matching costs some CPU; set `exclude` lines must only ever drop paths, never whitelist. No gitignore form re-includes a file under an ignored parent directory; `!dir/`, `dir/*`, `!dir/keep` is the documented form.
+16. **Artifact detection is tend's own marker table in embedded Starlark, not kondo-lib (revises D6's detector).** kondo-lib's project types are a closed enum with no registration API (ESP-IDF and STM32 would need a fork), its scan stops at the first project root (missing nested projects), and it treats `build`, `bin`, `obj` and `vendor` as artifacts from a marker alone. kondo's tables remain reference material; D6's rule model and `CACHEDIR.TAG`-as-hint stand.
+17. **v1 narrows three settled details (revises D9, D10, D11):** network conditions are deferred and v1 gates on power only, because nothing verified detects a metered network or SSID from a launchd agent; secret problems are warnings, not errors, in rebuild-time `check-config`, because a locked keychain must not block unrelated rebuilds; only backup interval (`every`) and retention (`keep`) are configurable, with prune, check and drill cadences fixed until a need appears.
+18. **Design explainers are committed with the design** under `docs/explainer/`.
+
 ## Open questions
 
-### Q14 — Path classes and engine-enforced deletion permissions (first question to resume)
+### Raised 2026-12-06: resident process instead of a 15-minute tick
 
-**Not accepted:** the thread proposed this model, but the user never answered it; changing project or choosing a name did not settle it.
-
-| Proposed class | Classification | Proposed deletion permission |
-| --- | --- | --- |
-| Protected | Inside backup roots and not excluded | Only with a snapshot newer than the path's last change |
-| Rebuildable | Positively identified by artifact detection, `CACHEDIR.TAG`, or an explicit config declaration; gitignored alone is insufficient | Without a snapshot, still subject to open-file, process and idle guards |
-| Unprotected | Outside backup coverage and not positively identified as rebuildable | Suggest only in scheduled runs; deletion requires explicit per-item confirmation |
-
-The engine, not rules, would enforce these permissions; status would report exposed data, and positively rebuildable paths would be excluded from backups automatically.
-**Gain:** distinguishes disposable artifacts from irreplaceable exclusions, prevents unattended deletion of Downloads or ignored datasets, and gives backup and cleanup one exposure model.
-**Cost:** scans must combine ignore rules, artifact detection and markers; missed detection requires declarations, and classification precedence/coverage must be specified. An in-scope non-excluded path remains Protected unless explicitly classified otherwise.
-The proposal would replace the earlier blanket “snapshot before cleaning a project's artifacts” guard with class-specific permissions; do not implement that relaxation before Q14 is decided, or treat `CACHEDIR.TAG` alone as already-authorized deletion.
+The proposal runs a fixed launcher binary from launchd every 15 minutes. The user asked whether tend should instead run continuously, which would also allow file watchers. To decide: what a resident process gains (wake and low-disk events, FSEvents for coverage changes) against its costs (hang detection, restart on upgrade, one more lifecycle), with measured idle memory.
 
 ### Remaining specification and implementation checks
 
-- **Detection extensions:** ESP-IDF/STM32 markers were recommended additions to kondo-lib, not a separately accepted detector specification.
+- **Proposal residuals:** `docs/proposed-design.md` section 17 lists defects found at held-out acceptance (G1's tracked-file test needs a pathspec, a mount under a root is skipped silently, `damaged` clears on a payload-blind check, retention of vanished roots, a worker watchdog, `tend init` password handling); they must be fixed before the proposal's other parts are settled.
 - **Rule/API and safety details:** the thread's Starlark function names, CLI examples, thresholds and action signatures were illustrative, not an accepted API. Define discovery, guard coverage, path/snapshot freshness, and safe handling of command actions before implementation; a subprocess action must not bypass the engine's safety contract.
 - **Shared-repository upkeep:** Q11's machine/set isolation is the intended retention boundary, not a claim that `restic prune` is host-scoped; prune reclaims repository-wide unreferenced data. Specify snapshot selectors, locking and check/drill accounting without touching other machines' retained snapshots.
 - **Verification mechanics:** Q11 accepts rotating data checks, but repeating a literal `--read-data-subset=5%` is not evidence of complete coverage in 20 weeks; choose a supported rotation scheme. Define drill sample selection and unchanged-file comparison without assuming the live tree is static.

@@ -1,0 +1,85 @@
+<h2 id="runs" data-nav="Runs and alerts">Runs, state and alerts</h2>
+
+<h3 id="trigger">Trigger: launchd, launcher, tick, workers</h3>
+
+A short tick decides; detached workers do the long work, one per destination, each holding its own flock (<Term recall="d9">D9</Term>). One scheduled run, for a due OneDrive destination:
+
+```mermaid
+sequenceDiagram
+	participant L as launchd
+	participant X as tend-launch
+	participant T as tick
+	participant W as worker onedrive
+	participant R as restic
+	L->>X: :15, load or wake
+	X->>T: spawn, wait (kill at 10 min)
+	T->>T: config, state, decide
+	T-)W: spawn detached
+	T-->>X: exit 0
+	W->>R: backup --files-from-raw
+	R-->>W: status lines, bytes_done
+	W->>W: classify, write dest-onedrive.json
+```
+
+Calendar intervals at minutes 0, 15, 30, 45 coalesce into one run at wake; `StartInterval` would miss them during sleep (locally, an hourly job ran 55 times in about 84 h). The launcher exists because Full Disk Access binds to path plus code hash, so a nixpkgs bump would silently lose the grant: `~/.local/libexec/tend-launch` is installed once and never overwritten, and it alerts after 3 failed ticks in a row with the tick's last stderr line. Spike: whether the grant reaches `restic` in workers that outlive the launcher.
+
+<h3 id="outcomes">Run outcomes</h3>
+
+```mermaid
+flowchart TD
+	oa["backup attempt"]:::info --> oc["complete<br>exit 0, or 3 with only<br>vanished paths"]:::ok
+	oa --> odg["degraded<br>exit 3, unreadable"]:::warn
+	oa --> owt["not a failure<br>interrupted, locked,<br>network after progress"]
+	oa --> of["failure<br>everything else"]:::bad
+	oc --> ofg["forget runs"]
+	odg --> oal["snapshot kept,<br>alert, no forget"]
+	owt --> onx["retry next tick"]
+	of --> obo["backoff<br>15 min, 1 h, 6 h"]
+```
+
+Exit 3 means a snapshot was written but something was skipped; tend classifies each skipped path from restic's own text (observed on 0.19.1):
+
+<Table rows={skipped} cols={[{ head: "restic says", value: "says" }, { head: "Path", value: "path" }, { head: "Class", value: "cls" }, { head: "Run", value: (s) => <span class={`mark ${s.effect.mark}`}>{s.effect.text}</span> }]} />
+
+A degraded run advances `last_snapshot` but not `last_complete`. Progress is the attempt's highest `bytes_done` passing the stored mark; a network failure after progress counts no failure, so a slow first upload stays quiet. Sleep is caught by comparing `CLOCK_MONOTONIC` with `CLOCK_UPTIME_RAW` (verified): a gap over 60 s makes the attempt `interrupted`. A killed restic's lock is removed only when every lock is this host's and its pid is dead, because `restic unlock` also removes any lock older than 30 minutes from any host (verified).
+
+<h3 id="state">State: one writer per file</h3>
+
+<Table rows={stateFiles} cols={[{ head: "File in ~/.local/state/tend/", value: (s) => <code>{s.file}</code> }, { head: "Only writer", value: "writer" }, { head: "Holds", value: "holds" }]} />
+
+Each writer holds that file's flock and writes by temp file, fsync and rename; readers take no lock. The launcher's record sits outside the directory, so nothing in it can silence the launcher.
+
+<h3 id="alerts">Status and alerts</h3>
+
+```text
+scheduler          last tick 6m ago
+code -> onedrive   initial 31h        uploading: 132 GB processed, progress 20m ago
+code -> nas        complete 3d ago    OVERDUE   blocked: repo-missing (since 2d)
+onedrive upkeep    forget 6h  prune 4d  check cycle 3/20 (bucket 7/20, 2d)  drill 12d
+cleanup            last pass 40m  suggestions 3 (2.1 GiB, 1 covered)  freed 24h: 19.4 GiB
+exposure           7 excluded paths, 1.8 GiB not known rebuildable   (tend exposure)
+```
+
+Illustrative `tend status`. Alerts exist to make you act, so they are classed by what you can do:
+
+<div class="wide">
+
+<Table rows={alerts} cols={[{ head: "Class", value: "cls" }, { head: "Kinds", value: "kinds" }, { head: "Fires", value: "fires" }, { head: "Repeats", value: "repeats" }]} />
+
+</div>
+
+Every message names the cause and the next command, for example "OneDrive cannot sign in (token expired). Run: rclone config reconnect onedrive: then tend run onedrive". Delivery is `osascript` with the text as an argument, so paths cannot inject AppleScript.
+
+<h3 id="config">Config and install</h3>
+
+```python
+machine = "mbp"
+onedrive = destination(
+    name = "onedrive", repo = "rclone:onedrive:backups/restic",
+    password = keychain("tend-onedrive"), when = [on_ac()],
+)   # every = "24h", keep = keep(within = "48h", daily = 7, weekly = 4, monthly = 12)
+code = backup_set(name = "code", roots = ["~/Programming_local"], to = [onedrive])
+artifact_rules(roots = code.roots, mode = "delete")
+```
+
+Illustrative. Beside `rule` and `command`, these are the only settings (<Term recall="d10">D10</Term>). Fixed constants: prune 7 d, check 7 d at n/20, drill 30 d, cleanup hourly, low disk below 20 GiB, idle floor 24 h, overdue at 2 × `every`. `tend check-config` runs at every rebuild: evaluation, type and reference errors, missing roots, restic older than 0.19.1 fail it; a failing secret command, an unlistable root or an uninitialised destination only warn.

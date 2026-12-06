@@ -1,0 +1,27 @@
+<h2 id="challenges" data-nav="Challenges">Challenges to settled decisions</h2>
+
+The proposal departs from four of your decisions, each flagged with evidence; the judges found no unflagged contradiction.
+
+<div class="wide">
+
+<Table rows={challenges} cols={[{ head: "Challenge", value: (c) => <><b>{c.id}</b> to {c.d}</>, note: "says" }, { head: "Proposal", value: "proposal", note: "evidence" }, { head: "Judges", value: "status" }]} />
+
+</div>
+
+```mermaid
+flowchart LR
+	kroot["project/"] --> kcargo["Cargo.toml"]
+	kroot --> kfw["firmware/<br>sdkconfig, CMakeLists.txt"]
+	kroot --> ktgt["target/"]:::ok
+	kfw --> kbld["build/"]:::bad
+	kondo(["kondo"]) -->|"stops at the<br>first root"| kroot
+	kondo -.->|"never reaches"| kbld
+```
+
+C1 drawn on an illustrative nested project: kondo finds `target/` beside `Cargo.toml`, then skips the subtree, so the ESP-IDF `build/` below is never seen; ESP-IDF and STM32 rows would need a fork anyway. The own table is about 150 lines of Starlark in `std.star`, with kondo's tables as reference, and its claims need a second signal (the candidate must be gitignored). Decision 1's option A adds a third.
+
+<Question name="kondo" legend="Decision 3: replace kondo-lib with tend's own marker table (C1)?" options={{ yes: "Yes, own Starlark table", no: "No, keep kondo-lib and fork it", context: "Need more context" }} recommended="yes" note />
+
+C2–C4 narrow what D9, D10 and D11 promised. C2 is the weakest: gpt points to `NWPath.isExpensive` and `isConstrained`, which flag cellular and Personal Hotspot links without Location permission, and in held-out H6, with no condition set, the backup, a 1/20 check and the drill all ran over a hotspot at 8% battery. Accepting C2 keeps v1 power-only; a metered gate can be added later as a condition.
+
+<Question name="narrowing" legend="Decision 4: accept which narrowings?" multiple options={{ c2: "C2: power-only conditions in v1", c3: "C3: secret problems warn at rebuild", c4: "C4: only every and keep configurable" }} recommended={["c2", "c3", "c4"]} note />

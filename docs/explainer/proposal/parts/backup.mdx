@@ -1,0 +1,57 @@
+<h2 id="backup" data-nav="Backup">Backup: what restic stores</h2>
+
+tend decides the file set, restic stores it: per set, tend walks each root with your ignore files, rescues nested repositories, and passes the result to `restic backup --files-from-raw`. Illustrative project under a root:
+
+<div class="beside" data-width="full">
+
+- <span data-ref="src">src/</span>: every file admitted, so the whole directory is one list entry.
+- <span data-ref="git">.git/</span>: one whole entry, never filtered or descended (<Term recall="d5">D5</Term>).
+- <span data-ref="env">.env</span>: gitignored, back in through `!.env` in `.resticignore` (<Term recall="d4">D4</Term>).
+- <span data-ref="tgt">target/</span>: dropped by `.gitignore`.
+- <span data-ref="feat">.worktrees/feat/</span>: its parent is ignored, but a readdir-only descent finds its `.git` file. It is rescued and walked with only its own ignore files, because outer `.gitignore` lines speak about the outer repository's git, not about backup. A `.resticignore` or `exclude` line opts out.
+- <span data-ref="data">data/</span>: dropped and claimed by no rule. It is in no backup, and `tend exposure` lists it.
+
+```mermaid
+flowchart LR
+	root["proj/ under a root"] --> src["src/"]:::ok
+	root --> git[".git/"]:::ok
+	root --> env[".env"]:::ok
+	root --> tgt["target/"]
+	root --> wt[".worktrees/"]
+	wt --> feat["feat/<br>nested repo"]:::info
+	root --> data["data/"]:::warn
+```
+
+</div>
+
+<b data-tone="ok">Green</b> goes to restic, <b data-tone="info">blue</b> is rescued, <b data-tone="warn">amber</b> is exposed. The walk uses the `ignore` crate with hidden files on, global gitignore off (a global `.env` line must not silently drop data) and one filesystem; the set's `exclude` applies last. tend's state directory is the one path the engine itself never selects. Every set and destination pair is its own `restic backup` (<Term recall="d13">D13</Term>):
+
+```sh
+restic -r <repo> backup --files-from-raw <list> --host <machine> --tag set:<name> \
+       --group-by host,tags --json --one-file-system --retry-lock 10m
+```
+
+**Coverage** is the fact cleanup will rely on: a path is covered when some set's walk admits it or anything under it, or when that set's walk cannot be computed (fail closed). It is the same walk, run at the moment of asking, never read from the last backup.
+
+<details>
+<summary>What alerts when backed-up data leaves the backup?</summary>
+
+Each selection is compared with the list the latest backup received. A path that still exists, was in that list, and is now outside the selection (a pulled `.gitignore` line, an edited `exclude`, a removed root) raises one coverage-loss alert naming set, size, first path, deciding line and fix, for example: "code: 3.2 GiB left the backup: ~/P/x/data (~/P/x/.gitignore:7). Keep it: add !data/ to .resticignore". The next run compares against the new list, so it does not repeat (P16, §4.4). Data that was never backed up only appears in `tend exposure`; tend cannot know a dataset is precious.
+
+</details>
+
+<h3 id="list-choice">File list or exclude list</h3>
+
+The proposal hands restic a file list. Rounds 3 and 4 tried the inverse: restic walks the roots and tend writes an exact `--exclude-file`. Both forms, built by the same walk for `~/Programming_local` (30 GB, 255 repositories) and fed to `restic backup --dry-run` (observed):
+
+<div class="wide">
+
+<Table rows={[...listMeasures, ...listFailures]} cols={[{ head: "", value: "what" }, { head: "File list (proposed)", value: (r) => (typeof r.file === "string" ? r.file : <span class={`mark ${r.file.mark}`}>{r.file.text}</span>) }, { head: "Exclude list (explored)", value: (r) => (typeof r.excl === "string" ? r.excl : <span class={`mark ${r.excl.mark}`}>{r.excl.text}</span>) }]} />
+
+</div>
+
+The file list is faster and stores less, but each of its failures loses data silently; the exclude list's failures back up more. Neither can re-include a file under an ignored parent (gitignore and restic excludes behave the same), so the proposal's original argument for the file list is false (§17.7); what remains for it, nested-repository rescue and exact coverage, the exclude-list drafts also do.
+
+The exclude-list drafts scored lower for defects unrelated to the list: r3-a matched `exclude` lines as `ignore` overrides, which whitelist (opus: blocking, one-line fix); r4-a2 added a fifth challenge relaxing the snapshot guard before Q14 and a wrong `check` lock claim. Cost of the exclude list: restic tests every path against every line, about 22 ns a pair, some 11 CPU-minutes a run for a home-wide set of 3 M paths and 10 k lines (inferred; spike).
+
+<Question name="selection" legend="Decision 2: which form does tend hand restic?" options={{ exclude: "Exclude list: restic walks the roots", file: "File list, as the proposal says", spike: "Spike both on a home-wide set first", context: "Need more context" }} recommended="exclude" note />

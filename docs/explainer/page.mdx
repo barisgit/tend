@@ -1,0 +1,270 @@
+---
+title: "tend: the design so far"
+contents: true
+---
+import { Plot, Records, Stepper, Table } from "kit";
+import { areas, decisions, disk, kept, keptBy, oldestKept, openItems, q14Paths } from "./data.ts";
+import "./page.css";
+
+# tend: the design so far
+
+tend is a planned Rust tool for your Mac that backs up with restic and cleans rebuildable clutter, using one shared picture of which files matter. The design has 13 settled decisions and no code yet. The next open question is [Q14](#q14): how cleanup decides what it may delete.
+
+<dl class="stats">
+<div class="stat"><dt>Settled decisions</dt><dd>13</dd></div>
+<div class="stat"><dt>Next question</dt><dd>Q14</dd></div>
+<div class="stat"><dt>Open items</dt><dd>{openItems.length}</dd></div>
+<div class="stat"><dt>Code written</dt><dd>None</dd></div>
+</dl>
+
+## The whole system
+
+<b data-tone="ok">Settled</b> parts are green; parts with <b data-tone="warn">open questions</b> are amber.
+
+<div class="wide">
+
+```mermaid tag:cfg=1 tag:sched=2 tag:disc=3 tag:backup=4 tag:upkeep=5 tag:clean=6 tag:status=7
+flowchart LR
+	launchd(["launchd"]) -->|"15 min, login, wake"| sched["Scheduler"]:::ok
+	cfg["config.star"]:::ok --> disc["Discovery"]:::ok
+	sched --> backup["Backup runner"]:::ok
+	sched --> upkeep["Upkeep"]:::warn
+	sched --> clean["Cleanup engine"]:::warn
+	disc --> backup
+	disc --> clean
+	backup -->|"restic backup"| repos[("restic repos<br>OneDrive via rclone")]
+	upkeep -->|"forget, prune, check"| repos
+	clean -->|"delete or suggest"| files[("Your files")]
+	backup --> status["Status and alerts"]:::ok
+	upkeep --> status
+	clean --> status
+```
+
+</div>
+
+- <span data-ref="cfg">1</span> [config.star](#config): one Starlark file for destinations, backup sets, schedules and cleanup rules.
+- <span data-ref="sched">2</span> [Scheduler](#schedule): launchd wakes tend; it runs whatever is overdue.
+- <span data-ref="disc">3</span> [Discovery](#backup): finds backup roots, applies ignore files, reads git state, detects artifacts.
+- <span data-ref="backup">4</span> [Backup runner](#backup): one direct `restic backup` per destination.
+- <span data-ref="upkeep">5</span> [Upkeep](#upkeep): forget, prune, check and restore drills.
+- <span data-ref="clean">6</span> [Cleanup engine](#cleanup): Starlark rules suggest; the engine decides and deletes.
+- <span data-ref="status">7</span> Status and alerts: age of each destination's last success, and why it failed.
+
+## Why tend exists
+
+On 2026-10-25 the Mac fell to 4 GB free. Two kinds of rebuildable clutter caused it, and more kept growing in the days after. Backups at the time ran through an older prototype.
+
+<Plot label="Disk space taken by rebuildable clutter, GB" option={{ categories: disk.map((d) => d.name), horizontal: true, series: [{ name: "GB", type: "bar", data: disk.map((d) => d.gb), fill: disk.map((d) => (d.incident ? "accent" : "hollow")), label: { digits: 1, unit: "GB" } }], marks: [] }} />
+
+The two solid bars caused the 4 GB low; the hollow ones grew from Oct 25 to 30. `cache-maintain.py` in nix-darwin now prunes Chrome clones hourly as a stopgap until tend replaces it.
+
+```mermaid
+flowchart LR
+	cobr["cobr<br>Python, zip archives"] --> re["restic-enhanced<br>Rust prototype"]
+	re --> low["2026-10-25<br>4 GB free"]:::bad
+	low --> stop["cache-maintain.py<br>hourly stopgap"]
+	stop --> thread["Design thread<br>13 decisions"]:::ok
+	thread --> now["Now: Q14"]:::warn
+```
+
+<details>
+<summary>What carries over from cobr and restic-enhanced?</summary>
+
+cobr skipped parts of git repositories, which can lose unpushed commits; tend backs up all of `.git` instead (D5). restic-enhanced proved layered `.gitignore`/`.resticignore` handling with restic and produced the existing OneDrive snapshots; tend borrows its ideas but starts a fresh codebase (D2).
+
+</details>
+
+<h2 id="backup">What gets backed up, and where</h2>
+
+Backup coverage is whatever your configuration says: roots you list, minus what ignore files exclude (D4). Within a git repository tend keeps everything git would need, including all of `.git` (D5). Illustrative project:
+
+<div class="cols wide">
+<figure class="fig">
+
+```mermaid
+flowchart LR
+	root["Projects/<br>a backup root"] --> proj["proj/"]
+	proj --> src["src/"]:::ok
+	proj --> git[".git/, all of it"]:::ok
+	proj --> env[".env<br>gitignored, re-included"]:::ok
+	proj --> target["target/<br>gitignored"]
+	proj --> data["data/big.csv<br>gitignored"]:::warn
+```
+
+</figure>
+<figure class="fig">
+
+```mermaid
+flowchart TD
+	set["Backup set<br>machine = mbp"]:::info -->|"restic backup"| od[("OneDrive repo<br>via rclone")]
+	set -->|"restic backup"| two[("Second repo<br>if configured")]
+	other["Other set or Mac"] -.->|"may share"| od
+```
+
+</figure>
+</div>
+
+<b data-tone="ok">Backed up</b>: source, all of `.git`, and `.env`, which `.resticignore` re-includes although git ignores it. `target/` is excluded and rebuildable. <b data-tone="warn">data/big.csv</b> is excluded too but cannot be rebuilt: it is exposed, and Q14 decides what cleanup may do with such paths.
+
+On the right: each destination is exactly one restic repository, and each gets its own direct `restic backup` rather than a `restic copy` of another (D13). OneDrive is reached through rclone directly, not through the local sync folder (D8). Sets and Macs may share a repository to deduplicate.
+
+<h2 id="schedule">A scheduled run</h2>
+
+tend runs on a 15-minute tick and does only what is overdue, measured from each destination's last success (D9). Step through one run:
+
+<Stepper start={1} label="One scheduled run, step by step" refs={["m1", "m2 m3", "m4 m5", "m6 m7", "m8", "m9", "m10"]} captions={["launchd starts tend: every 15 minutes, at login, and on wake.", "tend takes its single-instance lock and checks the network and power gates. OneDrive last succeeded 26 hours ago, past the 24-hour target, so it is due.", "restic backs up with host mbp, uploading only chunks the repository lacks. A network drop here leaves the success age unchanged; the next tick retries.", "The new snapshot is saved.", "After a successful backup tend runs forget, limited to this machine and set: 7 daily, 4 weekly, 12 monthly, everything from the last 48 hours.", "tend records the success. Status shows each destination's age and last error.", "An alert appears only when a destination is overdue, not for each transient failure. One slow destination never blocks another."]}>
+
+```mermaid
+sequenceDiagram
+	participant L as launchd
+	participant T as tend
+	participant R as restic
+	participant O as OneDrive repo
+	participant A as macOS alert
+	L->>T: tick
+	T->>T: lock, gates
+	T->>T: OneDrive due (26 h)
+	T->>R: backup --host mbp
+	R->>O: new chunks
+	O-->>R: stored
+	R-->>T: snapshot saved
+	T->>R: forget (7d 4w 12m 48h)
+	T->>T: record success
+	T--)A: only if overdue
+```
+
+</Stepper>
+
+<h2 id="upkeep">Upkeep and retention</h2>
+
+Each destination has its own upkeep clock, on the same age-based scheduler (D11).
+
+| Task | Default cadence | On failure |
+|---|---|---|
+| Backup | every 24 h | retry next tick; alert when overdue |
+| Forget | after each successful backup | retry next backup |
+| Prune | weekly | retry; reclaims space repository-wide |
+| Check | weekly, a rotating 5% of data | alert at once |
+| Restore drill | monthly | alert at once |
+
+With one backup a day, the retention policy keeps {kept.length} snapshots reaching back {oldestKept} days: dense for the last week, then one per week, then one per month.
+
+<Plot label="Snapshots kept by the default policy, by age" height="13rem" option={{ series: [{ name: "daily", type: "stem", data: keptBy("daily") }, { name: "weekly", type: "stem", data: keptBy("weekly").map(([x]) => [x, 0.75]) }, { name: "monthly", type: "stem", data: keptBy("monthly").map(([x]) => [x, 0.5]) }], x: { min: 0, max: 370, name: "days ago" }, y: { min: 0, max: 1.15, labels: false } }} />
+
+A drill restores random files from the latest snapshot into temporary storage, verifies them, and compares only those whose live copy has not changed since. How the 5% rotation provably covers all data, and how drills sample, are still open.
+
+<h2 id="config">Configuration, install and restore</h2>
+
+```mermaid
+flowchart LR
+	nix["nix-darwin rebuild"] -->|"installs"| bin["tend + launchd job"]:::ok
+	nix -->|"places"| cfgfile["~/.config/tend/<br>config.star"]:::ok
+	nix -->|"runs"| chk["tend check-config"]:::warn
+	bin -->|"at runtime"| sec[("Keychain,<br>rclone creds")]
+	bin -->|"restore: plain restic"| rrepos[("restic repos")]
+```
+
+One `config.star` holds everything, with optional `load()` files; it names secrets but never contains them (D10). `tend check-config` validates types, references, roots and secret availability before unattended runs.
+
+<p class="caveat"><b>Not separately approved</b>You answered "yes one starlark"; the Keychain and activation-time check details were recorded with it but never confirmed on their own.</p>
+
+Restoring needs nothing from tend: plain `restic restore` works (D12). The config sets `machine = "mbp"`, used as restic's host, so a replacement Mac continues the same snapshot history instead of starting a new one.
+
+<h2 id="cleanup">Cleanup: rules find, the engine decides</h2>
+
+```mermaid
+flowchart LR
+	kondo["kondo-lib<br>artifact detection"] --> rules["Starlark rules"]:::info
+	tag["CACHEDIR.TAG<br>a hint only"] --> rules
+	rules -->|"findings"| engine["Engine: classify<br>and guard"]:::warn
+	engine -->|"delete"| fs[("Your files")]
+	engine -->|"suggest"| cstatus["Status"]
+	engine -->|"dry-run"| report["Report"]
+```
+
+Rules in `config.star` look at paths and return findings; they cannot touch the filesystem or run processes (D6). The Rust engine owns every action and every safety check: open files, running processes, idle time, and whether a backup is fresh enough. The exact rule API and safety contract are open; the function names seen during the design thread were illustrative.
+
+<h2 id="q14">Q14: what may cleanup delete?</h2>
+
+The proposal sorts every path into one class, and the class, not the rule, decides what deletion is allowed:
+
+| Class | Meaning | Deletion allowed |
+|---|---|---|
+| Protected | In backup coverage | only when a snapshot is newer than the path's last change |
+| Rebuildable | Detected artifact, or declared in config | without a snapshot, after open-file, process and idle guards |
+| Unprotected | Neither | suggested only; delete with per-item confirmation |
+
+Gitignored alone never makes a path Rebuildable. The open choice is the order of the checks, or whether to drop Unprotected:
+
+<div class="cols wide">
+<figure class="fig">
+
+**A. Rebuildable first** (original proposal)
+
+```mermaid
+flowchart TD
+	p["Path"] --> r{"Detected or<br>declared?"}
+	r -->|"yes"| RB["Rebuildable<br>and dropped from backup"]:::warn
+	r -->|"no"| c{"In backup<br>coverage?"}
+	c -->|"yes"| PR["Protected"]:::ok
+	c -->|"no"| UN["Unprotected"]
+```
+
+</figure>
+<figure class="fig">
+
+**B. Coverage first**
+
+```mermaid
+flowchart TD
+	p["Path"] --> c{"In backup<br>coverage?"}
+	c -->|"yes"| PR["Protected"]:::ok
+	c -->|"no"| r{"Detected or<br>declared?"}
+	r -->|"yes"| RB["Rebuildable"]
+	r -->|"no"| UN["Unprotected"]
+```
+
+</figure>
+</div>
+
+C keeps A's order but merges Unprotected into Protected. Six real kinds of path under each:
+
+<Table rows={q14Paths} cols={[{ head: "Path", value: (p) => <code>{p.path}</code>, note: "what" }, { head: "A. Rebuildable first", value: (p) => <span class={`mark ${p.a.mark}`}>{p.a.text}</span>, note: (p) => p.a.note }, { head: "B. Coverage first", value: (p) => <span class={`mark ${p.b.mark}`}>{p.b.text}</span>, note: (p) => p.b.note }, { head: "C. Two classes", value: (p) => <span class={`mark ${p.c.mark}`}>{p.c.text}</span>, note: (p) => p.c.note }]} />
+
+<aside class="callout"><b>Recommendation: B</b>In B, artifact detection can never remove anything from backup: coverage comes only from your config and ignore files, which D4 already settled. A wrong detection inside a backup root (<code>lab/build/</code>) stays backed up and can be deleted only after a snapshot. The cost: artifacts a repository forgot to gitignore get uploaded, and they wait for a fresh snapshot before deletion. Stale builds, like the 16 GB in October, are unchanged, so they qualify quickly.</aside>
+
+A and C would drop a falsely detected folder from backup and delete it in the same step. C also leaves tend unable to ever delete Downloads or ignored datasets, because they are never snapshotted.
+
+<details>
+<summary>What comes right after Q14?</summary>
+
+- **Q15:** does `CACHEDIR.TAG` alone make a directory Rebuildable, or only exclude it from backup? D6 already calls it a hint.
+- **Q16:** how is an Unprotected path deleted: an interactive command with per-item confirmation showing path, size and last change, or never by tend?
+- What "a snapshot is newer" means when there are several destinations: newest on any, or on all.
+
+</details>
+
+## Open specification items
+
+The backup path itself is settled; three of these block cleanup.
+
+<Table rows={openItems} cols={[{ head: "Item", value: "item" }, { head: "Blocks", value: "blocks" }, { head: "What is missing", value: "missing" }]} />
+
+Deferred on purpose: restore conveniences beyond plain restic, a desktop UI, and server support with a published package name.
+
+## All settled decisions
+
+Numbers follow the original design questions. Open a decision for its reasoning.
+
+<Records id="decisions" data={decisions} idField="id" fields={{ id: { label: "No.", kind: "text" }, title: { label: "Decision", kind: "text" }, area: { label: "Area", kind: "category", values: areas }, detail: { label: "Why", kind: "text" } }} columns={["id", "title"]} groupBy={["area"]} detail="detail" open={1} />
+
+## Sources
+
+| What | Where |
+|---|---|
+| Design record, the source for this page | `tend/docs/design.md` |
+| Original brief and disk numbers | `~/.config/nix-darwin/BACKLOG.md`, "Disk hygiene tool" |
+| Current stopgap | `~/.config/nix-darwin/scripts/cache-maintain.py` |
+| Earlier Rust prototype | `~/Programming_local/Projects/restic-enhanced` |
+| Zip-based predecessor (cobr) | `~/Programming_local/Python/Projects/code_backuper` |
+| Design conversation | T3 thread `1d22cad6-a04f-47cf-99e2-786ea8f6cea8` |

@@ -25,6 +25,9 @@ signal-hook = "0.4"
 # Safe syscalls for the daemon: signalling worker process groups, testing whether a restic
 # lock's process is alive, the hostname restic writes into locks, free disk space.
 rustix = { version = "1", features = ["process", "system", "fs"] }
+# G1 asks git for a candidate under its NFC and NFD spellings: macOS file names and git index
+# entries may differ in Unicode normalisation, and a tracked file must never be missed.
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 # Scratch fixture trees and restic repositories in tests.

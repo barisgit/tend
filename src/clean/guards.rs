@@ -1,10 +1,13 @@
 //! Engine guards (proposal 8.3), independent of any rule: rules cannot add, skip or weaken
 //! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
 
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
+
+use unicode_normalization::UnicodeNormalization as _;
 
 use super::scan::Candidate;
 
@@ -59,6 +62,12 @@ pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
 }
 
 /// Fails when git tracks any file at or under `path`, or when git cannot say.
+///
+/// The pathspec is relative to the work tree and literal, so glob characters in names match
+/// only themselves. git compares bytes, while a name on disk and its index entry may differ in
+/// Unicode normalisation (macOS writes NFD; an index entry made with `core.precomposeunicode`
+/// is NFC, one made on Linux keeps whatever bytes it had). With precomposition off, so git
+/// leaves argv alone, the path is asked under its original, NFC and NFD spellings.
 fn tracked_files(path: &Path) -> Result<(), String> {
     let Some(work_tree) = path
         .ancestors()
@@ -67,11 +76,15 @@ fn tracked_files(path: &Path) -> Result<(), String> {
     else {
         return Ok(());
     };
+    let relative = path
+        .strip_prefix(work_tree)
+        .map_err(|e| format!("cannot place in {}: {e}", work_tree.display()))?;
     let output = Command::new("git")
         .arg("-C")
         .arg(work_tree)
+        .args(["--literal-pathspecs", "-c", "core.precomposeunicode=false"])
         .args(["ls-files", "-z", "--"])
-        .arg(path)
+        .args(spellings(relative.as_os_str()))
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !output.status.success() {
@@ -89,6 +102,20 @@ fn tracked_files(path: &Path) -> Result<(), String> {
         return Err(format!("holds {count} git-tracked file(s)"));
     }
     Ok(())
+}
+
+/// `name` as given, plus its NFC and NFD forms when they differ.
+fn spellings(name: &OsStr) -> Vec<OsString> {
+    let mut all = vec![name.to_owned()];
+    if let Some(text) = name.to_str() {
+        for form in [text.nfc().collect::<String>(), text.nfd().collect()] {
+            let form = OsString::from(form);
+            if !all.contains(&form) {
+                all.push(form);
+            }
+        }
+    }
+    all
 }
 
 /// Open files and working directories of every process, from one `lsof` per pass.
@@ -116,7 +143,7 @@ impl OpenFiles {
             match line.split_first() {
                 Some((b'f', fd)) => cwd = fd == b"cwd",
                 Some((b'n', name)) if name.first() == Some(&b'/') => {
-                    let path = PathBuf::from(std::ffi::OsStr::from_bytes(name));
+                    let path = PathBuf::from(OsStr::from_bytes(name));
                     if cwd {
                         open.cwds.push(path);
                     } else {

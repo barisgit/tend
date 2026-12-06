@@ -10,14 +10,21 @@
 //! Quarantine entries are named by their ledger id.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{
+    AtFlags, CWD, Dev, Dir, FileType, Mode, OFlags, RenameFlags, fstat, openat, renameat_with,
+    statat, unlinkat,
+};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::guards::OpenFiles;
@@ -101,12 +108,15 @@ pub struct Quarantine {
 
 impl Quarantine {
     /// Opens the quarantine `dir` (created with mode 0700) and its `ledger` file.
-    pub fn open(dir: PathBuf, ledger: PathBuf) -> anyhow::Result<Self> {
+    pub fn open(dir: &Path, ledger: PathBuf) -> anyhow::Result<Self> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&dir)
+            .create(dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
+        // lsof reports real paths: held paths must be spelled the same way to match.
+        let dir =
+            fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
         Ok(Self {
             dir,
             ledger,
@@ -131,7 +141,7 @@ impl Quarantine {
         self.append(&id, intent)
             .map_err(|e| format!("cannot write the ledger: {e:#}"))?;
         let held = self.dir.join(&id);
-        if let Err(e) = rename_noreplace(path, &held) {
+        if let Err(e) = rename_checked(path, &held) {
             let why = format!("cannot move into the quarantine: {e}");
             let _ = self.append(&id, Event::Failed { why: why.clone() });
             return Err(why);
@@ -190,6 +200,8 @@ impl Quarantine {
                 )
             }
         };
+        // A retry that removed nothing new leaves the intent pending without another line.
+        let event = event.filter(|e| !matches!(e, Event::Partial { freed: 0, .. }));
         let mut detail = detail;
         if let Some(event) = event
             && let Err(e) = self.append(&moved.id, event)
@@ -267,6 +279,10 @@ impl Quarantine {
             let Ok(line) = serde_json::from_str::<Line>(&line?) else {
                 continue;
             };
+            // Ids name entries in the quarantine; anything else (a hand edit) is ignored.
+            if !valid_id(&line.id) {
+                continue;
+            }
             let entry = state.entry(line.id).or_default();
             match line.event {
                 Event::Intent { rule, path } => *entry = (Some((rule, path)), true),
@@ -316,6 +332,15 @@ impl Quarantine {
     }
 }
 
+/// `<unix ms>-<pid>-<n>`, as `move_in` writes them.
+fn valid_id(id: &str) -> bool {
+    let parts: Vec<&str> = id.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The file is not empty and does not end in a newline.
 fn ends_torn(file: &mut File) -> std::io::Result<bool> {
     use std::io::{Read as _, Seek as _, SeekFrom};
@@ -326,6 +351,17 @@ fn ends_torn(file: &mut File) -> std::io::Result<bool> {
     let mut last = [0];
     file.read_exact(&mut last)?;
     Ok(last[0] != b'\n')
+}
+
+/// Renames `from` into the quarantine at `to`, refusing when any component of `from`'s parent
+/// is a symlink (`O_NOFOLLOW_ANY`): the path the checks judged is the one that moves.
+fn rename_checked(from: &Path, to: &Path) -> std::io::Result<()> {
+    let (Some(parent), Some(name)) = (from.parent(), from.file_name()) else {
+        return Err(std::io::Error::other("no parent directory"));
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY | OFlags::CLOEXEC;
+    let parent = openat(CWD, parent, flags, Mode::empty())?;
+    renameat_with(&parent, name, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
 }
 
 /// Renames without replacing anything at `to` (`renameatx_np` with `RENAME_EXCL`).
@@ -350,61 +386,99 @@ impl Removal {
     }
 }
 
-/// Removes a tree without following symlinks or leaving its filesystem. A vanished entry is
-/// fine; every other error is recorded with its path and the rest is still removed.
+/// Removes a tree without following symlinks or leaving its filesystem: every directory is
+/// opened with `O_NOFOLLOW` and checked against what `lstat` saw, and entries go by name
+/// relative to it (`unlinkat`), so a directory swapped for a symlink mid-removal is refused
+/// instead of followed. A vanished entry is fine; every other error is recorded with its path
+/// and the rest is still removed.
 fn remove_tree(path: &Path) -> Removal {
     let mut removal = Removal::default();
-    match fs::symlink_metadata(path) {
-        Ok(meta) => remove_entry(path, &meta, meta.dev(), &mut removal),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => removal.error(path, &e),
-    }
+    remove_at(CWD, path.as_os_str(), path, None, &mut removal);
     if removal.more > 0 {
         removal.errors.push(format!("and {} more", removal.more));
     }
     removal
 }
 
-fn remove_entry(path: &Path, meta: &fs::Metadata, dev: u64, removal: &mut Removal) {
-    if !meta.is_dir() {
-        settle(fs::remove_file(path), path, meta, removal);
-        return;
+/// Removes entry `name` of directory `dir` (shown as `path`). `dev` is the tree's device,
+/// `None` for the root.
+fn remove_at(dir: BorrowedFd, name: &OsStr, path: &Path, dev: Option<Dev>, removal: &mut Removal) {
+    let stat = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(Errno::NOENT) => return,
+        Err(e) => return removal.error(path, &e),
+    };
+    let blocks = u64::try_from(stat.st_blocks).unwrap_or(0) * 512;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return settle(unlinkat(dir, name, AtFlags::empty()), path, blocks, removal);
     }
-    if meta.dev() != dev {
-        removal.error(path, &"another filesystem; left in place");
-        return;
+    let tree_dev = dev.unwrap_or(stat.st_dev);
+    if stat.st_dev != tree_dev {
+        return removal.error(path, &"another filesystem; left in place");
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let child = match openat(dir, name, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return,
+        Err(e) => return removal.error(path, &e),
+    };
+    match fstat(&child) {
+        Ok(now) if now.st_dev == stat.st_dev && now.st_ino == stat.st_ino => {}
+        Ok(_) => return removal.error(path, &"changed while being removed; left in place"),
+        Err(e) => return removal.error(path, &e),
     }
     let errors_before = removal.errors.len() + removal.more;
-    match fs::read_dir(path) {
-        Ok(entries) => {
-            for entry in entries {
-                let child = match entry {
-                    Ok(entry) => entry.path(),
-                    Err(e) => {
-                        removal.error(path, &e);
-                        continue;
-                    }
-                };
-                match fs::symlink_metadata(&child) {
-                    Ok(meta) => remove_entry(&child, &meta, dev, removal),
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => removal.error(&child, &e),
-                }
-            }
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => return,
-        Err(e) => removal.error(path, &e),
+    for entry in entries(&child, path, removal) {
+        remove_at(
+            child.as_fd(),
+            &entry,
+            &path.join(&entry),
+            Some(tree_dev),
+            removal,
+        );
     }
     // A directory something inside could not leave is not empty; its error says enough.
     if removal.errors.len() + removal.more == errors_before {
-        settle(fs::remove_dir(path), path, meta, removal);
+        settle(
+            unlinkat(dir, name, AtFlags::REMOVEDIR),
+            path,
+            blocks,
+            removal,
+        );
     }
 }
 
-fn settle(result: std::io::Result<()>, path: &Path, meta: &fs::Metadata, removal: &mut Removal) {
+/// The names in directory `dir`, read before any is removed.
+fn entries(dir: &OwnedFd, path: &Path, removal: &mut Removal) -> Vec<OsString> {
+    let listing = match Dir::read_from(dir) {
+        Ok(listing) => listing,
+        Err(e) => {
+            removal.error(path, &e);
+            return Vec::new();
+        }
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        match entry {
+            Ok(entry) => {
+                let name = entry.file_name().to_bytes();
+                if name != b"." && name != b".." {
+                    names.push(OsStr::from_bytes(name).to_owned());
+                }
+            }
+            Err(e) => {
+                removal.error(path, &e);
+                break;
+            }
+        }
+    }
+    names
+}
+
+fn settle(result: rustix::io::Result<()>, path: &Path, blocks: u64, removal: &mut Removal) {
     match result {
-        Ok(()) => removal.freed += meta.blocks() * 512,
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Ok(()) => removal.freed += blocks,
+        Err(Errno::NOENT) => {}
         Err(e) => removal.error(path, &e),
     }
 }

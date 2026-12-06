@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs;
 use std::time::SystemTime;
 
 use jiff::Timestamp;
@@ -55,7 +56,7 @@ pub fn run(
         LockError::Io(e) => e,
     })?;
     let started = Timestamp::now();
-    let mut quarantine = Quarantine::open(locations.quarantine_dir(), state.ledger_file())?;
+    let mut quarantine = Quarantine::open(&locations.quarantine_dir(), state.ledger_file())?;
     let recovered = quarantine.recover()?;
     progress();
     let free_before = disk::free_bytes(&locations.home);
@@ -138,6 +139,11 @@ fn recheck(
         signature: finding.signature.clone(),
         measure: scan::measure(&finding.path),
     };
+    // Coverage and G1 judge this spelling of the path: it must be where the files really are.
+    if fs::canonicalize(&finding.path).ok().as_deref() != Some(finding.path.as_path()) {
+        let detail = "its path now leads elsewhere (a symlink or a move)".to_owned();
+        return blocked(Guard::G1, detail);
+    }
     if let Err(detail) = guards::g1(&candidate, protected) {
         return blocked(Guard::G1, detail);
     }
@@ -187,7 +193,10 @@ fn record(
         low_disk: report.plan.low_disk,
         free_before: report.free_before,
         free_after: report.free_after,
-        removed: count(ActionResult::Removed) + count(ActionResult::Partial),
+        removed: count(ActionResult::Removed)
+            + all()
+                .filter(|a| a.result == ActionResult::Partial && a.freed > 0)
+                .count(),
         freed_bytes: all().map(|a| a.freed).sum(),
         restored: count(ActionResult::Restored),
         failed: count(ActionResult::Failed),

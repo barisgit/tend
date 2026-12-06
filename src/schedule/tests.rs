@@ -354,12 +354,16 @@ fn cleanup_runs_hourly_and_at_once_when_disk_turns_low() {
         cleanup_due(Some(&last), None, false, t0() + HOUR),
         Some(CleanTrigger::Hourly)
     );
-    // Low disk since a pass that ran without it: at once, but once per worker start.
+    // Low disk since a pass that ran without it: early, but at most every 10 minutes, even
+    // when free space hovers at the level and the worker measured it just above.
     assert_eq!(
         cleanup_due(Some(&last), None, true, soon),
         Some(CleanTrigger::LowDisk)
     );
     assert_eq!(cleanup_due(Some(&last), Some(soon), true, soon), None);
+    let hovering = cleaned(soon, false);
+    let later = soon + SignedDuration::from_mins(2);
+    assert_eq!(cleanup_due(Some(&hovering), Some(soon), true, later), None);
     // A pass that already ran under low disk waits its hour.
     let low = cleaned(t0(), true);
     assert_eq!(cleanup_due(Some(&low), None, true, soon), None);

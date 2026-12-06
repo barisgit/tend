@@ -92,7 +92,7 @@ and never wait for each other.
 | Prune | Weekly, once every set going to the destination has a snapshot |
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
-| Cleanup | Hourly, and at once when free space drops below 20 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 14 to 3 idle days (G4's 24 h stays) and the power hold does not apply |
+| Cleanup | Hourly, and early (at most every 10 min) when free space drops below 20 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 14 to 3 idle days (G4's 24 h stays) and the power hold does not apply |
 | Hold | On battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume

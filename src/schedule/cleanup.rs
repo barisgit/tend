@@ -1,7 +1,7 @@
 //! When the daemon cleans, and which cleanup conditions need the user.
 //!
-//! Cleanup runs hourly, and at once when free space falls below the low-disk level and the
-//! last pass ran without low disk. It never waits on backups or the network; the power gate
+//! Cleanup runs hourly, and early when free space falls below the low-disk level and the
+//! last pass ran without low disk (at most every [`LOW_DISK_GAP`]). It never waits on backups or the network; the power gate
 //! holds it except under low disk (the daemon applies that).
 
 use jiff::{SignedDuration, Timestamp};
@@ -13,6 +13,9 @@ use crate::state::CleanRecord;
 
 /// Time between cleanup passes.
 const CLEAN_EVERY: SignedDuration = SignedDuration::from_hours(1);
+/// Least time between passes when low disk starts one early: free space hovering at the
+/// level must not restart full scans every minute.
+const LOW_DISK_GAP: SignedDuration = SignedDuration::from_mins(10);
 /// Passes in a row a delete-mode rule fails before it alerts.
 const RULE_FAILURES_TO_ALERT: u32 = 2;
 
@@ -53,10 +56,10 @@ pub fn cleanup_due(
     if attempted + CLEAN_EVERY <= now {
         return Some(trigger);
     }
-    // Low disk arrived since the last recorded pass, and no worker started since that pass.
+    // Low disk arrived since the last recorded pass.
     let recorded_without = last.is_none_or(|r| !r.low_disk);
-    let started_since = spawned.is_some_and(|s| last.is_none_or(|r| s > r.started));
-    (low_disk && recorded_without && !started_since).then_some(CleanTrigger::LowDisk)
+    (low_disk && recorded_without && attempted + LOW_DISK_GAP <= now)
+        .then_some(CleanTrigger::LowDisk)
 }
 
 /// The cleanup conditions that need the user: a delete-mode rule that keeps failing (its

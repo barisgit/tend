@@ -139,11 +139,15 @@ fn a_candidate_opened_after_the_rename_is_put_back() {
          rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
         work.display()
     ));
+    // lsof reports real paths; the sandbox's state directory is reached through /tmp, a
+    // symlink, so the quarantine must be matched by its real path.
+    let quarantine = sandbox.path("state/tend/clean/quarantine");
+    fs::create_dir_all(&quarantine).unwrap();
     sandbox.fake_tool(
         "lsof",
         &format!(
             "/usr/sbin/lsof \"$@\"\nfor d in {}/*; do [ -e \"$d\" ] && printf 'p1\\nf3\\nn%s/debug/app\\n' \"$d\"; done\nexit 0",
-            sandbox.path("state/tend/clean/quarantine").display()
+            fs::canonicalize(&quarantine).unwrap().display()
         ),
     );
     let report = sandbox.tend_json(&["clean", "--json"]);
@@ -155,6 +159,47 @@ fn a_candidate_opened_after_the_rename_is_put_back() {
         .map(|l| l["event"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(events, ["intent", "restored"]);
+}
+
+/// The project moves into a backed-up tree between the plan and the action, leaving a
+/// symlink behind: the old path now leads to covered files, so nothing is deleted.
+#[test]
+fn a_candidate_whose_path_now_leads_elsewhere_is_refused() {
+    let sandbox = Sandbox::new();
+    let (work, backed) = (sandbox.path("work"), sandbox.path("backed"));
+    cargo_project(&work.join("p"), true);
+    write(&work.join("p/target/notes.txt"), "hand-made");
+    backdate(&work.join("p/target"));
+    fs::create_dir_all(&backed).unwrap();
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         backup_set(name = \"b\", roots = [\"{}\"], to = [dest])\n\
+         rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        backed.display(),
+        work.display()
+    ));
+    // The plan's G1 asks git about the project; the move happens right after that answer.
+    git(&work.join("p"), &["init", "-q"]);
+    let real_git =
+        String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout).unwrap();
+    sandbox.fake_tool(
+        "git",
+        &format!(
+            "'{g}' \"$@\"; s=$?\nif [ -d '{w}/p' ] && [ ! -L '{w}/p' ]; then mv '{w}/p' '{b}/p' && ln -s '{b}/p' '{w}/p'; fi\nexit $s",
+            g = real_git.trim(),
+            w = work.display(),
+            b = backed.display()
+        ),
+    );
+    let report = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(
+        report["data"]["actions"],
+        serde_json::json!([]),
+        "{report:#}"
+    );
+    let finding = &report["data"]["findings"][0];
+    assert_eq!(finding["verdict"], "blocked:G1", "{report:#}");
+    assert!(backed.join("p/target/notes.txt").exists());
 }
 
 /// A crash between the rename and the removal leaves an intent without a completion; the

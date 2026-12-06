@@ -30,6 +30,16 @@ Decisions 14-18 were settled on 2026-12-06 from the proposal on branch `design/p
 21. **On repository damage tend alerts, stops forget and prune for that destination, and keeps backing up; repair is the user's (settled 2026-12-06).** `damaged` clears only after the user's repair and a passing check. **Cost, observed on restic 0.19.1:** after a data pack is lost, a plain backup uploads 0 B and check still fails, because the index still lists the lost blobs; only `restic repair index` followed by a backup re-uploads them (which also heals older snapshots). Continued backups therefore heal nothing until the user runs the repair, so the alert names the repair commands. Self-healing (tend running `repair index` itself) was considered and not chosen.
 22. **A `node_modules` without a tool-written state file inside stays suggest-only; a lockfile beside it (`bun.lock`, `package-lock.json`) is not a signature (settled 2026-12-06, applies D14).** Measured on `~/Programming_local`: 7 of 409 `node_modules` carry a signature inside (`.bun`, `.modules.yaml`, `.package-lock.json`); the rest, including 18 bun projects, are only suggested. **Why:** a marker beside the candidate is the evidence that deleted H2's KiCad `build/`.
 
+Decisions 23-29 were settled on 2026-12-06 while reviewing the scheduling slice (`tend daemon`).
+
+23. **The resident daemon stays (confirms D19).** A launchd timer is not simpler: it would still need its own watchdog for a hung restic and a second start path on wake. The daemon kills a worker whose restic progress counters stand still for 30 minutes; a slow upload keeps moving and is never killed.
+24. **`tend check <dest>` runs the rotating check on demand,** so a repaired destination clears `damaged` at once instead of waiting a week (D21).
+25. **The daemon passes every 60 s (refines D9's ~15 minutes),** plus at once on wake and when free space drops below 20 GiB. A pass only reads config and state, so frequency costs nothing measurable.
+26. **A backup is overdue after twice its `every`** (48 h at the default), scaling with `every`.
+27. **Alert classes are `damaged`, `failing` (two or more real failures in a row of a backup, forget, prune or check; network and lock failures never count), `overdue` and `config-invalid`, each delivered as a macOS notification at most daily while its condition lasts.** No `low-disk` alert until cleanup can act on low disk; the low-disk probe only triggers a pass.
+28. **State layout:** `dests/<dest>/{lock, upkeep.json, sets/<set>.json, sets/<set>.exclude}`, `sets/<set>.json`, `daemon.json` and `daemon.lock` under `~/.local/state/tend/`. One lock per destination, so its upkeep never overlaps its backup and destinations never wait on each other. Slice 1's `pairs/` records are dropped, not migrated: they only ever held scratch runs.
+29. **Only a complete backup advances the schedule.** An incomplete one (restic could not read some paths) is retried after the failure backoff (15 min, 1 h, then every 6 h) and alerts as `failing` from the second in a row; it does not hold forget, prune or check, because an unreadable local file says nothing about the repository. **Why:** otherwise a skipped file waits a whole interval with no alert until overdue.
+
 ## Open questions
 
 ### Remaining specification and implementation checks

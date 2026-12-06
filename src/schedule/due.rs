@@ -31,11 +31,13 @@ pub enum End {
 }
 
 impl End {
-    /// A backup that wrote a snapshot succeeded for scheduling; whether it was complete is
-    /// tracked by `last_complete` and surfaces as overdue.
+    /// Only a complete backup succeeds for scheduling. An incomplete one (restic skipped
+    /// paths it could not read) is a real failure: retried after the backoff and alerted as
+    /// failing when it repeats, so a skipped file never waits a whole interval unnoticed.
     pub fn of_backup(outcome: Outcome, failure: Option<Failure>) -> Self {
         match outcome {
-            Outcome::Complete | Outcome::Incomplete => Self::Success,
+            Outcome::Complete => Self::Success,
+            Outcome::Incomplete => Self::Failed(Failure::Other),
             Outcome::Interrupted => Self::Interrupted,
             Outcome::Failed => Self::Failed(failure.unwrap_or(Failure::Other)),
         }
@@ -76,11 +78,11 @@ pub fn is_due(next: Option<Timestamp>, now: Timestamp) -> bool {
     next.is_none_or(|at| now >= at)
 }
 
-/// A backup is due by the age of the pair's last snapshot (D9): an incomplete run is not
-/// repeated at once; its cause surfaces as overdue instead.
+/// A backup is due by the age of the pair's last complete snapshot (D9), or earlier when an
+/// incomplete or failed attempt's backoff ends.
 pub fn backup_next(pair: &PairRecord, every: SignedDuration) -> Option<Timestamp> {
     next_due(
-        pair.last_snapshot.as_ref().map(|s| s.at),
+        pair.last_complete.as_ref().map(|s| s.at),
         every,
         &pair.retry,
     )
@@ -129,8 +131,10 @@ impl Plan {
 }
 
 /// Decides a destination's due work from its records. `pairs` holds one record per set that
-/// backs up here. Prune and check wait while any backup here has never succeeded or its last
-/// attempt failed: they would fail for the same cause, and they take exclusive locks.
+/// backs up here. Prune and check wait while any backup here has never written a snapshot or
+/// its last attempt wrote none: they would fail for the same cause, and they take exclusive
+/// locks. An incomplete backup does not hold them: an unreadable local file says nothing
+/// about the repository.
 pub fn plan(
     destination: &Destination,
     pairs: &[PairRecord],
@@ -142,9 +146,13 @@ pub fn plan(
         .filter(|pair| is_due(backup_next(pair, destination.every), now))
         .map(|pair| pair.set.clone())
         .collect();
-    let healthy = pairs
-        .iter()
-        .all(|pair| pair.last_snapshot.is_some() && pair.retry == Retry::default());
+    let healthy = pairs.iter().all(|pair| {
+        pair.last_snapshot.is_some()
+            && pair
+                .last_attempt
+                .as_ref()
+                .is_some_and(|a| a.outcome != Outcome::Failed)
+    });
     Plan {
         backups,
         prune: healthy && upkeep.damaged.is_none() && is_due(prune_next(upkeep), now),

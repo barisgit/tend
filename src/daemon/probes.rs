@@ -8,7 +8,8 @@ use crate::schedule::Power;
 
 /// A wall-clock jump beyond the monotonic clock by more than this means the Mac slept.
 const SLEEP_GAP: Duration = Duration::from_secs(30);
-/// Below this much free space on the home volume the daemon raises a low-disk alert.
+/// Below this much free space on the home volume the daemon starts a pass at once. No alert:
+/// nothing acts on low disk until cleanup can delete.
 pub const LOW_DISK_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// Detects wake from sleep without `IOKit`: `Instant` (`CLOCK_UPTIME_RAW` on macOS) stops while

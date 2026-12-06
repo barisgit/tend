@@ -59,7 +59,7 @@ and never wait for each other.
 
 | Work | When |
 |---|---|
-| Backup | The last snapshot is older than the destination's `every` (default 24 h). An incomplete backup still wrote a snapshot, so it waits like a complete one and shows as overdue if it keeps happening |
+| Backup | The last complete snapshot is older than the destination's `every` (default 24 h). An incomplete backup (restic could not read some paths) is retried after 15 min, 1 h, then every 6 h, and alerts as `failing` from the second in a row |
 | Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest |
 | Prune | Weekly, once every set going to the destination has a snapshot |
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
@@ -81,7 +81,6 @@ the same conditions under "needs you":
 | `failing` | Two or more failures in a row of a backup, forget, prune or check, other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
-| `low-disk` | Under 20 GiB free on the home volume |
 
 Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`
 destination:

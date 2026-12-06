@@ -23,7 +23,6 @@ use anyhow::bail;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::output::bytes;
 use crate::config::{self, Config};
 use crate::locations::Locations;
 use crate::schedule::{self, Alert, DestinationRecords, Task};
@@ -147,7 +146,7 @@ impl Daemon<'_> {
     fn pass(&mut self) {
         let now = Timestamp::now();
         let free = probes::free_bytes(&self.locations.home);
-        let (mut alerts, config_loaded) = match config::load(self.locations) {
+        let (alerts, config_loaded) = match config::load(self.locations) {
             Ok(config) => {
                 self.record.blocked = None;
                 (self.schedule(&config, now), true)
@@ -164,9 +163,6 @@ impl Daemon<'_> {
                 (vec![alert], false)
             }
         };
-        if let Some(free) = free.filter(|&f| f < probes::LOW_DISK_BYTES) {
-            alerts.push(Alert::low_disk(&bytes(free)));
-        }
         // Without a config the other conditions are unknown, not cleared: keep their rate
         // limits so they do not all fire again once it loads.
         let unknown = (!config_loaded).then(|| self.record.notified.clone());

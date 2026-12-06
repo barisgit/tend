@@ -29,8 +29,6 @@ pub enum AlertKind {
     Overdue,
     /// config.star does not evaluate: nothing is scheduled.
     ConfigInvalid,
-    /// The home volume is low on free space.
-    LowDisk,
 }
 
 impl AlertKind {
@@ -40,7 +38,6 @@ impl AlertKind {
             Self::Failing => "failing",
             Self::Overdue => "overdue",
             Self::ConfigInvalid => "config-invalid",
-            Self::LowDisk => "low-disk",
         }
     }
 }
@@ -70,14 +67,6 @@ impl Alert {
             format!(
                 "config.star has errors, so no backups are scheduled ({detail}). Run: tend check-config"
             ),
-        )
-    }
-
-    pub fn low_disk(free: &str) -> Self {
-        Self::new(
-            AlertKind::LowDisk,
-            "home",
-            format!("Only {free} free on the home volume. See what can go: tend clean --dry-run"),
         )
     }
 }

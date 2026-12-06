@@ -74,11 +74,43 @@ fn a_backup_is_due_by_the_age_of_its_last_snapshot() {
     let pair = backed_up(t0(), Outcome::Complete);
     assert!(!is_due(backup_next(&pair, dest.every), t0() + HOUR * 23));
     assert!(is_due(backup_next(&pair, dest.every), t0() + HOUR * 24));
+}
 
-    // An incomplete run wrote a snapshot: not repeated at once, but it is not complete either.
-    let incomplete = backed_up(t0(), Outcome::Incomplete);
-    assert!(!is_due(backup_next(&incomplete, dest.every), t0() + HOUR));
-    assert!(incomplete.last_complete.is_none());
+#[test]
+fn an_incomplete_backup_is_retried_after_backoff_and_alerts_when_it_repeats() {
+    let dest = destination();
+    let mut pair = backed_up(t0(), Outcome::Complete);
+    let at = t0() + HOUR * 24;
+    record(&mut pair, at, Outcome::Incomplete, None);
+    assert_eq!(pair.last_complete.as_ref().unwrap().at, t0());
+    assert!(!is_due(
+        backup_next(&pair, dest.every),
+        at + SignedDuration::from_mins(14)
+    ));
+    assert!(
+        is_due(
+            backup_next(&pair, dest.every),
+            at + SignedDuration::from_mins(15)
+        ),
+        "retried after the first backoff step, not a whole interval later"
+    );
+    let upkeep = UpkeepRecord::new("nas");
+    assert!(
+        plan(&dest, &[pair.clone()], &upkeep, at + HOUR * 24 * 8).prune,
+        "an unreadable local file does not hold repository upkeep"
+    );
+    record(&mut pair, at + HOUR, Outcome::Incomplete, None);
+    let records = [DestinationRecords {
+        destination: &dest,
+        upkeep,
+        pairs: vec![pair],
+    }];
+    assert!(
+        alerts(&records, at + HOUR)
+            .iter()
+            .any(|a| a.kind == AlertKind::Failing),
+        "the second incomplete backup in a row needs the user"
+    );
 }
 
 #[test]
@@ -203,7 +235,7 @@ fn repeated_failures_damage_and_overdue_need_the_user() {
 
 #[test]
 fn alerts_repeat_daily_and_clear_with_their_condition() {
-    let alert = Alert::low_disk("9 GiB");
+    let alert = Alert::config_invalid("line 3: undefined name");
     let mut notified = BTreeMap::new();
     let alerts = [alert.clone()];
     assert_eq!(to_deliver(&alerts, &mut notified, t0()).len(), 1);

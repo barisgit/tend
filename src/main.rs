@@ -1,12 +1,21 @@
 //! tend: restic backups, cleanup of rebuildable clutter and repository upkeep.
+//!
+//! Composition root: parses the command line and hands it to the CLI layer.
 
-use clap::Parser;
+mod backup;
+mod clean;
+mod cli;
+mod config;
+mod diagnostic;
+mod locations;
+mod restic;
+mod state;
+mod walk;
 
-/// Back up, inspect and clean the roots described in `config.star`.
-#[derive(Parser)]
-#[command(version)]
-struct Cli {}
+use std::process::ExitCode;
 
-fn main() {
-    let _ = Cli::parse();
+use clap::Parser as _;
+
+fn main() -> ExitCode {
+    cli::run(cli::Cli::parse())
 }

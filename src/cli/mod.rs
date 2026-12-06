@@ -1,0 +1,135 @@
+//! Command-line interface: parses arguments, calls the domain modules, formats results.
+//!
+//! Exit codes: 0 success; 1 failure or invalid config; 2 usage error; 3 a backup wrote a
+//! snapshot but is incomplete; 130 interrupted.
+
+mod backup;
+mod check_config;
+mod clean;
+mod output;
+mod status;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+use crate::config::{self, Config};
+use crate::locations::Locations;
+use crate::state::StateDir;
+
+/// Back up, inspect and clean the roots described in config.star.
+#[derive(Parser)]
+#[command(
+    version,
+    after_help = "Config: ~/.config/tend/config.star (see examples/config.star). \
+                  State: ~/.local/state/tend/.\nRun `tend <command> --help` for examples."
+)]
+pub struct Cli {
+    /// Config file to use instead of ~/.config/tend/config.star.
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Validate config.star: types, references, roots; secrets and repositories as warnings.
+    #[command(
+        after_help = "Examples:\n  tend check-config\n  tend check-config --config examples/config.star --json"
+    )]
+    CheckConfig {
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create the restic repository of a local-path destination.
+    #[command(after_help = "Examples:\n  tend init scratch")]
+    Init {
+        /// Destination name from config.star.
+        destination: String,
+    },
+    /// Back up one set (or every set) in the foreground, once per destination.
+    #[command(
+        after_help = "Examples:\n  tend backup\n  tend backup code\n  tend backup code --dest scratch"
+    )]
+    Backup {
+        /// Backup set name; every set when omitted.
+        set: Option<String>,
+        /// Only this destination.
+        #[arg(long, value_name = "NAME")]
+        dest: Option<String>,
+    },
+    /// Show each (set, destination): last attempt, last complete backup, what is excluded.
+    #[command(
+        after_help = "Examples:\n  tend status\n  tend status --excluded\n  tend status --json"
+    )]
+    Status {
+        /// List the largest excluded paths and the ignore line that decided each.
+        #[arg(long)]
+        excluded: bool,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan a cleanup: findings and the engine's verdicts. Never deletes in this version.
+    #[command(
+        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --rule artifacts --json"
+    )]
+    Clean {
+        /// Required: this version only plans.
+        #[arg(long, required = true)]
+        dry_run: bool,
+        /// Only this rule.
+        #[arg(long, value_name = "NAME")]
+        rule: Option<String>,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Runs the parsed command and returns the process exit code.
+pub fn run(cli: Cli) -> ExitCode {
+    let locations = match Locations::from_env(cli.config) {
+        Ok(locations) => locations,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let state = StateDir::new(locations.state_dir.clone());
+    let result = match cli.command {
+        Command::CheckConfig { json } => Ok(check_config::run(&locations, json)),
+        Command::Init { destination } => {
+            load(&locations).and_then(|c| backup::init(&c, &locations, &destination))
+        }
+        Command::Backup { set, dest } => load(&locations)
+            .and_then(|c| backup::run(&c, &locations, &state, set.as_deref(), dest.as_deref())),
+        Command::Status { excluded, json } => {
+            load(&locations).and_then(|c| status::run(&c, &locations, &state, excluded, json))
+        }
+        Command::Clean { rule, json, .. } => {
+            load(&locations).and_then(|c| clean::run(&c, &locations, rule.as_deref(), json))
+        }
+    };
+    result.unwrap_or_else(|e| {
+        eprintln!("error: {e:#}");
+        ExitCode::FAILURE
+    })
+}
+
+/// Loads the config for commands that need a valid one; errors go to stderr.
+fn load(locations: &Locations) -> anyhow::Result<Config> {
+    config::load(locations).map_err(|errors| {
+        for error in &errors {
+            eprintln!("{error}");
+        }
+        anyhow::anyhow!(
+            "{} has {} error(s); run tend check-config",
+            locations.config_file.display(),
+            errors.len()
+        )
+    })
+}

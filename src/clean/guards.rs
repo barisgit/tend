@@ -1,0 +1,159 @@
+//! Engine guards (proposal 8.3), independent of any rule: rules cannot add, skip or weaken
+//! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
+
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use super::scan::Candidate;
+
+/// A candidate must be untouched this long (G4).
+pub const IDLE: Duration = Duration::from_hours(24);
+
+/// Paths G1 never lets a candidate be, contain or lie inside.
+pub struct Protected {
+    pub home: PathBuf,
+    /// Set and rule roots: a candidate may not be one or an ancestor of one.
+    pub roots: Vec<PathBuf>,
+    /// tend's state directory and config file.
+    pub own: Vec<PathBuf>,
+}
+
+/// G1: path invariants. `Err` carries why the path is refused.
+pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
+    let path = &candidate.path;
+    if !path.is_absolute() || path == Path::new("/") || *path == protected.home {
+        return Err("is / or the home directory".to_owned());
+    }
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err("is a symlink".to_owned());
+    }
+    if let Some(root) = protected.roots.iter().find(|r| r.starts_with(path)) {
+        return Err(format!("is or contains root {}", root.display()));
+    }
+    if let Some(own) = protected
+        .own
+        .iter()
+        .find(|o| o.starts_with(path) || path.starts_with(o))
+    {
+        return Err(format!("overlaps tend's {}", own.display()));
+    }
+    if path
+        .components()
+        .any(|c| c == Component::Normal(".git".as_ref()))
+    {
+        return Err("lies inside a .git directory".to_owned());
+    }
+    if candidate.measure.contains_git {
+        return Err("contains a .git entry (a repository)".to_owned());
+    }
+    if candidate.measure.unreadable > 0 {
+        let count = candidate.measure.unreadable;
+        return Err(format!("{count} entries inside could not be read"));
+    }
+    tracked_files(path)
+}
+
+/// Fails when git tracks any file at or under `path`, or when git cannot say.
+fn tracked_files(path: &Path) -> Result<(), String> {
+    let Some(work_tree) = path
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
+    else {
+        return Ok(());
+    };
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(work_tree)
+        .args(["ls-files", "-z", "--"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let count = output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|n| !n.is_empty())
+        .count();
+    if count > 0 {
+        return Err(format!("holds {count} git-tracked file(s)"));
+    }
+    Ok(())
+}
+
+/// Open files and working directories of every process, from one `lsof` per pass.
+pub struct OpenFiles {
+    files: Vec<PathBuf>,
+    cwds: Vec<PathBuf>,
+}
+
+impl OpenFiles {
+    /// Runs `lsof`; `Err` means every candidate counts as busy.
+    pub fn snapshot() -> Result<Self, String> {
+        let output = Command::new("lsof")
+            .args(["-nP", "-w", "-F", "fn"])
+            .output()
+            .map_err(|e| format!("cannot run lsof: {e}"))?;
+        if output.stdout.is_empty() {
+            return Err(format!("lsof listed nothing ({})", output.status));
+        }
+        let mut open = Self {
+            files: Vec::new(),
+            cwds: Vec::new(),
+        };
+        let mut cwd = false;
+        for line in output.stdout.split(|&b| b == b'\n') {
+            match line.split_first() {
+                Some((b'f', fd)) => cwd = fd == b"cwd",
+                Some((b'n', name)) if name.first() == Some(&b'/') => {
+                    let path = PathBuf::from(std::ffi::OsStr::from_bytes(name));
+                    if cwd {
+                        open.cwds.push(path);
+                    } else {
+                        open.files.push(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(open)
+    }
+
+    /// G3: a file open at or under the candidate, or a process working in its project.
+    pub fn g3(&self, candidate: &Candidate) -> Result<(), String> {
+        if let Some(file) = self
+            .files
+            .iter()
+            .chain(&self.cwds)
+            .find(|f| f.starts_with(&candidate.path))
+        {
+            return Err(format!("{} is open", file.display()));
+        }
+        if let Some(cwd) = self.cwds.iter().find(|c| c.starts_with(&candidate.project)) {
+            return Err(format!("a process works in {}", cwd.display()));
+        }
+        Ok(())
+    }
+}
+
+/// G4: nothing in the candidate changed within [`IDLE`].
+pub fn g4(candidate: &Candidate, now: SystemTime) -> Result<(), String> {
+    let idle = now
+        .duration_since(candidate.measure.newest)
+        .unwrap_or_default();
+    if idle < IDLE {
+        let hours = idle.as_secs() / 3600;
+        return Err(format!("changed {hours} h ago (needs 24 h idle)"));
+    }
+    Ok(())
+}

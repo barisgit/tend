@@ -1,0 +1,196 @@
+//! Evaluates `config.star` with tend's builtins into raw declarations.
+//!
+//! Rules get no filesystem, process or network access: the globals hold only pure Starlark
+//! extensions and tend's declaration builtins (D6). Paths stay unexpanded strings here;
+//! `config::load` resolves and validates them.
+
+use anyhow::anyhow;
+use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
+use starlark::eval::{Evaluator, FileLoader};
+use starlark::syntax::{AstModule, Dialect};
+use starlark::values::Value;
+
+use super::builtins;
+use super::store::Store;
+use super::{Artifact, Password};
+
+const STD_STAR: &str = include_str!("std.star");
+const STD_NAME: &str = "std.star";
+/// Deepest Starlark call stack a config or rule may build.
+const MAX_CALLSTACK: usize = 64;
+
+/// Everything `config.star` declared, before validation.
+pub(super) struct Declarations {
+    pub machine: Option<String>,
+    pub destinations: Vec<DestinationDecl>,
+    pub sets: Vec<SetDecl>,
+    pub rules: Vec<RuleDecl>,
+}
+
+pub(super) struct DestinationDecl {
+    pub name: String,
+    pub repo: String,
+    pub password: Password,
+}
+
+pub(super) struct SetDecl {
+    pub name: String,
+    pub roots: Vec<String>,
+    pub exclude: Vec<String>,
+    pub to: Vec<String>,
+}
+
+pub(super) struct RuleDecl {
+    pub name: String,
+    pub roots: Vec<String>,
+    pub table: Vec<Artifact>,
+    pub mode: String,
+    pub evaluate: Option<RuleFunction>,
+}
+
+/// A rule's frozen `evaluate` function: the config module and the slot holding it.
+#[derive(Clone)]
+pub struct RuleFunction {
+    module: FrozenModule,
+    slot: String,
+}
+
+/// A rule declaration before its `evaluate` function is frozen.
+pub(super) struct PendingRule {
+    pub name: String,
+    pub roots: Vec<String>,
+    pub table: Vec<Artifact>,
+    pub mode: String,
+    pub has_evaluate: bool,
+}
+
+/// Evaluates `source` (named `file_name` in diagnostics) into declarations.
+///
+/// The error carries Starlark's own message with the source span.
+pub(super) fn evaluate(file_name: &str, source: String) -> anyhow::Result<Declarations> {
+    let globals = globals();
+    let std_module = std_module(&globals)?;
+    let loader = StdLoader(std_module);
+    let ast = AstModule::parse(file_name, source, &Dialect::Extended).map_err(into_anyhow)?;
+    let store = Store::default();
+    let frozen = Module::with_temp_heap(|module| -> anyhow::Result<_> {
+        let mut eval = Evaluator::new(&module);
+        eval.set_max_callstack_size(MAX_CALLSTACK)?;
+        eval.set_loader(&loader);
+        eval.extra = Some(&store);
+        eval.eval_module(ast, &globals).map_err(into_anyhow)?;
+        drop(eval);
+        let machine = module.get("machine").map(|value| {
+            value
+                .unpack_str()
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("`machine` must be a string, got {}", value.get_type()))
+        });
+        let machine = machine.transpose()?;
+        Ok((machine, module.freeze().map_err(|e| anyhow!("{e:?}"))?))
+    })?;
+    let (machine, module) = frozen;
+    let rules = store
+        .rules
+        .into_inner()
+        .into_iter()
+        .enumerate()
+        .map(|(index, rule)| finish_rule(&module, index, rule))
+        .collect();
+    Ok(Declarations {
+        machine,
+        destinations: store.destinations.into_inner(),
+        sets: store.sets.into_inner(),
+        rules,
+    })
+}
+
+/// Calls a frozen `evaluate(entries, ctx)` function on a fresh heap.
+///
+/// `build` allocates the arguments; `read` converts the result before the heap is dropped.
+pub(crate) fn call<T>(
+    function: &RuleFunction,
+    build: impl for<'v> FnOnce(&Module<'v>) -> (Value<'v>, Value<'v>),
+    read: impl for<'v> FnOnce(Value<'v>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    Module::with_temp_heap(|module| {
+        // Imported symbols are private to `module`, so fetch the function by evaluating its name.
+        module.import_public_symbols(&function.module);
+        let lookup = AstModule::parse("tend", function.slot.clone(), &Dialect::Standard)
+            .map_err(into_anyhow)?;
+        let mut eval = Evaluator::new(&module);
+        eval.set_max_callstack_size(MAX_CALLSTACK)?;
+        let callee = eval
+            .eval_module(lookup, &Globals::new())
+            .map_err(into_anyhow)?;
+        let (entries, ctx) = build(&module);
+        let result = eval
+            .eval_function(callee, &[entries, ctx], &[])
+            .map_err(into_anyhow)?;
+        read(result)
+    })
+}
+
+fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDecl {
+    let evaluate = rule.has_evaluate.then(|| RuleFunction {
+        module: module.clone(),
+        slot: function_slot(index),
+    });
+    RuleDecl {
+        name: rule.name,
+        roots: rule.roots,
+        table: rule.table,
+        mode: rule.mode,
+        evaluate,
+    }
+}
+
+/// Module variable holding rule `index`'s evaluate function; `$` keeps it out of user code.
+pub(super) fn function_slot(index: usize) -> String {
+    format!("tend_rule{index}")
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "used as map_err(into_anyhow)"
+)]
+pub(super) fn into_anyhow(error: starlark::Error) -> anyhow::Error {
+    anyhow!("{error}")
+}
+
+fn globals() -> Globals {
+    GlobalsBuilder::extended_by(&[
+        LibraryExtension::StructType,
+        LibraryExtension::Map,
+        LibraryExtension::Filter,
+        LibraryExtension::Partial,
+    ])
+    .with(builtins::tend_builtins)
+    .build()
+}
+
+fn std_module(globals: &Globals) -> anyhow::Result<FrozenModule> {
+    let ast =
+        AstModule::parse(STD_NAME, STD_STAR.to_owned(), &Dialect::Extended).map_err(into_anyhow)?;
+    Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        eval.eval_module(ast, globals).map_err(into_anyhow)?;
+        drop(eval);
+        module.freeze().map_err(|e| anyhow!("{e:?}"))
+    })
+}
+
+/// Resolves `load("std.star", ...)`; other loads are not supported yet.
+struct StdLoader(FrozenModule);
+
+impl FileLoader for StdLoader {
+    fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
+        if path == STD_NAME {
+            Ok(self.0.clone())
+        } else {
+            Err(starlark::Error::new_other(anyhow!(
+                "cannot load `{path}`: only \"std.star\" can be loaded in this version"
+            )))
+        }
+    }
+}

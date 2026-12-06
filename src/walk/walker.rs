@@ -1,0 +1,269 @@
+//! The recursive walk behind [`super::walk`].
+//!
+//! Inside a directory git ignores the walk keeps descending (`readdir` only, plus `lstat` of
+//! dropped files for their size) to find nested repositories and tracked files. A dropped
+//! directory with nothing kept below collapses into one exclude line; otherwise its dropped
+//! children get their own lines, so no line is an ancestor of a kept path (restic cannot
+//! re-include inside an excluded directory).
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs::{self, FileType};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use ignore::gitignore::Gitignore;
+
+use super::layers::{Decision, Layers};
+use super::repo::{self, Repo};
+use super::{Excluded, Reason, WalkReport, exclude_file};
+
+pub(super) fn walk(roots: &[PathBuf], exclude: &[String], state_dir: &Path) -> WalkReport {
+    let start = Instant::now();
+    let mut report = WalkReport {
+        roots: roots.to_vec(),
+        ..WalkReport::default()
+    };
+    for root in roots {
+        let (layers, errors) = Layers::root(root, exclude);
+        report.errors.extend(errors);
+        let Ok(meta) = fs::symlink_metadata(root) else {
+            report
+                .errors
+                .push(format!("root {} is missing", root.display()));
+            continue;
+        };
+        let mut walker = Walker {
+            state_dir,
+            dev: meta.dev(),
+            tracked: HashSet::new(),
+            report: &mut report,
+        };
+        walker.add_enclosing_tracked(root);
+        let mut out = Vec::new();
+        walker.visit(root, &layers, None, &mut out);
+        report.excluded.extend(out);
+    }
+    let (nameable, unnameable): (Vec<_>, Vec<_>) = report
+        .excluded
+        .drain(..)
+        .partition(|e| exclude_file::line(&e.path).is_some());
+    report.excluded = nameable;
+    report.unnameable = unnameable.into_iter().map(|e| e.path).collect();
+    report.duration = start.elapsed();
+    report
+}
+
+struct Walker<'a> {
+    state_dir: &'a Path,
+    /// Device of the root being walked; other devices are mount points.
+    dev: u64,
+    /// Tracked files git ignores, from every repository seen so far.
+    tracked: HashSet<PathBuf>,
+    report: &'a mut WalkReport,
+}
+
+/// The result of visiting one directory.
+struct Visit {
+    /// Something below is backed up, so the directory cannot collapse into one line.
+    kept: bool,
+    /// Allocated bytes below, counted only inside directories git ignores.
+    bytes: u64,
+}
+
+impl Walker<'_> {
+    /// A root inside a repository still keeps that repository's tracked files.
+    fn add_enclosing_tracked(&mut self, root: &Path) {
+        if root.join(".git").symlink_metadata().is_ok() {
+            return;
+        }
+        if repo::enclosing_work_tree(root).is_some() {
+            match repo::tracked_ignored(root) {
+                Ok(tracked) => self.tracked.extend(tracked),
+                Err(e) => self.report.errors.push(e),
+            }
+        }
+    }
+
+    /// Visits `dir`'s children, appending exclusions to `out`. `rescue` is the git reason when
+    /// `dir` lies inside a directory git ignores.
+    fn visit(
+        &mut self,
+        dir: &Path,
+        layers: &Layers,
+        rescue: Option<&Reason>,
+        out: &mut Vec<Excluded>,
+    ) -> Visit {
+        let entries = match read_dir_sorted(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.report
+                    .errors
+                    .push(format!("cannot read {}: {e}", dir.display()));
+                // Unknown contents are never excluded as a whole.
+                return Visit {
+                    kept: true,
+                    bytes: 0,
+                };
+            }
+        };
+        let has = |name: &str| entries.iter().any(|(n, _)| n == name);
+        let is_repository = has(".git");
+        let mut layers = if is_repository {
+            self.enter_repository(dir, layers)
+        } else {
+            layers.clone()
+        };
+        let rescue = if is_repository { None } else { rescue };
+        if has(".resticignore") {
+            layers = layers.with_resticignore(self.ignore_file(&dir.join(".resticignore")));
+        }
+        if rescue.is_none() && has(".gitignore") && layers.git_enabled() {
+            layers = layers.with_gitignore(self.ignore_file(&dir.join(".gitignore")));
+        }
+        let mut visit = Visit {
+            kept: rescue.is_none(),
+            bytes: 0,
+        };
+        for (name, file_type) in entries {
+            self.report.entries += 1;
+            if name == ".git" {
+                visit.kept = true;
+                continue;
+            }
+            let path = dir.join(&name);
+            self.child(path, file_type.is_dir(), &layers, rescue, &mut visit, out);
+        }
+        visit
+    }
+
+    fn child(
+        &mut self,
+        path: PathBuf,
+        is_dir: bool,
+        layers: &Layers,
+        rescue: Option<&Reason>,
+        visit: &mut Visit,
+        out: &mut Vec<Excluded>,
+    ) {
+        let decision = if path == self.state_dir {
+            Decision::DropForBackup(Reason::StateDir)
+        } else if let Some(reason) = rescue {
+            layers.backup_drop(&path, is_dir).map_or_else(
+                || Decision::DropForGit(reason.clone()),
+                Decision::DropForBackup,
+            )
+        } else {
+            layers.decide(&path, is_dir)
+        };
+        if is_dir && !matches!(decision, Decision::DropForBackup(_)) && self.is_mount(&path) {
+            out.push(excluded(path, true, 0, Reason::OtherFilesystem));
+            return;
+        }
+        match decision {
+            Decision::Keep if is_dir => {
+                self.visit(&path, layers, None, out);
+                visit.kept = true;
+            }
+            Decision::Keep => visit.kept = true,
+            Decision::DropForBackup(reason) => {
+                let bytes = if is_dir { du(&path) } else { file_bytes(&path) };
+                visit.bytes += bytes;
+                out.push(excluded(path, is_dir, bytes, reason));
+            }
+            Decision::DropForGit(reason) if is_dir => {
+                let mut below = Vec::new();
+                let inner = self.visit(&path, layers, Some(&reason), &mut below);
+                if inner.kept {
+                    out.append(&mut below);
+                    visit.kept = true;
+                } else {
+                    visit.bytes += inner.bytes;
+                    out.push(excluded(path, true, inner.bytes, reason));
+                }
+            }
+            Decision::DropForGit(_) if self.tracked.contains(&path) => visit.kept = true,
+            Decision::DropForGit(reason) => {
+                let bytes = file_bytes(&path);
+                visit.bytes += bytes;
+                out.push(excluded(path, false, bytes, reason));
+            }
+        }
+    }
+
+    fn enter_repository(&mut self, work_tree: &Path, layers: &Layers) -> Layers {
+        self.report.repositories += 1;
+        let repo = Repo::open(work_tree);
+        self.tracked.extend(repo.tracked_ignored);
+        if let Some(error) = &repo.git_error {
+            self.report.errors.push(format!(
+                "{error}; backing up {} without its git ignore files",
+                work_tree.display()
+            ));
+        }
+        layers.enter_repository(repo.info_exclude, repo.git_error.is_none())
+    }
+
+    /// Reads an ignore file; a problem is reported and the readable lines still apply.
+    fn ignore_file(&mut self, path: &Path) -> Gitignore {
+        let (file, error) = Gitignore::new(path);
+        if let Some(error) = error {
+            self.report
+                .errors
+                .push(format!("{}: {error}", path.display()));
+        }
+        file
+    }
+
+    fn is_mount(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.dev() != self.dev)
+    }
+}
+
+fn excluded(path: PathBuf, is_dir: bool, bytes: u64, reason: Reason) -> Excluded {
+    Excluded {
+        path,
+        is_dir,
+        bytes,
+        reason,
+    }
+}
+
+fn read_dir_sorted(dir: &Path) -> std::io::Result<Vec<(OsString, FileType)>> {
+    let mut entries = fs::read_dir(dir)?
+        .map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?))))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+fn file_bytes(path: &Path) -> u64 {
+    fs::symlink_metadata(path).map_or(0, |meta| meta.blocks() * 512)
+}
+
+/// Allocated bytes under `dir` on its own filesystem; unreadable parts count as zero.
+pub(crate) fn du(dir: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return 0;
+    };
+    let dev = meta.dev();
+    let mut total = meta.blocks() * 512;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.dev() != dev {
+                continue;
+            }
+            total += meta.blocks() * 512;
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    total
+}

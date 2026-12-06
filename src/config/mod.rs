@@ -1,0 +1,343 @@
+//! `config.star`: machine, destinations, backup sets and cleanup rules (D10).
+//!
+//! `load` evaluates the file and returns a validated [`Config`] or every error found.
+//! `check` adds the environment warnings `tend check-config` reports (D17: secret problems
+//! are warnings).
+
+mod builtins;
+mod check;
+mod eval;
+mod store;
+
+use std::collections::HashSet;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ignore::gitignore::GitignoreBuilder;
+use serde::Deserialize;
+
+use crate::diagnostic::{Code, Diagnostic};
+use crate::locations::Locations;
+
+pub use check::check;
+pub(crate) use eval::{RuleFunction, call as call_rule};
+
+/// A validated configuration: names are unique, references resolve, roots exist and are
+/// canonical.
+#[derive(Debug)]
+pub struct Config {
+    /// Identity passed to restic as `--host` (D12), never the OS hostname.
+    pub machine: String,
+    pub destinations: Vec<Destination>,
+    pub sets: Vec<BackupSet>,
+    pub rules: Vec<Rule>,
+}
+
+/// One restic repository and how to unlock it (D13).
+#[derive(Debug, Clone)]
+pub struct Destination {
+    pub name: String,
+    pub repo: String,
+    pub password: Password,
+}
+
+/// A secret reference, never the secret itself (D10).
+#[derive(Debug, Clone)]
+pub enum Password {
+    Keychain { service: String },
+    File { path: String },
+}
+
+/// Roots walked with one filter and backed up to each destination in `to`.
+#[derive(Debug, Clone)]
+pub struct BackupSet {
+    pub name: String,
+    /// Canonical absolute directories.
+    pub roots: Vec<PathBuf>,
+    /// Gitignore-syntax lines relative to each root; they can only drop paths.
+    pub exclude: Vec<String>,
+    pub to: Vec<String>,
+}
+
+/// A cleanup rule: artifact-table candidates under `roots`, optionally filtered by `evaluate`.
+pub struct Rule {
+    pub name: String,
+    pub roots: Vec<PathBuf>,
+    pub table: Vec<Artifact>,
+    pub mode: Mode,
+    pub evaluate: Option<RuleFunction>,
+}
+
+impl fmt::Debug for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rule")
+            .field("name", &self.name)
+            .field("roots", &self.roots)
+            .field("mode", &self.mode)
+            .field("has_evaluate", &self.evaluate.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One artifact-table row (D16).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Artifact {
+    pub name: String,
+    pub dirs: Vec<String>,
+    pub markers: Vec<String>,
+    /// Files the build tool writes inside the candidate; one must be present (D14).
+    pub signatures: Vec<String>,
+}
+
+/// A rule's consent to unattended deletion (D20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Suggest,
+    Delete,
+}
+
+impl Config {
+    pub fn destination(&self, name: &str) -> Option<&Destination> {
+        self.destinations.iter().find(|d| d.name == name)
+    }
+
+    pub fn set(&self, name: &str) -> Option<&BackupSet> {
+        self.sets.iter().find(|s| s.name == name)
+    }
+}
+
+/// Reads, evaluates and validates the config file; `Err` holds every error found.
+pub fn load(locations: &Locations) -> Result<Config, Vec<Diagnostic>> {
+    let path = &locations.config_file;
+    let source = fs::read_to_string(path).map_err(|e| {
+        vec![
+            Diagnostic::error(
+                Code::ConfigUnreadable,
+                format!("cannot read {}: {e}", path.display()),
+            )
+            .hint("create it from examples/config.star, or pass --config PATH"),
+        ]
+    })?;
+    let declarations = eval::evaluate(&path.display().to_string(), source)
+        .map_err(|e| vec![Diagnostic::error(Code::Starlark, format!("{e:#}"))])?;
+    Validator::new(locations).validate(declarations)
+}
+
+struct Validator<'a> {
+    locations: &'a Locations,
+    errors: Vec<Diagnostic>,
+}
+
+impl<'a> Validator<'a> {
+    fn new(locations: &'a Locations) -> Self {
+        Self {
+            locations,
+            errors: Vec::new(),
+        }
+    }
+
+    fn validate(mut self, declarations: eval::Declarations) -> Result<Config, Vec<Diagnostic>> {
+        let machine = declarations.machine.unwrap_or_default();
+        if machine.trim().is_empty() {
+            self.errors.push(
+                Diagnostic::error(Code::MachineMissing, "`machine` is not set")
+                    .hint("add a line such as: machine = \"mbp\""),
+            );
+        }
+        let destinations = self.destinations(declarations.destinations);
+        let sets = self.sets(declarations.sets, &destinations);
+        let rules = self.rules(declarations.rules);
+        if self.errors.is_empty() {
+            Ok(Config {
+                machine,
+                destinations,
+                sets,
+                rules,
+            })
+        } else {
+            Err(self.errors)
+        }
+    }
+
+    fn destinations(&mut self, decls: Vec<eval::DestinationDecl>) -> Vec<Destination> {
+        self.unique("destination", decls.iter().map(|d| d.name.as_str()));
+        decls
+            .into_iter()
+            .map(|d| {
+                if let Password::Keychain { service } = &d.password
+                    && (service.is_empty() || service.contains(['\'', '"', '\\']))
+                {
+                    self.errors.push(Diagnostic::error(
+                        Code::InvalidPassword,
+                        format!("destination {}: keychain service must be non-empty and contain no quotes or backslashes", d.name),
+                    ));
+                }
+                Destination {
+                    name: d.name,
+                    repo: d.repo,
+                    password: d.password,
+                }
+            })
+            .collect()
+    }
+
+    fn sets(&mut self, decls: Vec<eval::SetDecl>, destinations: &[Destination]) -> Vec<BackupSet> {
+        self.unique("backup set", decls.iter().map(|s| s.name.as_str()));
+        decls
+            .into_iter()
+            .map(|set| {
+                if set.to.is_empty() {
+                    self.errors.push(Diagnostic::error(
+                        Code::NoDestination,
+                        format!("backup set {} has no destination in `to`", set.name),
+                    ));
+                }
+                for name in &set.to {
+                    if !destinations.iter().any(|d| &d.name == name) {
+                        self.errors.push(Diagnostic::error(
+                            Code::UnknownDestination,
+                            format!("backup set {} names unknown destination {name}", set.name),
+                        ));
+                    }
+                }
+                let roots = self.roots(&format!("backup set {}", set.name), &set.roots);
+                self.excludes(&set.name, &set.exclude);
+                BackupSet {
+                    name: set.name,
+                    roots,
+                    exclude: set.exclude,
+                    to: set.to,
+                }
+            })
+            .collect()
+    }
+
+    fn rules(&mut self, decls: Vec<eval::RuleDecl>) -> Vec<Rule> {
+        self.unique("rule", decls.iter().map(|r| r.name.as_str()));
+        decls
+            .into_iter()
+            .map(|rule| {
+                let mode = match rule.mode.as_str() {
+                    "delete" => Mode::Delete,
+                    "suggest" => Mode::Suggest,
+                    other => {
+                        self.errors.push(Diagnostic::error(
+                            Code::InvalidMode,
+                            format!(
+                                "rule {}: mode must be \"suggest\" or \"delete\", got {other:?}",
+                                rule.name
+                            ),
+                        ));
+                        Mode::Suggest
+                    }
+                };
+                for row in &rule.table {
+                    self.artifact(&rule.name, row);
+                }
+                Rule {
+                    roots: self.roots(&format!("rule {}", rule.name), &rule.roots),
+                    name: rule.name,
+                    table: rule.table,
+                    mode,
+                    evaluate: rule.evaluate,
+                }
+            })
+            .collect()
+    }
+
+    fn artifact(&mut self, rule: &str, row: &Artifact) {
+        let names = row.dirs.iter().chain(&row.markers).chain(&row.signatures);
+        let problem = if row.dirs.is_empty() {
+            Some("needs at least one directory name in `dirs`")
+        } else if row.signatures.is_empty() {
+            Some("needs a tool-written signature file in `signatures` (D14)")
+        } else if names.into_iter().any(|n| n.is_empty() || n.contains('/')) {
+            Some("names in dirs, markers and signatures must be single path components")
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            self.errors.push(Diagnostic::error(
+                Code::InvalidArtifact,
+                format!("rule {rule}, artifact {}: {problem}", row.name),
+            ));
+        }
+    }
+
+    fn roots(&mut self, owner: &str, raw: &[String]) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for root in raw {
+            let path = self.locations.expand(root);
+            match fs::canonicalize(&path) {
+                Ok(canonical) if canonical.is_dir() => roots.push(canonical),
+                Ok(_) => self.errors.push(Diagnostic::error(
+                    Code::RootMissing,
+                    format!("{owner}: root {root} is not a directory"),
+                )),
+                Err(e) => self.errors.push(Diagnostic::error(
+                    Code::RootMissing,
+                    format!("{owner}: root {root} does not exist ({e})"),
+                )),
+            }
+        }
+        for (i, a) in roots.iter().enumerate() {
+            for b in &roots[i + 1..] {
+                if a.starts_with(b) || b.starts_with(a) {
+                    self.errors.push(Diagnostic::error(
+                        Code::RootOverlap,
+                        format!("{owner}: roots {} and {} overlap", a.display(), b.display()),
+                    ));
+                }
+            }
+        }
+        roots
+    }
+
+    fn excludes(&mut self, set: &str, lines: &[String]) {
+        let mut builder = GitignoreBuilder::new(Path::new("/"));
+        for line in lines {
+            if line.trim_start().starts_with('!') {
+                self.errors.push(
+                    Diagnostic::error(
+                        Code::InvalidExclude,
+                        format!("backup set {set}: exclude line {line:?} re-includes; exclude lines can only drop paths"),
+                    )
+                    .hint("re-include with a `!` line in a .resticignore file instead"),
+                );
+            } else if let Err(e) = builder.add_line(None, line) {
+                self.errors.push(Diagnostic::error(
+                    Code::InvalidExclude,
+                    format!("backup set {set}: exclude line {line:?}: {e}"),
+                ));
+            }
+        }
+    }
+
+    fn unique<'n>(&mut self, kind: &str, names: impl Iterator<Item = &'n str>) {
+        let mut seen = HashSet::new();
+        for name in names {
+            let usable = !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            if !usable {
+                self.errors.push(
+                    Diagnostic::error(
+                        Code::InvalidName,
+                        format!("{kind} name {name:?} is not usable in a file name"),
+                    )
+                    .hint("use letters, digits, '.', '_' or '-', not starting with '.'"),
+                );
+            }
+            if !seen.insert(name) {
+                self.errors.push(Diagnostic::error(
+                    Code::DuplicateName,
+                    format!("{kind} {name} is declared twice"),
+                ));
+            }
+        }
+    }
+}

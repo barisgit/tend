@@ -1,0 +1,145 @@
+//! The selection walk (D4, D5, D15): what a backup set leaves out, as exact paths.
+//!
+//! [`walk`] visits a set's roots once with the set's filter and returns every excluded path.
+//! restic walks the roots itself and skips exactly these (the exclude file errs toward backing
+//! up more). The same report answers coverage for cleanup (D14): a path is covered when some
+//! set's roots contain it and no excluded path is it or an ancestor.
+//!
+//! Kept regardless of `.gitignore`: `.git` entries (never descended), nested repositories
+//! under ignored directories, and tracked files that match an ignore line. Kept regardless of
+//! anything except a set statement (`exclude` or `.resticignore`): nothing; those lines are
+//! the user's word about backup. Git errors and unreadable directories fail toward backing up.
+
+mod exclude_file;
+mod layers;
+mod repo;
+mod walker;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::BackupSet;
+
+/// Why a path is excluded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "kebab-case")]
+pub enum Reason {
+    Gitignore {
+        file: PathBuf,
+        pattern: String,
+    },
+    Resticignore {
+        file: PathBuf,
+        pattern: String,
+    },
+    SetExclude {
+        pattern: String,
+    },
+    /// A mount point under a root; restic runs with `--one-file-system`.
+    OtherFilesystem,
+    /// tend's own state directory.
+    StateDir,
+}
+
+impl Reason {
+    /// Short human form: `.gitignore:target/` style.
+    pub fn describe(&self, home: &Path) -> String {
+        let short = |file: &Path| {
+            file.strip_prefix(home).map_or_else(
+                |_| file.display().to_string(),
+                |p| format!("~/{}", p.display()),
+            )
+        };
+        match self {
+            Self::Gitignore { file, pattern } | Self::Resticignore { file, pattern } => {
+                format!("{} {pattern}", short(file))
+            }
+            Self::SetExclude { pattern } => format!("set exclude {pattern}"),
+            Self::OtherFilesystem => "other filesystem".to_owned(),
+            Self::StateDir => "tend state".to_owned(),
+        }
+    }
+}
+
+/// One excluded path. `bytes` is allocated size (for a mount point: 0, not measured).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Excluded {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub bytes: u64,
+    pub reason: Reason,
+}
+
+/// Everything one walk of a set found.
+#[derive(Debug, Default)]
+pub struct WalkReport {
+    pub roots: Vec<PathBuf>,
+    /// Excluded paths in walk order; none is an ancestor of a kept path.
+    pub excluded: Vec<Excluded>,
+    /// Problems that made the walk back up more than the filter asks (unreadable directories,
+    /// ignore files, git failures).
+    pub errors: Vec<String>,
+    /// Paths that no exclude line can name exactly; backed up instead.
+    pub unnameable: Vec<PathBuf>,
+    pub repositories: usize,
+    pub entries: u64,
+    pub duration: Duration,
+}
+
+impl WalkReport {
+    /// The exact `--exclude-file` contents.
+    pub fn exclude_file(&self) -> String {
+        let mut text = String::new();
+        for excluded in &self.excluded {
+            if let Some(line) = exclude_file::line(&excluded.path) {
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    pub fn excluded_bytes(&self) -> u64 {
+        self.excluded.iter().map(|e| e.bytes).sum()
+    }
+}
+
+/// Walks every root of `set`, never selecting anything under `state_dir`.
+pub fn walk(set: &BackupSet, state_dir: &Path) -> WalkReport {
+    walker::walk(&set.roots, &set.exclude, state_dir)
+}
+
+/// Coverage answers from the walks of every set (D14).
+pub struct Coverage {
+    sets: Vec<(Vec<PathBuf>, BTreeSet<PathBuf>)>,
+}
+
+impl Coverage {
+    pub fn new<'a>(reports: impl IntoIterator<Item = &'a WalkReport>) -> Self {
+        let sets = reports
+            .into_iter()
+            .map(|report| {
+                let excluded = report.excluded.iter().map(|e| e.path.clone()).collect();
+                (report.roots.clone(), excluded)
+            })
+            .collect();
+        Self { sets }
+    }
+
+    /// True when some set backs up `path` or anything under it.
+    pub fn covers(&self, path: &Path) -> bool {
+        self.sets.iter().any(|(roots, excluded)| {
+            roots.iter().any(|root| path.starts_with(root))
+                && !path
+                    .ancestors()
+                    .take_while(|a| roots.iter().any(|root| a.starts_with(root)))
+                    .any(|a| excluded.contains(a))
+        })
+    }
+}

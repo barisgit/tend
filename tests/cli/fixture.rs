@@ -1,0 +1,174 @@
+//! Sandboxes and fixtures for the end-to-end tests.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+const PASSWORD: &str = "tend-test-password";
+
+pub struct Sandbox {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Sandbox {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::write(root.join("password"), PASSWORD).unwrap();
+        Self { _dir: dir, root }
+    }
+
+    pub fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    /// Writes config.star; `body` follows a machine and a `dest` destination.
+    pub fn config(&self, body: &str) {
+        let head = format!(
+            "machine = \"test\"\ndest = destination(name = \"dest\", repo = \"{}\", \
+             password = password_file(\"{}\"))\n",
+            self.path("repo").display(),
+            self.path("password").display(),
+        );
+        fs::write(self.path("config.star"), head + body).unwrap();
+    }
+
+    pub fn tend(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_tend"))
+            .arg("--config")
+            .arg(self.path("config.star"))
+            .args(args)
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("RESTIC_CACHE_DIR", self.path("cache"))
+            .output()
+            .unwrap()
+    }
+
+    pub fn tend_json(&self, args: &[&str]) -> Value {
+        let output = self.tend(args);
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", describe(&output)))
+    }
+
+    /// Every path in the latest snapshot.
+    pub fn snapshot_paths(&self) -> BTreeSet<PathBuf> {
+        let output = Command::new("restic")
+            .arg("-r")
+            .arg(self.path("repo"))
+            .arg("--password-file")
+            .arg(self.path("password"))
+            .args(["ls", "--json", "latest"])
+            .env("RESTIC_CACHE_DIR", self.path("cache"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|node| node["path"].as_str().map(PathBuf::from))
+            .collect()
+    }
+}
+
+pub fn describe(output: &Output) -> String {
+    format!(
+        "exit {:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+pub fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+pub fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        describe(&output)
+    );
+}
+
+pub const CACHEDIR_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# cache\n";
+
+/// A project repository with every case the exclude file must get right.
+pub fn project(root: &Path) {
+    git(root, &["init", "-q"]);
+    write(
+        &root.join(".gitignore"),
+        "target/\nvendor/\ngen/\n.env\nw\\[1\\]\nw\\*star\nw$HOME\nwtrail\\ \n",
+    );
+    write(&root.join(".resticignore"), "!.env\n");
+    write(&root.join("src/main.rs"), "fn main() {}");
+    write(&root.join("target/CACHEDIR.TAG"), CACHEDIR_TAG);
+    write(&root.join("target/debug/app"), "binary");
+    write(&root.join(".env"), "SECRET=1");
+    write(&root.join("gen/tracked.txt"), "force-added");
+    write(&root.join("gen/output.bin"), "generated");
+    write(&root.join("vendor/lib/src.c"), "int f;");
+    write(&root.join("vendor/lib/target/obj.o"), "o");
+    write(&root.join("vendor/lib/.gitignore"), "target/\n");
+    git(&root.join("vendor/lib"), &["init", "-q"]);
+    write(&root.join("vendor/loose.txt"), "dropped");
+    // Excluded names restic would read as patterns, and the siblings those patterns would hit.
+    for name in ["w[1]", "w*star", "w$HOME", "wtrail "] {
+        write(&root.join(name), "excluded");
+    }
+    for name in ["w1", "wXstar", "wtrail"] {
+        write(&root.join(name), "kept");
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["add", "-f", "gen/tracked.txt"]);
+    git(root, &["commit", "-qm", "fixture"]);
+}
+
+/// Backdates a tree so G4 sees it idle.
+pub fn backdate(path: &Path) {
+    let old = SystemTime::now() - Duration::from_hours(24 * 30);
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            backdate(&entry.path());
+        } else {
+            File::options()
+                .write(true)
+                .open(entry.path())
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+    File::open(path).unwrap().set_modified(old).unwrap();
+}
+
+pub fn cargo_project(dir: &Path, signed: bool) {
+    write(&dir.join("Cargo.toml"), "[package]\n");
+    write(&dir.join("target/debug/app"), "binary");
+    if signed {
+        write(&dir.join("target/CACHEDIR.TAG"), CACHEDIR_TAG);
+    }
+}

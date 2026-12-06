@@ -9,9 +9,27 @@ publish = false
 [dependencies]
 # CLI parsing and help generated from one definition per command.
 clap = { version = "4.6", features = ["derive"] }
+# Error context at command level.
+anyhow = "1"
+# config.star and cleanup rules (D6, D10); pinned exactly because its API is unstable.
+starlark = "=0.14.3"
+# Gitignore-syntax matching for .gitignore, .resticignore and set `exclude` lines (D4).
+ignore = "0.4.35"
+# State files, restic --json output and tend's --json output.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# RFC 3339 timestamps in state and ages in status.
+jiff = { version = "1.1", features = ["serde"] }
+# Records an interrupted backup when Ctrl-C reaches restic and tend together.
+signal-hook = "0.4"
+
+[dev-dependencies]
+# Scratch fixture trees and restic repositories in tests.
+tempfile = "3"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: config/store.rs expects it for a derive that emits an unsafe impl.
+unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

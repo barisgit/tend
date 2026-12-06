@@ -1,0 +1,113 @@
+//! Diagnostics: structured problems that commands report and agents can branch on.
+
+use std::fmt;
+
+use serde::Serialize;
+
+/// How a diagnostic affects the command: errors fail it, warnings do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// Every diagnostic code tend emits. The `as_str` spelling is a stable contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    ConfigUnreadable,
+    Starlark,
+    MachineMissing,
+    DuplicateName,
+    InvalidName,
+    UnknownDestination,
+    NoDestination,
+    RootMissing,
+    RootOverlap,
+    InvalidExclude,
+    InvalidMode,
+    InvalidArtifact,
+    InvalidPassword,
+    SecretUnavailable,
+    RepositoryNotInitialised,
+    ResticMissing,
+    ResticTooOld,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfigUnreadable => "config-unreadable",
+            Self::Starlark => "starlark",
+            Self::MachineMissing => "machine-missing",
+            Self::DuplicateName => "duplicate-name",
+            Self::InvalidName => "invalid-name",
+            Self::UnknownDestination => "unknown-destination",
+            Self::NoDestination => "no-destination",
+            Self::RootMissing => "root-missing",
+            Self::RootOverlap => "root-overlap",
+            Self::InvalidExclude => "invalid-exclude",
+            Self::InvalidMode => "invalid-mode",
+            Self::InvalidArtifact => "invalid-artifact",
+            Self::InvalidPassword => "invalid-password",
+            Self::SecretUnavailable => "secret-unavailable",
+            Self::RepositoryNotInitialised => "repository-not-initialised",
+            Self::ResticMissing => "restic-missing",
+            Self::ResticTooOld => "restic-too-old",
+        }
+    }
+}
+
+impl Serialize for Code {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// One problem with its code and, when known, how to fix it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: Code,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn error(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            code,
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    pub fn warning(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            ..Self::error(code, message)
+        }
+    }
+
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let severity = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        write!(f, "{severity}[{}]: {}", self.code.as_str(), self.message)?;
+        if let Some(hint) = &self.hint {
+            write!(f, "\n  hint: {hint}")?;
+        }
+        Ok(())
+    }
+}

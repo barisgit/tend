@@ -214,3 +214,42 @@ fn a_rule_function_narrows_findings_and_cannot_touch_the_filesystem() {
     let check = sandbox.tend_json(&["check-config", "--json"]);
     assert_eq!(check["diagnostics"][0]["code"], "starlark", "{check:#}");
 }
+
+#[test]
+fn a_missing_root_fails_only_its_own_set() {
+    let sandbox = Sandbox::new();
+    let present = sandbox.path("present");
+    write(&present.join("file.txt"), "data");
+    sandbox.config(&format!(
+        "backup_set(name = \"here\", roots = [\"{}\"], to = [dest])\n\
+         backup_set(name = \"gone\", roots = [\"{}\"], to = [dest])\n",
+        present.display(),
+        sandbox.path("unplugged-disk").display()
+    ));
+    let check = sandbox.tend_json(&["check-config", "--json"]);
+    assert_eq!(check["ok"], true, "{check:#}");
+    assert!(
+        check["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "root-missing"),
+        "{check:#}"
+    );
+    assert!(sandbox.tend(&["init", "dest"]).status.success());
+
+    let here = sandbox.tend(&["backup", "here"]);
+    assert_eq!(here.status.code(), Some(0), "{}", describe(&here));
+    let gone = sandbox.tend(&["backup", "gone"]);
+    assert_eq!(gone.status.code(), Some(1), "{}", describe(&gone));
+
+    // A destination the selected set does not use backs nothing up, which is not success.
+    sandbox.config(&format!(
+        "other = destination(name = \"other\", repo = \"/nonexistent\", \
+         password = password_file(\"/nonexistent\"))\n\
+         backup_set(name = \"here\", roots = [\"{}\"], to = [dest])\n",
+        present.display()
+    ));
+    let none = sandbox.tend(&["backup", "here", "--dest", "other"]);
+    assert_eq!(none.status.code(), Some(1), "{}", describe(&none));
+}

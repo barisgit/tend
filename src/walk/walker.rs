@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use ignore::gitignore::Gitignore;
 
-use super::layers::{Decision, Layers};
+use super::layers::{self, Decision, Layers};
 use super::repo::{self, Repo};
 use super::{Excluded, Reason, WalkReport, exclude_file};
 
@@ -117,10 +117,16 @@ impl Walker<'_> {
         };
         let rescue = if is_repository { None } else { rescue };
         if has(".resticignore") {
-            layers = layers.with_resticignore(self.ignore_file(&dir.join(".resticignore")));
+            layers = match self.ignore_file(dir, ".resticignore") {
+                Some(file) => layers.with_resticignore(file),
+                None => layers.resticignore_lost(),
+            };
         }
         if rescue.is_none() && has(".gitignore") && layers.git_enabled() {
-            layers = layers.with_gitignore(self.ignore_file(&dir.join(".gitignore")));
+            layers = match self.ignore_file(dir, ".gitignore") {
+                Some(file) => layers.with_gitignore(file),
+                None => layers.without_git(),
+            };
         }
         let mut visit = Visit {
             kept: rescue.is_none(),
@@ -158,6 +164,10 @@ impl Walker<'_> {
             layers.decide(&path, is_dir)
         };
         if is_dir && !matches!(decision, Decision::DropForBackup(_)) && self.is_mount(&path) {
+            self.report.errors.push(format!(
+                "{} is another filesystem and is not backed up",
+                path.display()
+            ));
             out.push(excluded(path, true, 0, Reason::OtherFilesystem));
             return;
         }
@@ -205,15 +215,16 @@ impl Walker<'_> {
         layers.enter_repository(repo.info_exclude, repo.git_error.is_none())
     }
 
-    /// Reads an ignore file; a problem is reported and the readable lines still apply.
-    fn ignore_file(&mut self, path: &Path) -> Gitignore {
-        let (file, error) = Gitignore::new(path);
-        if let Some(error) = error {
-            self.report
-                .errors
-                .push(format!("{}: {error}", path.display()));
-        }
-        file
+    /// Reads `dir/name`; a problem is reported and the caller fails closed.
+    fn ignore_file(&mut self, dir: &Path, name: &str) -> Option<Gitignore> {
+        layers::read_ignore_file(dir, &dir.join(name))
+            .map_err(|error| {
+                self.report.errors.push(format!(
+                    "{error}; backing up {} without git's ignore files",
+                    dir.display()
+                ));
+            })
+            .ok()
     }
 
     fn is_mount(&self, path: &Path) -> bool {

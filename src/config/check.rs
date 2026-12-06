@@ -1,7 +1,7 @@
-//! Environment checks for `tend check-config`: restic, secrets and repositories.
+//! Environment checks for `tend check-config`: restic, roots, secrets and repositories.
 //!
-//! Secret and repository problems are warnings (D17): a locked keychain must not fail a
-//! rebuild. These checks never read a secret and never touch the network.
+//! Root, secret and repository problems are warnings (D17): a locked keychain or an unplugged
+//! disk must not fail a rebuild. These checks never read a secret and never touch the network.
 
 use std::fs;
 use std::path::Path;
@@ -29,6 +29,27 @@ pub fn check(config: &Config, locations: &Locations) -> Vec<Diagnostic> {
             ),
         )),
         Ok(_) => {}
+    }
+    let roots = config
+        .sets
+        .iter()
+        .flat_map(|set| {
+            set.roots
+                .iter()
+                .map(move |root| (format!("backup set {}", set.name), root))
+        })
+        .chain(config.rules.iter().flat_map(|rule| {
+            rule.roots
+                .iter()
+                .map(move |root| (format!("rule {}", rule.name), root))
+        }));
+    for (owner, root) in roots {
+        if !root.is_dir() {
+            diagnostics.push(Diagnostic::warning(
+                Code::RootMissing,
+                format!("{owner}: root {} does not exist", root.display()),
+            ));
+        }
     }
     for destination in &config.destinations {
         if let Some(problem) = secret_problem(&destination.password, locations) {

@@ -16,7 +16,7 @@ pub struct Protected {
     pub home: PathBuf,
     /// Set and rule roots: a candidate may not be one or an ancestor of one.
     pub roots: Vec<PathBuf>,
-    /// tend's state directory and config file.
+    /// tend's state directory, config file and local restic repositories.
     pub own: Vec<PathBuf>,
 }
 

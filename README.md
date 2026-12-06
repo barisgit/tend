@@ -8,7 +8,7 @@ decisions are in [the design record](docs/design.md).
 
 | Command | What it does |
 |---|---|
-| `tend check-config` | Validates `config.star`; missing secrets and repositories are warnings |
+| `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination; exit 0 complete, 3 incomplete, 1 failed, 130 interrupted |
 | `tend status [--excluded]` | Last attempt and last complete backup per (set, destination); the largest excluded paths and the ignore line behind each |

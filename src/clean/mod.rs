@@ -19,6 +19,7 @@ use starlark::values::structs::AllocStruct;
 
 use crate::config::{self, Config, Mode, Rule};
 use crate::locations::Locations;
+use crate::restic::Repository;
 use crate::walk::{self, Coverage};
 
 use guards::{OpenFiles, Protected};
@@ -114,7 +115,15 @@ pub fn plan(config: &Config, locations: &Locations, only_rule: Option<&str>) -> 
             .chain(config.rules.iter().flat_map(|r| r.roots.iter()))
             .cloned()
             .collect(),
-        own: vec![locations.state_dir.clone(), locations.config_file.clone()],
+        own: [locations.state_dir.clone(), locations.config_file.clone()]
+            .into_iter()
+            .chain(config.destinations.iter().filter_map(|d| {
+                match Repository::parse(&d.repo, locations) {
+                    Repository::Local(path) => Some(path),
+                    Repository::Remote => None,
+                }
+            }))
+            .collect(),
     };
     let open = OpenFiles::snapshot();
     let now = SystemTime::now();

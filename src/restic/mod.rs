@@ -7,12 +7,14 @@
 mod outcome;
 
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
 use anyhow::{Context as _, bail};
 use serde::Deserialize;
+use signal_hook::consts::SIGINT;
 
 use crate::config::{Destination, Password};
 use crate::locations::Locations;
@@ -157,7 +159,11 @@ impl<'a> Restic<'a> {
         let (problems, tail) = errors
             .join()
             .map_err(|_| anyhow::anyhow!("restic stderr reader panicked"))??;
-        let exit_code = status.code();
+        // Ctrl-C reaches restic too: killed by SIGINT before its handler ran, it was
+        // interrupted; any other signal (OOM, crash) is a failure.
+        let exit_code = status
+            .code()
+            .or_else(|| (status.signal() == Some(SIGINT)).then_some(130));
         Ok(BackupRun {
             exit_code,
             classified: classify(exit_code, problems, &tail, request.roots),

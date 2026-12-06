@@ -84,11 +84,12 @@ pub fn classify(
                 problems: real,
             }
         }
-        Some(130) | None => Classified {
+        Some(130) => Classified {
             outcome: Outcome::Interrupted,
             cause: Some("interrupted".to_owned()),
             problems: Vec::new(),
         },
+        None => failed("restic was killed by a signal".to_owned()),
         Some(10) => failed("repository does not exist (run tend init)".to_owned()),
         Some(11) => failed("repository is locked by another restic process".to_owned()),
         Some(12) => failed("wrong repository password".to_owned()),
@@ -172,6 +173,11 @@ mod tests {
         assert_eq!(
             classify(Some(130), Vec::new(), &[], &[]).outcome,
             Outcome::Interrupted
+        );
+        assert_eq!(
+            classify(None, Vec::new(), &[], &[]).outcome,
+            Outcome::Failed,
+            "a restic killed by OOM or a crash failed; it was not interrupted"
         );
     }
 }

@@ -5,7 +5,11 @@
 //! repository's `.gitignore` files deepest first and its `info/exclude`. `.gitignore` layering
 //! restarts at each nested repository, as git treats it as a boundary; `.resticignore` lines
 //! are statements about backup and carry across.
+//!
+//! An ignore file that cannot be read completely fails closed: git's ignore files stop applying
+//! below it, so more is backed up rather than less.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -30,9 +34,12 @@ pub(super) struct Layers {
     resticignore: Vec<Rc<Gitignore>>,
     gitignore: Vec<Rc<Gitignore>>,
     info_exclude: Option<Rc<Gitignore>>,
-    /// False when git failed in this repository: git's files are then not applied, so more is
-    /// backed up (fail closed).
+    /// False when git failed in this repository or a `.gitignore` was unreadable: git's files
+    /// are then not applied, so more is backed up (fail closed).
     git_enabled: bool,
+    /// A `.resticignore` above could not be read: its `!` lines may be lost, so git's files stay
+    /// off in nested repositories too.
+    resticignore_lost: bool,
 }
 
 impl Layers {
@@ -55,18 +62,40 @@ impl Layers {
             gitignore: Vec::new(),
             info_exclude: None,
             git_enabled: true,
+            resticignore_lost: false,
         };
         (layers, errors)
     }
 
     /// Starts a repository: drops outer `.gitignore` layers and applies `info/exclude`.
     #[must_use]
-    pub fn enter_repository(&self, info_exclude: Option<Gitignore>, git_enabled: bool) -> Self {
+    pub fn enter_repository(&self, info_exclude: Option<Gitignore>, git_ok: bool) -> Self {
         Self {
             gitignore: Vec::new(),
             info_exclude: info_exclude.map(Rc::new),
-            git_enabled,
+            git_enabled: git_ok && !self.resticignore_lost,
             ..self.clone()
+        }
+    }
+
+    /// Stops applying git's ignore files below this directory.
+    #[must_use]
+    pub fn without_git(&self) -> Self {
+        Self {
+            gitignore: Vec::new(),
+            info_exclude: None,
+            git_enabled: false,
+            ..self.clone()
+        }
+    }
+
+    /// Marks a `.resticignore` here as unreadable: git's files stop applying, in nested
+    /// repositories too.
+    #[must_use]
+    pub fn resticignore_lost(&self) -> Self {
+        Self {
+            resticignore_lost: true,
+            ..self.without_git()
         }
     }
 
@@ -138,6 +167,21 @@ impl Layers {
         }
         None
     }
+}
+
+/// Reads one ignore file whose patterns are relative to `base`. Any unreadable byte or invalid
+/// line is an error, because a lost `!` line would back up less.
+pub(super) fn read_ignore_file(base: &Path, path: &Path) -> Result<Gitignore, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut builder = GitignoreBuilder::new(base);
+    for line in text.lines() {
+        builder
+            .add_line(Some(path.to_path_buf()), line)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    builder
+        .build()
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn source(from: Option<&Path>) -> PathBuf {

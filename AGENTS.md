@@ -28,7 +28,7 @@ is provisional guidance only; its section 17 lists defects to avoid.
 | `src/backup.rs` | One foreground backup: walk, exclude file, one restic run per destination |
 | `src/clean/` | Cleanup planning: candidate scan, rule evaluation, engine guards and verdicts |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
-| `tests/cli.rs` | The binary end to end against real git and restic repositories |
+| `tests/cli/` | The binary end to end against real git and restic repositories |
 
 ## Rust conventions
 
@@ -46,7 +46,7 @@ is provisional guidance only; its section 17 lists defects to avoid.
 - Errors: `anyhow` with context at command level; typed enums where a caller branches
   (restic outcomes, diagnostics, verdicts).
 - Tests sit at contracts: module interfaces (walk, exclude file, config, restic outcome) and the
-  CLI. `tests/cli.rs` drives the binary against a real restic repository. No tests that mirror the
+  CLI. `tests/cli/` drives the binary against a real restic repository. No tests that mirror the
   implementation.
 - Every dependency in `Cargo.toml` names the need it serves. `starlark` is pinned exactly: its API
   is unstable.

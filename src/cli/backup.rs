@@ -50,6 +50,7 @@ pub fn run(
         bail!("no destination named {dest}");
     }
     let mut worst = Outcome::Complete;
+    let mut ran = false;
     for set in sets {
         let destinations: Vec<&Destination> = set
             .to
@@ -69,12 +70,16 @@ pub fn run(
         let mut progress = progress_printer();
         let result = backup::run(config, locations, state, set, &destinations, &mut progress)?;
         print_result(set, &result);
+        ran = true;
         for pair in &result.pairs {
             worst = worse(worst, pair.attempt.outcome);
         }
         if worst == Outcome::Interrupted {
             break;
         }
+    }
+    if !ran {
+        bail!("nothing was backed up: no selected set backs up to the selected destination");
     }
     Ok(match worst {
         Outcome::Complete => ExitCode::SUCCESS,

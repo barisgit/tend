@@ -9,22 +9,36 @@ use std::process::Command;
 
 use ignore::gitignore::Gitignore;
 
+use super::layers;
+
 /// One repository's ignore facts.
 pub(super) struct Repo {
     pub info_exclude: Option<Gitignore>,
     /// Absolute paths of tracked files that match an ignore line: always backed up (D5).
     pub tracked_ignored: HashSet<PathBuf>,
-    /// Set when git failed; the walk then backs up the repository unfiltered by git's files.
+    /// Set when git or `info/exclude` failed; the walk then backs up the repository unfiltered
+    /// by git's files.
     pub git_error: Option<String>,
 }
 
 impl Repo {
     /// Reads the repository whose work tree is `work_tree` (it holds a `.git` entry).
     pub fn open(work_tree: &Path) -> Self {
-        let info_exclude = git_dir(work_tree)
+        let info_exclude = match git_dir(work_tree)
             .map(|dir| common_dir(&dir).join("info/exclude"))
             .filter(|path| path.is_file())
-            .map(|path| Gitignore::new(path).0);
+            .map(|path| layers::read_ignore_file(work_tree, &path))
+            .transpose()
+        {
+            Ok(info_exclude) => info_exclude,
+            Err(error) => {
+                return Self {
+                    info_exclude: None,
+                    tracked_ignored: HashSet::new(),
+                    git_error: Some(error),
+                };
+            }
+        };
         match tracked_ignored(work_tree) {
             Ok(tracked_ignored) => Self {
                 info_exclude,

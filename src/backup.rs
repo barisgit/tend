@@ -44,9 +44,10 @@ pub fn run(
     let walk = walk_and_record(set, locations, state)?;
     let exclude_file = state.exclude_file(&set.name);
     let mut pairs = Vec::new();
-    // Ctrl-C reaches restic through the terminal; tend stays alive to record the attempt.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted)
+    // Ctrl-C reaches restic through the terminal. A registered handler keeps tend alive to
+    // record the attempt; restic's own exit says whether it was interrupted.
+    let caught = Arc::new(AtomicBool::new(false));
+    let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, caught)
         .context("cannot install the Ctrl-C handler")?;
     for destination in destinations {
         let lock = state.lock_pair(&set.name, &destination.name)?;

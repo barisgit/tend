@@ -172,11 +172,56 @@ fn coverage_matches_the_exclusions() {
 }
 
 #[test]
-fn exclude_file_names_each_excluded_path_exactly_once() {
+fn the_exclude_file_lists_exactly_the_excluded_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = fixture(dir.path());
     let report = walk(&root, &[]);
     let text = report.exclude_file();
-    assert_eq!(text.lines().count(), report.excluded.len());
-    assert!(text.lines().all(|line| line.starts_with('/')));
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    let expected: Vec<String> = [
+        "app.log",
+        "build/out.bin",
+        "data",
+        "target",
+        "vendor/lib/out",
+        "vendor/loose.txt",
+    ]
+    .iter()
+    .map(|p| root.join(p).display().to_string())
+    .collect();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn info_exclude_patterns_are_anchored_at_the_work_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root.join(".git/info/exclude"), "*.dat\n!/important.dat\n");
+    write(&root.join("important.dat"), "keep");
+    write(&root.join("cache.dat"), "drop");
+    write(
+        &root.join("sub/important.dat"),
+        "drop: the ! line is anchored",
+    );
+    let report = walk(&root, &[]);
+    assert_eq!(excluded(&report, &root), ["cache.dat", "sub/important.dat"]);
+}
+
+#[test]
+fn an_unreadable_resticignore_turns_git_ignore_files_off_below_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root.join(".gitignore"), "build/\n");
+    write(&root.join(".resticignore"), "!build/\n");
+    write(&root.join("build/firmware.bin"), "the only copy");
+    let resticignore = root.join(".resticignore");
+    fs::set_permissions(&resticignore, fs::Permissions::from_mode(0o000)).unwrap();
+    let report = walk(&root, &[]);
+    fs::set_permissions(&resticignore, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(report.excluded.is_empty(), "{:?}", report.excluded);
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
 }

@@ -273,13 +273,12 @@ impl<'a> Validator<'a> {
             match fs::canonicalize(&path) {
                 Ok(canonical) if canonical.is_dir() => roots.push(canonical),
                 Ok(_) => self.errors.push(Diagnostic::error(
-                    Code::RootMissing,
+                    Code::RootNotDirectory,
                     format!("{owner}: root {root} is not a directory"),
                 )),
-                Err(e) => self.errors.push(Diagnostic::error(
-                    Code::RootMissing,
-                    format!("{owner}: root {root} does not exist ({e})"),
-                )),
+                // A missing root (an unplugged disk) fails only that set's backup, at run time;
+                // check-config warns about it.
+                Err(_) => roots.push(path),
             }
         }
         for (i, a) in roots.iter().enumerate() {

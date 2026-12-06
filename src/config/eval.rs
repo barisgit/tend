@@ -145,7 +145,9 @@ fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDe
     }
 }
 
-/// Module variable holding rule `index`'s evaluate function; `$` keeps it out of user code.
+/// Module variable holding rule `index`'s evaluate function. It must be a valid identifier
+/// because [`call`] looks it up by evaluating it; a later user global of the same name would
+/// shadow it.
 pub(super) fn function_slot(index: usize) -> String {
     format!("tend_rule{index}")
 }

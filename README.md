@@ -2,20 +2,22 @@
 
 tend is a personal macOS tool, with server support planned later, for restic backups, cleanup of rebuildable clutter, and scheduled repository upkeep.
 
-Status: first runnable slice. Foreground backups, status and a dry-run cleanup plan work; tend
-cannot delete anything yet, and has no daemon, schedule, alerts or repository upkeep. Settled
-decisions are in [the design record](docs/design.md).
+Status: second slice. Foreground and scheduled backups, repository upkeep (forget, prune,
+rotating check), alerts, status and a dry-run cleanup plan work; tend cannot delete anything
+yet. Settled decisions are in [the design record](docs/design.md).
 
 | Command | What it does |
 |---|---|
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination; exit 0 complete, 3 incomplete, 1 failed, 130 interrupted |
-| `tend status [--excluded]` | Last attempt and last complete backup per (set, destination); the largest excluded paths and the ignore line behind each |
+| `tend status [--excluded]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages, check bucket, `damaged`; whether the daemon runs; what needs you |
+| `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged` |
+| `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
+| `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
 | `tend clean --dry-run [--rule NAME]` | The cleanup plan: every candidate with the engine's verdict and size |
 
-Every command takes `--config PATH` and `--json` (except `init` and `backup`, which report as
-they go).
+Every command takes `--config PATH`; `check-config`, `status` and `clean` take `--json`.
 
 ## Try it
 
@@ -48,7 +50,62 @@ Verdicts in the plan, in the order the engine decides them:
 | `blocked:G4` | Changed in the last 24 hours |
 | `would-delete` | What `mode = "delete"` would remove once deletion exists |
 
+## The daemon
+
+`tend daemon` decides per (set, destination) what is due from the age of its last complete
+backup, starts one worker process per destination with due work, and logs to stderr. A
+destination's backups, forget, prune and check run one at a time; destinations run side by side
+and never wait for each other.
+
+| Work | When |
+|---|---|
+| Backup | The last complete backup is older than the destination's `every` (default 24 h) |
+| Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest |
+| Prune | Weekly, once every set going to the destination has a snapshot |
+| Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
+| Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
+| Hold | On battery below 30 %, new work waits |
+
+A pass runs every minute, at once on wake from sleep and when free space on the home volume
+drops below 20 GiB. A worker whose restic progress counters stand still for 30 minutes is
+killed and recorded as `hung`; a slow upload keeps moving and is never killed.
+
+Alerts arrive as macOS notifications, at most once a day per condition, and `tend status` lists
+the same conditions under "needs you":
+
+| Alert | Raised when |
+|---|---|
+| `damaged` | A check found errors. Forget and prune pause; backups continue. Repair: `restic repair index`, `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
+| `failing` | Two or more failures in a row of a backup, forget, prune or check, other than network or lock failures |
+| `overdue` | No complete backup for twice `every` |
+| `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
+| `low-disk` | Under 20 GiB free on the home volume |
+
+Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`
+destination:
+
+```sh
+tend daemon                  # Ctrl-C stops it; workers end their task as interrupted
+tend status                  # from a second shell: next backup, forget/prune/check ages
+```
+
 Remove `/tmp/tend-try` when done.
+
+### Run it under launchd
+
+The agent starts `tend daemon` at login and restarts it whenever it exits. It reads
+`~/.config/tend/config.star` and keeps state in `~/.local/state/tend`. macOS grants Full Disk
+Access per binary path, so the binary lives at a fixed path and rebuilds replace it there.
+
+```sh
+cargo build --release
+install -m 755 target/release/tend ~/.local/bin/tend   # then grant it Full Disk Access
+tend agent print > ~/Library/LaunchAgents/tend.daemon.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/tend.daemon.plist
+launchctl kickstart -k gui/$(id -u)/tend.daemon        # after each rebuild
+tail -f ~/Library/Logs/tend.log
+launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
+```
 
 ## Develop
 

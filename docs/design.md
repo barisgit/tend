@@ -1,6 +1,6 @@
 # tend design
 
-Personal macOS tool first, server support later. The first slice is implemented (`check-config`, `init`, `backup`, `status`, `clean --dry-run`; see README); scheduling, upkeep and deletion are not.
+Personal macOS tool first, server support later. Two slices are implemented (`check-config`, `init`, `backup`, `status`, `clean --dry-run`, then `daemon`, `check`, `agent print` with forget, prune, the rotating check and alerts; see README); deletion and the restore drill are not.
 Source: T3 Code thread `1d22cad6-a04f-47cf-99e2-786ea8f6cea8` (30 runs, read through item 187); question numbers below follow the original questions, not the thread's later renumbered summaries. Later user corrections take precedence.
 Decisions 14-18 were settled on 2026-12-06 from the proposal on branch `design/proposal` (`docs/proposed-design.md`) and its explainer `docs/explainer/proposal/proposal.html`; the rest of that proposal is not settled.
 

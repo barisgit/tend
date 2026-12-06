@@ -10,10 +10,15 @@ machine = "mbp"
 
 # One destination is one restic repository (D13). For a real one, prefer the Keychain:
 #   password = keychain("tend-onedrive")
+# `every` (default "24h") is how old the last complete backup may get before the daemon backs
+# up again; `keep` is the forget policy after each complete backup (default: everything from
+# the last 48 h, 7 daily, 4 weekly, 12 monthly). Prune and check cadences are fixed (weekly).
 scratch = destination(
     name = "scratch",
     repo = "/tmp/tend-try/repo",
     password = password_file("/tmp/tend-try/password"),
+    every = "24h",
+    keep = keep(within = "48h", daily = 7, weekly = 4, monthly = 12),
 )
 
 # Roots are walked with layered .gitignore and .resticignore; `exclude` lines (gitignore

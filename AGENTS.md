@@ -23,12 +23,15 @@ is provisional guidance only; its section 17 lists defects to avoid.
 |---|---|
 | `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table), validation, environment checks |
 | `src/walk/` | The selection walk: layered ignore files, nested-repository rescue, exact exclude-file lines, coverage |
-| `src/restic/` | Running restic and classifying a backup's outcome |
-| `src/state/` | The state directory: per-set and per-(set, destination) records, locks, atomic writes |
-| `src/backup.rs` | One foreground backup: walk, exclude file, one restic run per destination |
+| `src/restic/` | Running restic (backup, forget, prune, check), classifying outcomes and failure kinds, clearing provably dead local locks |
+| `src/state/` | The state directory: per-set walk, per-(set, destination) and per-destination records, the daemon record, locks, atomic writes |
+| `src/schedule/` | Pure decisions on records and a clock: what is due, backoff, overdue, alerts, the power gate |
+| `src/backup.rs` | One (set, destination) backup: fresh walk, exclude file, restic, record, forget |
+| `src/upkeep.rs` | Forget, prune and the rotating check with their records, cursor and `damaged` |
+| `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
 | `src/clean/` | Cleanup planning: candidate scan, rule evaluation, engine guards and verdicts |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
-| `tests/cli/` | The binary end to end against real git and restic repositories |
+| `tests/cli/` | The binary end to end against real git and restic repositories; `daemon.rs` replaces `pmset`, `osascript` and one destination's `restic` with scripts on PATH |
 
 ## Rust conventions
 
@@ -54,5 +57,7 @@ is provisional guidance only; its section 17 lists defects to avoid.
 ## Limits
 
 - No deletion code exists yet: `tend clean` is dry-run only and has no `--delete` flag.
+- Never install or load the LaunchAgent from a test or agent session: `tend agent print` only
+  prints, and the daemon runs in the foreground for trials.
 - Tests and manual runs write only to temporary directories and the restic repositories they
   create; never point a test at real data or a real repository.

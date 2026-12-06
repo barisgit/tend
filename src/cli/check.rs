@@ -7,6 +7,7 @@ use anyhow::Context as _;
 use crate::config::Config;
 use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, CheckResult};
+use crate::schedule;
 use crate::state::StateDir;
 use crate::upkeep;
 
@@ -35,11 +36,8 @@ pub fn run(
         }
         CheckResult::Damaged { cause } => {
             println!("{name}: damaged: {cause}");
-            println!(
-                "  forget and prune are paused. Repair: restic -r {} repair index, then: \
-                 tend backup --dest {name}, then: tend check {name}",
-                destination.repo
-            );
+            println!("  forget and prune are paused");
+            println!("  {}", schedule::repair_steps(destination));
             ExitCode::FAILURE
         }
         CheckResult::Failed { cause, .. } => {

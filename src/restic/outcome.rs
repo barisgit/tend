@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
-    /// A snapshot holds everything the filter admitted (exit 0, or 3 with only vanished paths).
+    /// A snapshot holds everything the filter admitted (exit 0, or 3 with only benign reports).
     Complete,
     /// A snapshot was written but something was skipped.
     Incomplete,
@@ -127,7 +127,7 @@ pub struct Classified {
     pub cause: Option<String>,
     /// Set when the outcome is `Failed`.
     pub failure: Option<Failure>,
-    /// Skipped paths that count against completeness (vanished paths are dropped).
+    /// Skipped paths that count against completeness (benign reports are dropped).
     pub problems: Vec<Problem>,
 }
 
@@ -141,12 +141,9 @@ pub fn classify(
     roots: &[PathBuf],
 ) -> Classified {
     let reported_any = !problems.is_empty();
-    let real: Vec<Problem> = problems
-        .into_iter()
-        .filter(|p| !vanished(p, roots))
-        .collect();
+    let real: Vec<Problem> = problems.into_iter().filter(|p| !benign(p, roots)).collect();
     match exit {
-        // Exit 3 with every reported path vanished is complete; exit 3 naming nothing is not.
+        // Exit 3 with only benign reports is complete; exit 3 naming nothing is not.
         Some(code @ (0 | 3)) if real.is_empty() && (code == 0 || reported_any) => Classified {
             outcome: Outcome::Complete,
             cause: None,
@@ -184,11 +181,14 @@ pub fn classify(
     }
 }
 
-/// A path that disappeared while restic read it, such as a build cleaning `target/`. Benign
-/// unless it is a root: a missing root means the backup missed everything under it.
-fn vanished(problem: &Problem, roots: &[PathBuf]) -> bool {
-    problem.message.contains("no such file or directory")
-        && !roots.iter().any(|root| Path::new(&problem.path) == root)
+/// A report that leaves the snapshot whole: a path that disappeared while restic read it,
+/// such as a build cleaning `target/` (unless it is a root: a missing root means the backup
+/// missed everything under it), or a file restic stored again because its data was missing
+/// from the index, as on the first backup after `restic repair index` (D21).
+fn benign(problem: &Problem, roots: &[PathBuf]) -> bool {
+    let vanished = problem.message.contains("no such file or directory")
+        && !roots.iter().any(|root| Path::new(&problem.path) == root);
+    vanished || problem.message.ends_with("storing the file again")
 }
 
 fn fatal_line(stderr_tail: &[String]) -> Option<&str> {
@@ -231,6 +231,19 @@ mod tests {
         assert_eq!(
             classify(Some(3), vec![root], &[], &roots).outcome,
             Outcome::Incomplete
+        );
+    }
+
+    #[test]
+    fn files_stored_again_after_an_index_repair_leave_the_backup_complete() {
+        // restic 0.19.1's report on the first backup after `restic repair index`.
+        let stored = problem(
+            "/r/f1",
+            "parts of /r/f1 not found in the repository index; storing the file again",
+        );
+        assert_eq!(
+            classify(Some(3), vec![stored], &[], &[PathBuf::from("/r")]).outcome,
+            Outcome::Complete
         );
     }
 

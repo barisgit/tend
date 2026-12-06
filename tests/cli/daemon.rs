@@ -77,6 +77,9 @@ fn settled(sandbox: &Sandbox, status: &Value) -> bool {
         && sandbox.read("notifications").contains("overdue")
 }
 
+/// D21 end to end: losing a data pack marks the destination damaged and pauses forget; the
+/// repair the alert names (index repair, a backup that stores the data again) and a passing
+/// check clear it.
 #[test]
 fn a_check_marks_a_destination_damaged_until_a_check_passes() {
     let sandbox = Sandbox::new();
@@ -84,7 +87,18 @@ fn a_check_marks_a_destination_damaged_until_a_check_passes() {
         "backup_set(name = \"code\", roots = [\"{}\"], to = [dest])\n",
         sandbox.path("src").display()
     ));
-    write(&sandbox.path("src/main.rs"), "fn main() {}");
+    // Incompressible, so the data pack is the largest file under repo/data.
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let noise: Vec<u8> = (0..256 * 1024)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed.to_le_bytes()[0]
+        })
+        .collect();
+    fs::create_dir_all(sandbox.path("src")).unwrap();
+    fs::write(sandbox.path("src/blob.bin"), noise).unwrap();
     sandbox.init_repo("repo");
     assert_success(&sandbox, &["backup"]);
 
@@ -96,9 +110,7 @@ fn a_check_marks_a_destination_damaged_until_a_check_passes() {
         "a passing check advances the cursor"
     );
 
-    let pack = first_pack(&sandbox);
-    let aside = sandbox.path("pack-aside");
-    fs::rename(&pack, &aside).unwrap();
+    fs::remove_file(largest_pack(&sandbox)).unwrap();
     let output = sandbox.tend(&["check", "dest"]);
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
     assert!(
@@ -124,7 +136,13 @@ fn a_check_marks_a_destination_damaged_until_a_check_passes() {
     let backup = assert_success(&sandbox, &["backup"]);
     assert!(backup.contains("forget: paused"), "{backup}");
 
-    fs::rename(&aside, &pack).unwrap();
+    let repair = sandbox.restic("repo", &["repair", "index"]);
+    assert!(repair.status.success(), "{}", describe(&repair));
+    let backup = assert_success(&sandbox, &["backup"]);
+    assert!(
+        backup.contains("-> dest: complete"),
+        "stored again: {backup}"
+    );
     let cleared = assert_success(&sandbox, &["check", "dest"]);
     assert!(cleared.contains("bucket 2/20"), "{cleared}");
     let status = sandbox.tend_json(&["status", "--json"]);
@@ -260,13 +278,13 @@ fn snapshots(sandbox: &Sandbox, repo: &str) -> usize {
         .len()
 }
 
-fn first_pack(sandbox: &Sandbox) -> PathBuf {
+fn largest_pack(sandbox: &Sandbox) -> PathBuf {
     let data = sandbox.path("repo/data");
     fs::read_dir(&data)
         .unwrap()
         .flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap())
         .map(|entry| entry.unwrap().path())
-        .min()
+        .max_by_key(|path| fs::metadata(path).unwrap().len())
         .expect("the backup wrote a pack")
 }
 

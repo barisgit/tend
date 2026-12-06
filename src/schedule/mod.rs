@@ -9,7 +9,7 @@ mod power;
 #[cfg(test)]
 mod tests;
 
-pub use alerts::{Alert, DestinationRecords, alerts, to_deliver};
+pub use alerts::{Alert, DestinationRecords, alerts, repair_steps, to_deliver};
 pub use due::{End, Plan, after_attempt, backup_next, check_next, overdue, plan, prune_next};
 pub use power::Power;
 

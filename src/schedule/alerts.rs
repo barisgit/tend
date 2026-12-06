@@ -112,6 +112,16 @@ impl<'a> DestinationRecords<'a> {
     }
 }
 
+/// restic's repair sequence for a damaged destination (D21). The backup stores lost data
+/// again from the source; snapshots whose trees were lost need `repair snapshots`.
+pub fn repair_steps(destination: &Destination) -> String {
+    let (name, repo) = (&destination.name, &destination.repo);
+    format!(
+        "Repair: restic -r {repo} repair index; tend backup --dest {name}; tend check {name}. \
+         If the check still fails: restic -r {repo} repair snapshots --forget; tend check {name}"
+    )
+}
+
 /// Every alert the records raise at `now`.
 pub fn alerts(destinations: &[DestinationRecords], now: Timestamp) -> Vec<Alert> {
     let mut alerts = Vec::new();
@@ -122,9 +132,9 @@ pub fn alerts(destinations: &[DestinationRecords], now: Timestamp) -> Vec<Alert>
                 AlertKind::Damaged,
                 dest,
                 format!(
-                    "{dest}: repository damaged ({}). Forget and prune are paused. Repair: \
-                     restic -r {} repair index, then: tend backup --dest {dest}, then: tend check {dest}",
-                    damaged.cause, records.destination.repo
+                    "{dest}: repository damaged ({}). Forget and prune are paused. {}",
+                    damaged.cause,
+                    repair_steps(records.destination)
                 ),
             ));
         }

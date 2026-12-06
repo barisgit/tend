@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
@@ -39,15 +40,55 @@ impl Sandbox {
     }
 
     pub fn tend(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_tend"))
+        self.command(args).output().unwrap()
+    }
+
+    /// `tend <args>` in the sandbox; the sandbox's `bin` comes first on PATH so tests can stand
+    /// in for macOS tools.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![self.path("bin")];
+        dirs.extend(std::env::split_paths(&path));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tend"));
+        command
             .arg("--config")
             .arg(self.path("config.star"))
             .args(args)
+            .env("PATH", std::env::join_paths(dirs).unwrap())
             .env("XDG_STATE_HOME", self.path("state"))
             .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("RESTIC_CACHE_DIR", self.path("cache"));
+        command
+    }
+
+    /// Puts an executable shell script named `name` first on tend's PATH.
+    pub fn fake_tool(&self, name: &str, script: &str) {
+        let path = self.path("bin").join(name);
+        write(&path, &format!("#!/bin/sh\n{script}\n"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs restic against the repository at `repo` (relative to the sandbox).
+    pub fn restic(&self, repo: &str, args: &[&str]) -> Output {
+        Command::new("restic")
+            .arg("-r")
+            .arg(self.path(repo))
+            .arg("--password-file")
+            .arg(self.path("password"))
+            .args(args)
             .env("RESTIC_CACHE_DIR", self.path("cache"))
             .output()
             .unwrap()
+    }
+
+    /// A sandbox file's text; empty when it does not exist yet.
+    pub fn read(&self, relative: &str) -> String {
+        fs::read_to_string(self.path(relative)).unwrap_or_default()
+    }
+
+    pub fn init_repo(&self, repo: &str) {
+        let output = self.restic(repo, &["init"]);
+        assert!(output.status.success(), "{}", describe(&output));
     }
 
     pub fn tend_json(&self, args: &[&str]) -> Value {
@@ -58,15 +99,7 @@ impl Sandbox {
 
     /// Every path in the latest snapshot.
     pub fn snapshot_paths(&self) -> BTreeSet<PathBuf> {
-        let output = Command::new("restic")
-            .arg("-r")
-            .arg(self.path("repo"))
-            .arg("--password-file")
-            .arg(self.path("password"))
-            .args(["ls", "--json", "latest"])
-            .env("RESTIC_CACHE_DIR", self.path("cache"))
-            .output()
-            .unwrap();
+        let output = self.restic("repo", &["ls", "--json", "latest"]);
         assert!(output.status.success(), "{}", describe(&output));
         String::from_utf8(output.stdout)
             .unwrap()

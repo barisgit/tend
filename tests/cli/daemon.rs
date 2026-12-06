@@ -1,0 +1,288 @@
+//! `tend daemon` and `tend check` end to end: real restic repositories, with `pmset`,
+//! `osascript` and, for one destination, `restic` itself replaced by scripts on PATH.
+
+use std::fs::{self, File};
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::fixture::{Sandbox, describe, write};
+
+/// Four destinations backed up every 2 s: two healthy, one with the wrong password and one
+/// whose restic hangs. The healthy two back up, forget and check without waiting for the
+/// others; the watchdog kills the hung one; the failing ones raise an overdue alert.
+#[test]
+fn the_daemon_keeps_healthy_destinations_going_whatever_the_others_do() {
+    let sandbox = daemon_sandbox();
+    let daemon = Daemon::start(&sandbox);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let status = loop {
+        let status = sandbox.tend_json(&["status", "--json"]);
+        if settled(&sandbox, &status) {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the daemon did not settle\nstatus: {status:#}\nlog:\n{}\nnotifications:\n{}",
+            daemon.log(),
+            sandbox.read("notifications")
+        );
+        thread::sleep(Duration::from_millis(500));
+    };
+    let log = daemon.stop();
+
+    for name in ["good1", "good2"] {
+        assert!(
+            log.contains(&format!("{name}: backup code complete")) && log.contains("removed"),
+            "{log}"
+        );
+        assert_eq!(
+            snapshots(&sandbox, name),
+            1,
+            "forget keeps only the newest\n{log}"
+        );
+        assert_eq!(destination(&status, name)["damaged"], Value::Null);
+    }
+    assert_eq!(pair(&status, "badpw")["retry"]["failures"], 1);
+    assert!(log.contains("hang: backup code made no progress"), "{log}");
+    assert!(
+        !log.contains("hang: backup code complete"),
+        "the hung worker never finishes\n{log}"
+    );
+    let after = sandbox.tend(&["status"]);
+    let text = String::from_utf8_lossy(&after.stdout);
+    assert!(text.contains("daemon: not running"), "{text}");
+    assert!(text.contains("failed: hung (1x)"), "{text}");
+    assert!(text.contains("failed: wrong-password (1x)"), "{text}");
+}
+
+/// What the test waits for: both healthy destinations backed up at least twice with forget
+/// and passed one check, the wrong password and the hang are recorded, and an overdue alert
+/// went out.
+fn settled(sandbox: &Sandbox, status: &Value) -> bool {
+    let healthy = ["good1", "good2"].iter().all(|name| {
+        let log = sandbox.read("daemon.log");
+        log.matches(&format!("{name}: backup code complete"))
+            .count()
+            >= 2
+            && destination(status, name)["cursor"]["bucket"] == 2
+            && !pair(status, name)["forget"]["last_complete"].is_null()
+    });
+    healthy
+        && pair(status, "badpw")["last_attempt"]["failure"] == "wrong-password"
+        && pair(status, "hang")["last_attempt"]["failure"] == "hung"
+        && sandbox.read("notifications").contains("overdue")
+}
+
+#[test]
+fn a_check_marks_a_destination_damaged_until_a_check_passes() {
+    let sandbox = Sandbox::new();
+    sandbox.config(&format!(
+        "backup_set(name = \"code\", roots = [\"{}\"], to = [dest])\n",
+        sandbox.path("src").display()
+    ));
+    write(&sandbox.path("src/main.rs"), "fn main() {}");
+    sandbox.init_repo("repo");
+    assert_success(&sandbox, &["backup"]);
+
+    let first = assert_success(&sandbox, &["check", "dest"]);
+    assert!(first.contains("bucket 1/20"), "{first}");
+    assert_eq!(
+        cursor(&sandbox),
+        (2, 1),
+        "a passing check advances the cursor"
+    );
+
+    let pack = first_pack(&sandbox);
+    let aside = sandbox.path("pack-aside");
+    fs::rename(&pack, &aside).unwrap();
+    let output = sandbox.tend(&["check", "dest"]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("repair index"),
+        "{}",
+        describe(&output)
+    );
+    let status = sandbox.tend_json(&["status", "--json"]);
+    assert!(
+        !destination(&status, "dest")["damaged"].is_null(),
+        "{status:#}"
+    );
+    assert_eq!(
+        status["data"]["needs_you"][0]["kind"], "damaged",
+        "{status:#}"
+    );
+    assert_eq!(
+        cursor(&sandbox),
+        (2, 1),
+        "damage keeps the bucket to re-read it"
+    );
+
+    let backup = assert_success(&sandbox, &["backup"]);
+    assert!(backup.contains("forget: paused"), "{backup}");
+
+    fs::rename(&aside, &pack).unwrap();
+    let cleared = assert_success(&sandbox, &["check", "dest"]);
+    assert!(cleared.contains("bucket 2/20"), "{cleared}");
+    let status = sandbox.tend_json(&["status", "--json"]);
+    assert_eq!(destination(&status, "dest")["damaged"], Value::Null);
+    assert_eq!(cursor(&sandbox), (3, 1));
+}
+
+fn daemon_sandbox() -> Sandbox {
+    let sandbox = Sandbox::new();
+    write(&sandbox.path("src/main.rs"), "fn main() {}");
+    write(&sandbox.path("wrong-password"), "not the password");
+    for repo in ["good1", "good2", "badpw", "hang"] {
+        sandbox.init_repo(repo);
+    }
+    let restic = which("restic");
+    sandbox.fake_tool(
+        "restic",
+        &format!(
+            "case \"$*\" in *{}*) exec sleep 600;; esac\nexec '{}' \"$@\"",
+            sandbox.path("hang").display(),
+            restic.display()
+        ),
+    );
+    sandbox.fake_tool("pmset", "echo \"Now drawing from 'AC Power'\"");
+    sandbox.fake_tool(
+        "osascript",
+        &format!(
+            "printf '%s\\n' \"$*\" >> '{}'",
+            sandbox.path("notifications").display()
+        ),
+    );
+    let destination = |name: &str, password: &str| {
+        format!(
+            "{name} = destination(name = \"{name}\", repo = \"{}\", password = \
+             password_file(\"{}\"), every = \"2s\", keep = keep(daily = 1))\n",
+            sandbox.path(name).display(),
+            sandbox.path(password).display()
+        )
+    };
+    let config = [
+        "machine = \"test\"\n".to_owned(),
+        destination("good1", "password"),
+        destination("good2", "password"),
+        destination("badpw", "wrong-password"),
+        destination("hang", "password"),
+        format!(
+            "backup_set(name = \"code\", roots = [\"{}\"], to = [good1, good2, badpw, hang])\n",
+            sandbox.path("src").display()
+        ),
+    ];
+    fs::write(sandbox.path("config.star"), config.concat()).unwrap();
+    sandbox
+}
+
+/// A running `tend daemon` with short timings, stopped with SIGTERM.
+struct Daemon<'a> {
+    sandbox: &'a Sandbox,
+    child: Child,
+}
+
+impl<'a> Daemon<'a> {
+    fn start(sandbox: &'a Sandbox) -> Self {
+        let log = File::create(sandbox.path("daemon.log")).unwrap();
+        let child = sandbox
+            .command(&["daemon", "--poll", "1", "--stall", "4"])
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        Self { sandbox, child }
+    }
+
+    fn log(&self) -> String {
+        self.sandbox.read("daemon.log")
+    }
+
+    /// Stops the daemon as launchd would and returns its log.
+    fn stop(mut self) -> String {
+        let pid = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "the daemon ignored SIGTERM");
+            thread::sleep(Duration::from_millis(100));
+        };
+        let log = self.log();
+        assert!(status.success(), "{status}\n{log}");
+        assert!(log.contains("daemon stopped"), "{log}");
+        log
+    }
+}
+
+impl Drop for Daemon<'_> {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn pair<'a>(status: &'a Value, destination: &str) -> &'a Value {
+    find(&status["data"]["pairs"], "destination", destination)
+}
+
+fn destination<'a>(status: &'a Value, name: &str) -> &'a Value {
+    find(&status["data"]["destinations"], "name", name)
+}
+
+fn find<'a>(list: &'a Value, key: &str, value: &str) -> &'a Value {
+    list.as_array()
+        .and_then(|items| items.iter().find(|item| item[key] == value))
+        .unwrap_or(&Value::Null)
+}
+
+fn cursor(sandbox: &Sandbox) -> (u64, u64) {
+    let status = sandbox.tend_json(&["status", "--json"]);
+    let cursor = &destination(&status, "dest")["cursor"];
+    (
+        cursor["bucket"].as_u64().unwrap(),
+        cursor["cycle"].as_u64().unwrap(),
+    )
+}
+
+fn snapshots(sandbox: &Sandbox, repo: &str) -> usize {
+    let output = sandbox.restic(repo, &["snapshots", "--json"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    serde_json::from_slice::<Value>(&output.stdout)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+fn first_pack(sandbox: &Sandbox) -> PathBuf {
+    let data = sandbox.path("repo/data");
+    fs::read_dir(&data)
+        .unwrap()
+        .flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .min()
+        .expect("the backup wrote a pack")
+}
+
+fn assert_success(sandbox: &Sandbox, args: &[&str]) -> String {
+    let output = sandbox.tend(args);
+    assert!(
+        output.status.success(),
+        "tend {args:?}: {}",
+        describe(&output)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn which(tool: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(tool))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("{tool} is not on PATH"))
+}

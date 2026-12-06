@@ -212,6 +212,9 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
         }
         Some(TaskResult::Failed { cause, .. }) => println!("  forget failed: {cause}"),
         Some(TaskResult::Interrupted) => println!("  forget interrupted"),
+        None if attempt.outcome == Outcome::Complete => {
+            println!("  forget: paused while {destination} is damaged (tend status)");
+        }
         None => {}
     }
 }

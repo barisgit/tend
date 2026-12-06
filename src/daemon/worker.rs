@@ -158,8 +158,14 @@ impl Work<'_> {
         {
             let _ = write!(line, " ({cause})");
         }
-        if let Some(forget) = &result.forget {
-            let _ = write!(line, "; forget {}", describe(forget));
+        match &result.forget {
+            Some(forget) => {
+                let _ = write!(line, "; forget {}", describe(forget));
+            }
+            None if attempt.outcome == Outcome::Complete => {
+                line.push_str("; forget paused (damaged)");
+            }
+            None => {}
         }
         log(&line);
         Ok(())

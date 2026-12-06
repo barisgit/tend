@@ -2,6 +2,8 @@
 //! repositories in a temporary directory. Needs `git` and `restic` on PATH.
 
 #[cfg(test)]
+mod daemon;
+#[cfg(test)]
 mod fixture;
 
 use std::collections::BTreeSet;

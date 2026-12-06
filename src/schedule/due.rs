@@ -1,0 +1,153 @@
+//! When each task is due, and how an attempt's end moves its retry state.
+
+use jiff::{SignedDuration, Timestamp};
+
+use crate::config::Destination;
+use crate::restic::{Failure, Outcome};
+use crate::state::{PairRecord, Retry, TaskRecord, UpkeepRecord};
+
+/// Prune cadence (D11); fixed (D17).
+pub const PRUNE_EVERY: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// Rotating check cadence (D11); fixed (D17).
+pub const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// Waits after the 1st, 2nd and 3rd-or-later consecutive real failure.
+const BACKOFF: [SignedDuration; 3] = [
+    SignedDuration::from_mins(15),
+    SignedDuration::from_hours(1),
+    SignedDuration::from_hours(6),
+];
+/// Wait after a network or lock failure; these never escalate (D9).
+const RETRY_WAIT: SignedDuration = SignedDuration::from_mins(15);
+/// A pair is overdue when its last complete backup is older than this many intervals.
+const OVERDUE_INTERVALS: i32 = 2;
+
+/// How an attempt ended, as far as scheduling cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Success,
+    Failed(Failure),
+    /// Stopped by the user or the daemon shutting down: retried at the next pass.
+    Interrupted,
+}
+
+impl End {
+    /// A backup that wrote a snapshot succeeded for scheduling; whether it was complete is
+    /// tracked by `last_complete` and surfaces as overdue.
+    pub fn of_backup(outcome: Outcome, failure: Option<Failure>) -> Self {
+        match outcome {
+            Outcome::Complete | Outcome::Incomplete => Self::Success,
+            Outcome::Interrupted => Self::Interrupted,
+            Outcome::Failed => Self::Failed(failure.unwrap_or(Failure::Other)),
+        }
+    }
+}
+
+/// Records the end of an attempt that finished at `finished`.
+pub fn after_attempt(retry: &mut Retry, finished: Timestamp, end: End) {
+    match end {
+        End::Success => *retry = Retry::default(),
+        End::Failed(failure) if failure.escalates() => {
+            retry.failures += 1;
+            let step = usize::try_from(retry.failures - 1)
+                .unwrap_or(usize::MAX)
+                .min(BACKOFF.len() - 1);
+            retry.not_before = Some(finished + BACKOFF[step]);
+        }
+        End::Failed(_) => retry.not_before = Some(finished + RETRY_WAIT),
+        End::Interrupted => retry.not_before = None,
+    }
+}
+
+/// When a task with this basis (its last success) and interval may next start. `None` means
+/// now: it never succeeded and is not backing off.
+pub fn next_due(
+    basis: Option<Timestamp>,
+    interval: SignedDuration,
+    retry: &Retry,
+) -> Option<Timestamp> {
+    let by_age = basis.map(|at| at + interval);
+    match (by_age, retry.not_before) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+pub fn is_due(next: Option<Timestamp>, now: Timestamp) -> bool {
+    next.is_none_or(|at| now >= at)
+}
+
+/// A backup is due by the age of the pair's last snapshot (D9): an incomplete run is not
+/// repeated at once; its cause surfaces as overdue instead.
+pub fn backup_next(pair: &PairRecord, every: SignedDuration) -> Option<Timestamp> {
+    next_due(
+        pair.last_snapshot.as_ref().map(|s| s.at),
+        every,
+        &pair.retry,
+    )
+}
+
+/// Prune is weekly; [`plan`] holds it while the destination is damaged (D21).
+pub fn prune_next(upkeep: &UpkeepRecord) -> Option<Timestamp> {
+    task_next(&upkeep.prune, PRUNE_EVERY)
+}
+
+/// The rotating check is weekly; after it finds damage, the next one waits a week too unless
+/// the user runs `tend check` after repairing.
+pub fn check_next(upkeep: &UpkeepRecord) -> Option<Timestamp> {
+    task_next(&upkeep.check, CHECK_EVERY)
+}
+
+fn task_next(task: &TaskRecord, interval: SignedDuration) -> Option<Timestamp> {
+    next_due(task.last_complete, interval, &task.retry)
+}
+
+/// Age of the pair's last complete backup (or, before one exists, of its first attempt) when
+/// it exceeds two intervals.
+pub fn overdue(pair: &PairRecord, every: SignedDuration, now: Timestamp) -> Option<SignedDuration> {
+    let basis = pair
+        .last_complete
+        .as_ref()
+        .map(|c| c.at)
+        .or(pair.first_seen)?;
+    let age = now.duration_since(basis);
+    (age > every * OVERDUE_INTERVALS).then_some(age)
+}
+
+/// What one destination should do now.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Sets whose backup here is due.
+    pub backups: Vec<String>,
+    pub prune: bool,
+    pub check: bool,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.backups.is_empty() && !self.prune && !self.check
+    }
+}
+
+/// Decides a destination's due work from its records. `pairs` holds one record per set that
+/// backs up here. Prune and check wait while any backup here has never succeeded or its last
+/// attempt failed: they would fail for the same cause, and they take exclusive locks.
+pub fn plan(
+    destination: &Destination,
+    pairs: &[PairRecord],
+    upkeep: &UpkeepRecord,
+    now: Timestamp,
+) -> Plan {
+    let backups = pairs
+        .iter()
+        .filter(|pair| is_due(backup_next(pair, destination.every), now))
+        .map(|pair| pair.set.clone())
+        .collect();
+    let healthy = pairs
+        .iter()
+        .all(|pair| pair.last_snapshot.is_some() && pair.retry == Retry::default());
+    Plan {
+        backups,
+        prune: healthy && upkeep.damaged.is_none() && is_due(prune_next(upkeep), now),
+        check: healthy && is_due(check_next(upkeep), now),
+    }
+}

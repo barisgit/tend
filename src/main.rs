@@ -6,10 +6,13 @@ mod backup;
 mod clean;
 mod cli;
 mod config;
+mod daemon;
 mod diagnostic;
 mod locations;
 mod restic;
+mod schedule;
 mod state;
+mod upkeep;
 mod walk;
 
 use std::process::ExitCode;

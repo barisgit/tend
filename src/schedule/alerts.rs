@@ -1,0 +1,216 @@
+//! Needs-you alerts: which conditions the user must act on, and when to repeat them.
+//!
+//! Alerts exist to make the user act, so each message names the cause and the next command.
+//! Network and lock failures never alert on their own; they surface as overdue (D9).
+
+use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
+
+use super::due;
+use crate::config::{Config, Destination};
+use crate::state::{PairRecord, StateDir, TaskRecord, UpkeepRecord};
+
+/// An alert is delivered again after this long while its condition lasts.
+pub const REPEAT: SignedDuration = SignedDuration::from_hours(24);
+/// Consecutive real failures of one task before it alerts.
+const FAILURES_TO_ALERT: u32 = 2;
+
+/// The closed set of alert classes. `as_str` is a stable contract (status `--json`, keys).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AlertKind {
+    /// A check found repository damage (D21).
+    Damaged,
+    /// A task failed repeatedly for a reason other than network or locks.
+    Failing,
+    /// No complete backup for two intervals.
+    Overdue,
+    /// config.star does not evaluate: nothing is scheduled.
+    ConfigInvalid,
+    /// The home volume is low on free space.
+    LowDisk,
+}
+
+impl AlertKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Damaged => "damaged",
+            Self::Failing => "failing",
+            Self::Overdue => "overdue",
+            Self::ConfigInvalid => "config-invalid",
+            Self::LowDisk => "low-disk",
+        }
+    }
+}
+
+/// One condition that needs the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Alert {
+    /// Identity for rate limiting: kind plus scope.
+    pub key: String,
+    pub kind: AlertKind,
+    pub message: String,
+}
+
+impl Alert {
+    fn new(kind: AlertKind, scope: &str, message: String) -> Self {
+        Self {
+            key: format!("{}:{scope}", kind.as_str()),
+            kind,
+            message,
+        }
+    }
+
+    pub fn config_invalid(detail: &str) -> Self {
+        Self::new(
+            AlertKind::ConfigInvalid,
+            "config",
+            format!(
+                "config.star has errors, so no backups are scheduled ({detail}). Run: tend check-config"
+            ),
+        )
+    }
+
+    pub fn low_disk(free: &str) -> Self {
+        Self::new(
+            AlertKind::LowDisk,
+            "home",
+            format!("Only {free} free on the home volume. See what can go: tend clean --dry-run"),
+        )
+    }
+}
+
+/// One destination's records: its upkeep and one pair per set that backs up there.
+pub struct DestinationRecords<'a> {
+    pub destination: &'a Destination,
+    pub upkeep: UpkeepRecord,
+    pub pairs: Vec<PairRecord>,
+}
+
+impl<'a> DestinationRecords<'a> {
+    /// Reads every destination's records.
+    pub fn load(config: &'a Config, state: &StateDir) -> anyhow::Result<Vec<Self>> {
+        config
+            .destinations
+            .iter()
+            .map(|destination| {
+                let pairs = config
+                    .sets
+                    .iter()
+                    .filter(|set| set.to.contains(&destination.name))
+                    .map(|set| state.pair(&set.name, &destination.name))
+                    .collect::<anyhow::Result<_>>()?;
+                Ok(Self {
+                    destination,
+                    upkeep: state.upkeep(&destination.name)?,
+                    pairs,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Every alert the records raise at `now`.
+pub fn alerts(destinations: &[DestinationRecords], now: Timestamp) -> Vec<Alert> {
+    let mut alerts = Vec::new();
+    for records in destinations {
+        let dest = &records.destination.name;
+        if let Some(damaged) = &records.upkeep.damaged {
+            alerts.push(Alert::new(
+                AlertKind::Damaged,
+                dest,
+                format!(
+                    "{dest}: repository damaged ({}). Forget and prune are paused. Repair: \
+                     restic -r {} repair index, then: tend backup --dest {dest}, then: tend check {dest}",
+                    damaged.cause, records.destination.repo
+                ),
+            ));
+        }
+        for (task, record) in [
+            ("prune", &records.upkeep.prune),
+            ("check", &records.upkeep.check),
+        ] {
+            if let Some(alert) = failing(&format!("{task} {dest}"), record) {
+                alerts.push(alert);
+            }
+        }
+        for pair in &records.pairs {
+            alerts.extend(pair_alerts(records.destination, pair, now));
+        }
+    }
+    alerts
+}
+
+fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> Vec<Alert> {
+    let scope = format!("{}@{}", pair.set, pair.destination);
+    let cause = pair
+        .last_attempt
+        .as_ref()
+        .and_then(|a| a.cause.as_deref())
+        .unwrap_or("no attempt recorded");
+    let mut alerts = Vec::new();
+    if pair.retry.failures >= FAILURES_TO_ALERT {
+        alerts.push(Alert::new(
+            AlertKind::Failing,
+            &format!("backup {scope}"),
+            format!(
+                "Backup {} -> {} failed {} times: {cause}. After fixing it run: tend backup {} --dest {}",
+                pair.set, pair.destination, pair.retry.failures, pair.set, pair.destination
+            ),
+        ));
+    }
+    if let Some(alert) = failing(&format!("forget {scope}"), &pair.forget) {
+        alerts.push(alert);
+    }
+    if let Some(age) = due::overdue(pair, destination.every, now) {
+        let since = if pair.last_complete.is_some() {
+            format!("for {}h", age.as_hours())
+        } else {
+            "yet".to_owned()
+        };
+        alerts.push(Alert::new(
+            AlertKind::Overdue,
+            &scope,
+            format!(
+                "No complete backup of {} to {} {since}. Last attempt: {cause}. See: tend status",
+                pair.set, pair.destination
+            ),
+        ));
+    }
+    alerts
+}
+
+fn failing(scope: &str, task: &TaskRecord) -> Option<Alert> {
+    let error = task.error.as_ref()?;
+    (task.retry.failures >= FAILURES_TO_ALERT).then(|| {
+        Alert::new(
+            AlertKind::Failing,
+            scope,
+            format!(
+                "{scope} failed {} times: {}. See: tend status",
+                task.retry.failures, error.cause
+            ),
+        )
+    })
+}
+
+/// The alerts to deliver now: new ones and those last delivered [`REPEAT`] ago. Updates
+/// `notified` for them and forgets keys whose condition cleared, so a recurrence alerts again.
+pub fn to_deliver<'a>(
+    alerts: &'a [Alert],
+    notified: &mut BTreeMap<String, Timestamp>,
+    now: Timestamp,
+) -> Vec<&'a Alert> {
+    notified.retain(|key, _| alerts.iter().any(|a| &a.key == key));
+    let mut due = Vec::new();
+    for alert in alerts {
+        let last = notified.get(&alert.key);
+        if last.is_none_or(|&at| now.duration_since(at) >= REPEAT) {
+            notified.insert(alert.key.clone(), now);
+            due.push(alert);
+        }
+    }
+    due
+}

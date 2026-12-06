@@ -1,0 +1,256 @@
+//! Due logic, backoff and alerts against an injected clock.
+
+use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
+
+use super::alerts::AlertKind;
+use super::due::is_due;
+use super::*;
+use crate::config::{Destination, Keep, Password};
+use crate::restic::{Failure, Outcome};
+use crate::state::{Attempt, Damaged, PairRecord, SnapshotRef, UpkeepRecord};
+
+const HOUR: SignedDuration = SignedDuration::from_hours(1);
+
+fn t0() -> Timestamp {
+    "2026-12-01T00:00:00Z".parse().unwrap()
+}
+
+fn destination() -> Destination {
+    Destination {
+        name: "nas".to_owned(),
+        repo: "/r".to_owned(),
+        password: Password::File {
+            path: "/p".to_owned(),
+        },
+        every: HOUR * 24,
+        keep: Keep::DEFAULT,
+    }
+}
+
+/// A pair that backed up at `at` with `outcome`.
+fn backed_up(at: Timestamp, outcome: Outcome) -> PairRecord {
+    let mut pair = PairRecord::new("code", "nas");
+    pair.first_seen = Some(at);
+    record(&mut pair, at, outcome, None);
+    pair
+}
+
+fn record(pair: &mut PairRecord, at: Timestamp, outcome: Outcome, failure: Option<Failure>) {
+    let snapshot = SnapshotRef {
+        at,
+        id: "abc".to_owned(),
+    };
+    if outcome != Outcome::Failed {
+        pair.last_snapshot = Some(snapshot.clone());
+    }
+    if outcome == Outcome::Complete {
+        pair.last_complete = Some(snapshot);
+    }
+    pair.last_attempt = Some(Attempt {
+        started: at,
+        finished: at,
+        outcome,
+        failure,
+        exit_code: None,
+        cause: failure.map(|f| f.as_str().to_owned()),
+        problems: Vec::new(),
+        problems_total: 0,
+        summary: None,
+    });
+    after_attempt(&mut pair.retry, at, End::of_backup(outcome, failure));
+}
+
+#[test]
+fn a_backup_is_due_by_the_age_of_its_last_snapshot() {
+    let dest = destination();
+    let never = PairRecord::new("code", "nas");
+    assert!(
+        is_due(backup_next(&never, dest.every), t0()),
+        "never backed up: due at once"
+    );
+
+    let pair = backed_up(t0(), Outcome::Complete);
+    assert!(!is_due(backup_next(&pair, dest.every), t0() + HOUR * 23));
+    assert!(is_due(backup_next(&pair, dest.every), t0() + HOUR * 24));
+
+    // An incomplete run wrote a snapshot: not repeated at once, but it is not complete either.
+    let incomplete = backed_up(t0(), Outcome::Incomplete);
+    assert!(!is_due(backup_next(&incomplete, dest.every), t0() + HOUR));
+    assert!(incomplete.last_complete.is_none());
+}
+
+#[test]
+fn real_failures_back_off_and_network_failures_do_not_escalate() {
+    let dest = destination();
+    let mut pair = backed_up(t0(), Outcome::Complete);
+    let fail_at = t0() + HOUR * 24;
+    record(
+        &mut pair,
+        fail_at,
+        Outcome::Failed,
+        Some(Failure::WrongPassword),
+    );
+    assert_eq!(pair.retry.failures, 1);
+    let next = backup_next(&pair, dest.every).unwrap();
+    assert_eq!(next, fail_at + SignedDuration::from_mins(15));
+
+    let steps: Vec<SignedDuration> = (0..3)
+        .map(|_| {
+            let at = backup_next(&pair, dest.every).unwrap();
+            record(&mut pair, at, Outcome::Failed, Some(Failure::Other));
+            backup_next(&pair, dest.every).unwrap().duration_since(at)
+        })
+        .collect();
+    assert_eq!(steps, [HOUR, HOUR * 6, HOUR * 6], "backoff caps at 6 h");
+    assert_eq!(pair.retry.failures, 4);
+
+    let mut offline = backed_up(t0(), Outcome::Complete);
+    for i in 0..5 {
+        record(
+            &mut offline,
+            fail_at + HOUR * i,
+            Outcome::Failed,
+            Some(Failure::Network),
+        );
+    }
+    assert_eq!(offline.retry.failures, 0, "network failures never count");
+    let quiet = alerts(
+        &[records(
+            &dest,
+            std::slice::from_ref(&offline),
+            &UpkeepRecord::new("nas"),
+        )],
+        fail_at,
+    );
+    assert_eq!(quiet, []);
+
+    record(&mut pair, fail_at + HOUR * 30, Outcome::Complete, None);
+    assert_eq!(pair.retry, crate::state::Retry::default(), "success resets");
+}
+
+fn records<'a>(
+    dest: &'a Destination,
+    pairs: &[PairRecord],
+    upkeep: &UpkeepRecord,
+) -> DestinationRecords<'a> {
+    DestinationRecords {
+        destination: dest,
+        upkeep: upkeep.clone(),
+        pairs: pairs.to_vec(),
+    }
+}
+
+#[test]
+fn repeated_failures_damage_and_overdue_need_the_user() {
+    let dest = destination();
+    let upkeep = UpkeepRecord::new("nas");
+    let mut pair = backed_up(t0(), Outcome::Complete);
+    record(
+        &mut pair,
+        t0() + HOUR,
+        Outcome::Failed,
+        Some(Failure::WrongPassword),
+    );
+    let kinds = |pairs: &[PairRecord], upkeep: &UpkeepRecord, now| {
+        alerts(&[records(&dest, pairs, upkeep)], now)
+            .into_iter()
+            .map(|a| a.kind)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        kinds(&[pair.clone()], &upkeep, t0() + HOUR).is_empty(),
+        "one failure is not repeated"
+    );
+    record(
+        &mut pair,
+        t0() + HOUR * 2,
+        Outcome::Failed,
+        Some(Failure::WrongPassword),
+    );
+    assert_eq!(
+        kinds(&[pair.clone()], &upkeep, t0() + HOUR * 2),
+        [AlertKind::Failing]
+    );
+    assert_eq!(
+        kinds(&[pair.clone()], &upkeep, t0() + HOUR * 49),
+        [AlertKind::Failing, AlertKind::Overdue],
+        "overdue after two intervals without a complete backup"
+    );
+
+    let mut damaged = UpkeepRecord::new("nas");
+    damaged.damaged = Some(Damaged {
+        since: t0(),
+        cause: "pack 1f: does not exist".to_owned(),
+    });
+    let fine = backed_up(t0(), Outcome::Complete);
+    let alert = &alerts(
+        &[records(&dest, std::slice::from_ref(&fine), &damaged)],
+        t0(),
+    )[0];
+    assert_eq!(alert.kind, AlertKind::Damaged);
+    assert!(
+        alert.message.contains("restic -r /r repair index"),
+        "{}",
+        alert.message
+    );
+    let later = plan(&dest, &[fine], &damaged, t0() + HOUR * 24 * 8);
+    assert_eq!(later.backups, ["code"], "backups continue while damaged");
+    assert!(!later.prune, "prune stops while damaged (D21)");
+    assert!(later.check, "the check that can clear it still runs");
+}
+
+#[test]
+fn alerts_repeat_daily_and_clear_with_their_condition() {
+    let alert = Alert::low_disk("9 GiB");
+    let mut notified = BTreeMap::new();
+    let alerts = [alert.clone()];
+    assert_eq!(to_deliver(&alerts, &mut notified, t0()).len(), 1);
+    assert_eq!(
+        to_deliver(&alerts, &mut notified, t0() + HOUR * 23).len(),
+        0
+    );
+    assert_eq!(
+        to_deliver(&alerts, &mut notified, t0() + HOUR * 24).len(),
+        1
+    );
+    assert_eq!(to_deliver(&[], &mut notified, t0() + HOUR * 25).len(), 0);
+    assert!(notified.is_empty(), "a cleared condition forgets its key");
+    assert_eq!(
+        to_deliver(&alerts, &mut notified, t0() + HOUR * 26).len(),
+        1,
+        "it recurs at once"
+    );
+}
+
+#[test]
+fn upkeep_waits_for_healthy_backups_and_then_runs_weekly() {
+    let dest = destination();
+    let mut upkeep = UpkeepRecord::new("nas");
+    let never = PairRecord::new("code", "nas");
+    let first = plan(&dest, &[never], &upkeep, t0());
+    assert_eq!(first.backups, ["code"]);
+    assert!(
+        !first.prune && !first.check,
+        "no upkeep before a backup exists"
+    );
+
+    let pair = backed_up(t0(), Outcome::Complete);
+    let after = plan(&dest, std::slice::from_ref(&pair), &upkeep, t0());
+    assert!(after.backups.is_empty() && after.prune && after.check);
+
+    upkeep.prune.last_complete = Some(t0());
+    upkeep.check.last_complete = Some(t0());
+    assert!(
+        plan(
+            &dest,
+            std::slice::from_ref(&pair),
+            &upkeep,
+            t0() + HOUR * 23
+        )
+        .is_empty()
+    );
+    let week = plan(&dest, &[pair], &upkeep, t0() + HOUR * 24 * 7);
+    assert!(week.prune && week.check);
+}

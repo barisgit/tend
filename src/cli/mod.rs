@@ -1,12 +1,16 @@
 //! Command-line interface: parses arguments, calls the domain modules, formats results.
 //!
 //! Exit codes: 0 success; 1 failure or invalid config; 2 usage error; 3 a backup wrote a
-//! snapshot but is incomplete; 130 interrupted.
+//! snapshot but is incomplete; 75 the destination is busy (another tend holds it); 130
+//! interrupted.
 
+mod agent;
 mod backup;
+mod check;
 mod check_config;
 mod clean;
-mod output;
+mod daemon;
+pub(crate) mod output;
 mod status;
 
 use std::path::PathBuf;
@@ -61,7 +65,7 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         dest: Option<String>,
     },
-    /// Show each (set, destination): last attempt, last complete backup, what is excluded.
+    /// Show each (set, destination) and destination: state, ages, next due, what needs you.
     #[command(
         after_help = "Examples:\n  tend status\n  tend status --excluded\n  tend status --json"
     )]
@@ -73,6 +77,32 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Check a destination now: structure plus the next of 20 data buckets; sets or clears
+    /// `damaged`. The daemon runs this weekly; run it after repairing a damaged repository.
+    #[command(after_help = "Examples:\n  tend check scratch")]
+    Check {
+        /// Destination name from config.star.
+        destination: String,
+    },
+    /// Run the scheduler in the foreground until SIGTERM or Ctrl-C: backups when due, forget,
+    /// weekly prune and check, alerts. launchd runs it through `tend agent print`.
+    #[command(
+        after_help = "Examples:\n  tend daemon\n  tend daemon --config /tmp/tend-try/config.star"
+    )]
+    Daemon {
+        /// Seconds between passes (tests and trials); real use keeps the default.
+        #[arg(long, hide = true, value_name = "SECONDS", default_value_t = crate::daemon::DEFAULT_POLL.as_secs())]
+        poll: u64,
+        /// Seconds without restic progress before the watchdog kills a worker.
+        #[arg(long, hide = true, value_name = "SECONDS", default_value_t = crate::daemon::DEFAULT_STALL.as_secs())]
+        stall: u64,
+    },
+    /// Internal: one destination's due work, started by the daemon.
+    #[command(hide = true)]
+    Worker { destination: String },
+    /// The `LaunchAgent` that keeps `tend daemon` running.
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// Plan a cleanup: findings and the engine's verdicts. Never deletes in this version.
     #[command(
         after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --rule artifacts --json"
@@ -87,6 +117,20 @@ enum Command {
         /// Print the JSON envelope instead of text.
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    /// Print the `LaunchAgent` plist; install it yourself (see README). Installs nothing.
+    #[command(
+        after_help = "Examples:\n  tend agent print\n  tend agent print --program ~/.local/bin/tend > ~/Library/LaunchAgents/tend.daemon.plist"
+    )]
+    Print {
+        /// The tend binary launchd starts. Keep it at a fixed path: Full Disk Access is
+        /// granted per path.
+        #[arg(long, value_name = "PATH", default_value = "~/.local/bin/tend")]
+        program: String,
     },
 }
 
@@ -110,6 +154,14 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Status { excluded, json } => {
             load(&locations).and_then(|c| status::run(&c, &locations, &state, excluded, json))
         }
+        Command::Check { destination } => {
+            load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination))
+        }
+        Command::Daemon { poll, stall } => daemon::run(&locations, &state, poll, stall),
+        Command::Worker { destination } => {
+            load(&locations).and_then(|c| daemon::worker(&c, &locations, &state, &destination))
+        }
+        Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
         Command::Clean { rule, json, .. } => {
             load(&locations).and_then(|c| clean::run(&c, &locations, rule.as_deref(), json))
         }

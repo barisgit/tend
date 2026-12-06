@@ -22,6 +22,9 @@ serde_json = "1"
 jiff = { version = "1.1", features = ["serde"] }
 # Records an interrupted backup when Ctrl-C reaches restic and tend together.
 signal-hook = "0.4"
+# Safe syscalls for the daemon: signalling worker process groups, testing whether a restic
+# lock's process is alive, the hostname restic writes into locks, free disk space.
+rustix = { version = "1", features = ["process", "system", "fs"] }
 
 [dev-dependencies]
 # Scratch fixture trees and restic repositories in tests.

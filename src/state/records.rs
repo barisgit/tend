@@ -1,11 +1,12 @@
 //! The records stored in the state directory. Field names are a stable on-disk contract.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::restic::{Outcome, Problem, Summary};
+use crate::restic::{Failure, Outcome, Problem, Summary};
 use crate::walk::Excluded;
 
 /// The latest walk of a set.
@@ -24,16 +25,41 @@ pub struct SetRecord {
     pub unnameable: Vec<PathBuf>,
 }
 
-/// Backup history of one (set, destination) pair.
+/// Backup and forget history of one (set, destination) pair.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairRecord {
     pub set: String,
     pub destination: String,
+    /// When tend first attempted this pair; the overdue clock starts here until a backup
+    /// completes.
+    #[serde(default)]
+    pub first_seen: Option<Timestamp>,
     pub last_attempt: Option<Attempt>,
     /// The newest snapshot written, complete or not.
     pub last_snapshot: Option<SnapshotRef>,
     /// The newest snapshot of a complete run.
     pub last_complete: Option<SnapshotRef>,
+    /// Consecutive failed backups and when the next attempt may start.
+    #[serde(default)]
+    pub retry: Retry,
+    /// `restic forget` for this set, run after each complete backup.
+    #[serde(default)]
+    pub forget: TaskRecord,
+}
+
+impl PairRecord {
+    pub fn new(set: &str, destination: &str) -> Self {
+        Self {
+            set: set.to_owned(),
+            destination: destination.to_owned(),
+            first_seen: None,
+            last_attempt: None,
+            last_snapshot: None,
+            last_complete: None,
+            retry: Retry::default(),
+            forget: TaskRecord::default(),
+        }
+    }
 }
 
 /// One backup attempt.
@@ -42,6 +68,9 @@ pub struct Attempt {
     pub started: Timestamp,
     pub finished: Timestamp,
     pub outcome: Outcome,
+    /// Why a failed attempt failed; decides backoff and alerts.
+    #[serde(default)]
+    pub failure: Option<Failure>,
     pub exit_code: Option<i32>,
     pub cause: Option<String>,
     /// The first skipped paths that count against completeness.
@@ -54,4 +83,90 @@ pub struct Attempt {
 pub struct SnapshotRef {
     pub at: Timestamp,
     pub id: String,
+}
+
+/// Failure bookkeeping shared by every scheduled task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    /// Consecutive failures that count toward needs-you alerts (network and lock waits do not).
+    pub failures: u32,
+    /// The next attempt waits until then.
+    pub not_before: Option<Timestamp>,
+}
+
+/// History of an upkeep task (forget, prune, check).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TaskRecord {
+    pub last_attempt: Option<Timestamp>,
+    pub last_complete: Option<Timestamp>,
+    /// The last attempt's failure; `None` after a success.
+    pub error: Option<TaskError>,
+    pub retry: Retry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskError {
+    pub failure: Failure,
+    pub cause: String,
+}
+
+/// Destination-wide upkeep: prune, the rotating check and damage (D11, D21).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpkeepRecord {
+    pub destination: String,
+    pub prune: TaskRecord,
+    pub check: TaskRecord,
+    pub cursor: CheckCursor,
+    /// Set by a failed check; forget and prune stop until a check passes (D21).
+    pub damaged: Option<Damaged>,
+}
+
+impl UpkeepRecord {
+    pub fn new(destination: &str) -> Self {
+        Self {
+            destination: destination.to_owned(),
+            prune: TaskRecord::default(),
+            check: TaskRecord::default(),
+            cursor: CheckCursor::default(),
+            damaged: None,
+        }
+    }
+}
+
+/// Which `--read-data-subset=n/20` bucket the next check reads; advances only on a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckCursor {
+    /// 1..=20.
+    pub bucket: u32,
+    /// Completed passes over all buckets, plus one.
+    pub cycle: u32,
+}
+
+impl Default for CheckCursor {
+    fn default() -> Self {
+        Self {
+            bucket: 1,
+            cycle: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Damaged {
+    pub since: Timestamp,
+    pub cause: String,
+}
+
+/// The daemon's own record: liveness, the last pass and which alerts it has sent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DaemonRecord {
+    pub pid: u32,
+    pub started: Option<Timestamp>,
+    pub last_pass: Option<Timestamp>,
+    /// Why the last pass could not schedule anything (config errors), if it could not.
+    pub blocked: Option<String>,
+    /// Free bytes on the home volume at the last pass.
+    pub free_bytes: Option<u64>,
+    /// Alert key to when it was last delivered; keys of cleared alerts are removed.
+    pub notified: BTreeMap<String, Timestamp>,
 }

@@ -1,16 +1,19 @@
-//! One foreground backup of a set: walk once, write the exclude file, then one
-//! `restic backup` per destination (D13), each recorded in its own state file.
+//! One backup of a set to one destination: a fresh walk, the exact exclude file, one
+//! `restic backup` (D13, D15), the record, then `restic forget` after a complete run (D11).
+//!
+//! Each destination walks afresh because its backup may start long after another
+//! destination's: a walk made before a six-hour upload would miss what changed meanwhile.
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
-use anyhow::Context as _;
 use jiff::Timestamp;
 
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
-use crate::restic::{BackupRequest, Outcome, Progress, Restic};
-use crate::state::{Attempt, PairRecord, SetRecord, SnapshotRef, StateDir};
+use crate::restic::{
+    BackupRequest, BackupRun, Classified, Failure, Outcome, Progress, Restic, TaskResult,
+};
+use crate::schedule::{End, after_attempt};
+use crate::state::{Attempt, Lock, SetRecord, SnapshotRef, StateDir};
+use crate::upkeep;
 use crate::walk::{self, WalkReport};
 
 /// Excluded paths kept in the set record for `tend status --excluded`.
@@ -18,87 +21,107 @@ const LARGEST_KEPT: usize = 50;
 /// Skipped paths kept per attempt.
 const PROBLEMS_KEPT: usize = 20;
 
-/// The recorded attempt for one destination.
+/// What a running backup reports, for progress display and the daemon's watchdog.
+#[derive(Debug, Clone, Copy)]
+pub enum Activity {
+    Walking,
+    Backup(Progress),
+    /// Any output of an upkeep command such as forget.
+    Upkeep,
+}
+
+/// What one backup of a set to a destination did.
 pub struct PairResult {
-    pub destination: String,
-    pub attempt: Attempt,
-}
-
-/// What one set's backup did.
-pub struct SetResult {
     pub walk: WalkReport,
-    pub pairs: Vec<PairResult>,
+    pub attempt: Attempt,
+    /// `None` when forget did not run: the backup was not complete or the destination is
+    /// damaged.
+    pub forget: Option<TaskResult>,
 }
 
-/// Walks `set` once and backs it up to each of `destinations` in turn.
-///
-/// `on_progress` receives restic's status lines per destination.
+/// Backs `set` up to `destination`. `lock` is the destination's lock.
 pub fn run(
     config: &Config,
     locations: &Locations,
     state: &StateDir,
+    lock: &Lock,
     set: &BackupSet,
-    destinations: &[&Destination],
-    on_progress: &mut dyn FnMut(&str, Progress),
-) -> anyhow::Result<SetResult> {
+    destination: &Destination,
+    on_activity: &mut dyn FnMut(Activity),
+) -> anyhow::Result<PairResult> {
+    on_activity(Activity::Walking);
     let walk = walk_and_record(set, locations, state)?;
-    let exclude_file = state.exclude_file(&set.name);
-    let mut pairs = Vec::new();
-    // Ctrl-C reaches restic through the terminal. A registered handler keeps tend alive to
-    // record the attempt; restic's own exit says whether it was interrupted.
-    let caught = Arc::new(AtomicBool::new(false));
-    let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, caught)
-        .context("cannot install the Ctrl-C handler")?;
-    for destination in destinations {
-        let lock = state.lock_pair(&set.name, &destination.name)?;
-        let started = Timestamp::now();
-        let request = BackupRequest {
-            machine: &config.machine,
-            set: &set.name,
-            roots: &set.roots,
-            exclude_file: &exclude_file,
-        };
-        let run = Restic::new(destination, locations)
-            .backup(&request, &mut |p| on_progress(&destination.name, p))?;
-        let problems_total = run.classified.problems.len();
-        let attempt = Attempt {
-            started,
-            finished: Timestamp::now(),
-            outcome: run.classified.outcome,
-            exit_code: run.exit_code,
-            cause: run.classified.cause,
-            problems: run
-                .classified
-                .problems
-                .into_iter()
-                .take(PROBLEMS_KEPT)
-                .collect(),
-            problems_total,
-            summary: run.summary,
-        };
-        record(state, &lock, &set.name, &destination.name, &attempt)?;
-        let stop = attempt.outcome == Outcome::Interrupted;
-        pairs.push(PairResult {
-            destination: destination.name.clone(),
-            attempt,
+    state.write_exclude(lock, &destination.name, &set.name, &walk.exclude_file())?;
+    let exclude_file = state.exclude_file(&destination.name, &set.name);
+    let started = Timestamp::now();
+    let request = BackupRequest {
+        machine: &config.machine,
+        set: &set.name,
+        roots: &set.roots,
+        exclude_file: &exclude_file,
+    };
+    // A restic that cannot even start is a failed attempt like any other, so it backs off and
+    // alerts instead of failing the worker before anything is recorded.
+    let run = Restic::new(destination, locations)
+        .backup(&request, &mut |p| on_activity(Activity::Backup(p)))
+        .unwrap_or_else(|e| BackupRun {
+            exit_code: None,
+            classified: Classified {
+                outcome: Outcome::Failed,
+                cause: Some(format!("{e:#}")),
+                failure: Some(Failure::Other),
+                problems: Vec::new(),
+            },
+            summary: None,
         });
-        if stop {
-            break;
-        }
-    }
-    signal_hook::low_level::unregister(signal);
-    Ok(SetResult { walk, pairs })
+    let problems_total = run.classified.problems.len();
+    let attempt = Attempt {
+        started,
+        finished: Timestamp::now(),
+        outcome: run.classified.outcome,
+        failure: run.classified.failure,
+        exit_code: run.exit_code,
+        cause: run.classified.cause,
+        problems: run
+            .classified
+            .problems
+            .into_iter()
+            .take(PROBLEMS_KEPT)
+            .collect(),
+        problems_total,
+        summary: run.summary,
+    };
+    let mut pair = state.pair(&set.name, &destination.name)?;
+    record(&mut pair, &attempt);
+    state.write_pair(lock, &pair)?;
+    let forget = if attempt.outcome == Outcome::Complete {
+        upkeep::forget(
+            config,
+            locations,
+            state,
+            lock,
+            destination,
+            &mut pair,
+            &mut || on_activity(Activity::Upkeep),
+        )?
+    } else {
+        None
+    };
+    Ok(PairResult {
+        walk,
+        attempt,
+        forget,
+    })
 }
 
-/// Walks a set under its lock and stores the exclude file and walk record.
+/// Walks a set and stores its walk record (under the set's lock: another destination may be
+/// walking the same set).
 fn walk_and_record(
     set: &BackupSet,
     locations: &Locations,
     state: &StateDir,
 ) -> anyhow::Result<WalkReport> {
-    let lock = state.lock_set(&set.name)?;
     let report = walk::walk(set, &locations.state_dir);
-    let exclude_file = report.exclude_file();
     let mut largest = report.excluded.clone();
     largest.sort_unstable_by_key(|e| std::cmp::Reverse(e.bytes));
     largest.truncate(LARGEST_KEPT);
@@ -109,30 +132,19 @@ fn walk_and_record(
         repositories: report.repositories,
         excluded_count: report.excluded.len(),
         excluded_bytes: report.excluded_bytes(),
-        exclude_file_bytes: exclude_file.len(),
+        exclude_file_bytes: report.exclude_file().len(),
         largest,
         errors: report.errors.clone(),
         unnameable: report.unnameable.clone(),
     };
-    state.write_set(&lock, &set.name, &exclude_file, &record)?;
+    let lock = state.lock_set(&set.name)?;
+    state.write_set(&lock, &set.name, &record)?;
     Ok(report)
 }
 
-/// Updates the pair record: the attempt always, snapshots when one was written.
-fn record(
-    state: &StateDir,
-    lock: &crate::state::Lock,
-    set: &str,
-    destination: &str,
-    attempt: &Attempt,
-) -> anyhow::Result<()> {
-    let mut record = state.read_pair(set, destination)?.unwrap_or(PairRecord {
-        set: set.to_owned(),
-        destination: destination.to_owned(),
-        last_attempt: None,
-        last_snapshot: None,
-        last_complete: None,
-    });
+/// Updates the pair record: the attempt always, snapshots when one was written, retry state.
+fn record(pair: &mut crate::state::PairRecord, attempt: &Attempt) {
+    pair.first_seen.get_or_insert(attempt.started);
     let snapshot = attempt
         .summary
         .as_ref()
@@ -143,10 +155,14 @@ fn record(
         });
     if let Some(snapshot) = snapshot {
         if attempt.outcome == Outcome::Complete {
-            record.last_complete = Some(snapshot.clone());
+            pair.last_complete = Some(snapshot.clone());
         }
-        record.last_snapshot = Some(snapshot);
+        pair.last_snapshot = Some(snapshot);
     }
-    record.last_attempt = Some(attempt.clone());
-    state.write_pair(lock, &record)
+    after_attempt(
+        &mut pair.retry,
+        attempt.finished,
+        End::of_backup(attempt.outcome, attempt.failure),
+    );
+    pair.last_attempt = Some(attempt.clone());
 }

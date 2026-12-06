@@ -3,14 +3,16 @@
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, bail};
 
 use super::output;
-use crate::backup::{self, SetResult};
+use crate::backup::{self, Activity, PairResult};
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
-use crate::restic::{Outcome, Progress, Repository, Restic};
+use crate::restic::{Outcome, Repository, Restic, TaskResult};
 use crate::state::StateDir;
 
 /// Problems printed per incomplete attempt; the rest are counted.
@@ -49,9 +51,14 @@ pub fn run(
     {
         bail!("no destination named {dest}");
     }
+    // Ctrl-C reaches restic through the terminal. A registered handler keeps tend alive to
+    // record the attempt; restic's own exit says whether it was interrupted.
+    let caught = Arc::new(AtomicBool::new(false));
+    let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, caught)
+        .context("cannot install the Ctrl-C handler")?;
     let mut worst = Outcome::Complete;
     let mut ran = false;
-    for set in sets {
+    'sets: for set in sets {
         let destinations: Vec<&Destination> = set
             .to
             .iter()
@@ -66,18 +73,33 @@ pub fn run(
             );
             continue;
         }
-        eprintln!("{}: walking {} root(s)", set.name, set.roots.len());
-        let mut progress = progress_printer();
-        let result = backup::run(config, locations, state, set, &destinations, &mut progress)?;
-        print_result(set, &result);
-        ran = true;
-        for pair in &result.pairs {
-            worst = worse(worst, pair.attempt.outcome);
-        }
-        if worst == Outcome::Interrupted {
-            break;
+        for destination in destinations {
+            let lock = state.lock_destination(&destination.name)?;
+            eprintln!(
+                "{} -> {}: walking {} root(s)",
+                set.name,
+                destination.name,
+                set.roots.len()
+            );
+            let mut progress = progress_printer(&destination.name);
+            let result = backup::run(
+                config,
+                locations,
+                state,
+                &lock,
+                set,
+                destination,
+                &mut progress,
+            )?;
+            print_result(set, &destination.name, &result);
+            ran = true;
+            worst = worse(worst, result.attempt.outcome);
+            if worst == Outcome::Interrupted {
+                break 'sets;
+            }
         }
     }
+    signal_hook::low_level::unregister(signal);
     if !ran {
         bail!("nothing was backed up: no selected set backs up to the selected destination");
     }
@@ -114,10 +136,10 @@ fn worse(a: Outcome, b: Outcome) -> Outcome {
 }
 
 /// Prints restic's progress on one stderr line when stderr is a terminal.
-fn progress_printer() -> impl FnMut(&str, Progress) {
+fn progress_printer(dest: &str) -> impl FnMut(Activity) {
     let tty = std::io::stderr().is_terminal();
-    move |dest: &str, p: Progress| {
-        if tty {
+    move |activity| {
+        if let (true, Activity::Backup(p)) = (tty, activity) {
             let mut err = std::io::stderr();
             let _ = write!(
                 err,
@@ -131,7 +153,7 @@ fn progress_printer() -> impl FnMut(&str, Progress) {
     }
 }
 
-fn print_result(set: &BackupSet, result: &SetResult) {
+fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
     if std::io::stderr().is_terminal() {
         eprint!("\r\x1b[K");
     }
@@ -148,43 +170,48 @@ fn print_result(set: &BackupSet, result: &SetResult) {
     for error in &walk.errors {
         eprintln!("  warning: {error}");
     }
-    for pair in &result.pairs {
-        let attempt = &pair.attempt;
-        let seconds = (attempt.finished.as_millisecond() - attempt.started.as_millisecond()) / 1000;
-        let mut line = format!(
-            "{} -> {}: {}",
-            set.name,
-            pair.destination,
-            attempt.outcome.as_str()
+    let attempt = &result.attempt;
+    let seconds = (attempt.finished.as_millisecond() - attempt.started.as_millisecond()) / 1000;
+    let mut line = format!(
+        "{} -> {destination}: {}",
+        set.name,
+        attempt.outcome.as_str()
+    );
+    if let Some(summary) = &attempt.summary {
+        let _ = write!(
+            line,
+            ", snapshot {}, {} files ({} new, {} changed), added {}",
+            summary
+                .snapshot_id
+                .as_deref()
+                .map_or("-", |id| &id[..id.len().min(8)]),
+            summary.total_files_processed,
+            summary.files_new,
+            summary.files_changed,
+            output::bytes(summary.data_added)
         );
-        if let Some(summary) = &attempt.summary {
-            let _ = write!(
-                line,
-                ", snapshot {}, {} files ({} new, {} changed), added {}",
-                summary
-                    .snapshot_id
-                    .as_deref()
-                    .map_or("-", |id| &id[..id.len().min(8)]),
-                summary.total_files_processed,
-                summary.files_new,
-                summary.files_changed,
-                output::bytes(summary.data_added)
-            );
+    }
+    let _ = write!(line, ", {seconds}s");
+    println!("{line}");
+    if let Some(cause) = attempt
+        .cause
+        .as_deref()
+        .filter(|_| attempt.outcome != Outcome::Complete)
+    {
+        println!("  cause: {cause}");
+    }
+    for problem in attempt.problems.iter().take(PROBLEMS_SHOWN) {
+        println!("  skipped {}: {}", problem.path, problem.message);
+    }
+    if attempt.problems_total > PROBLEMS_SHOWN {
+        println!("  ... and {} more", attempt.problems_total - PROBLEMS_SHOWN);
+    }
+    match &result.forget {
+        Some(TaskResult::Done { removed }) => {
+            println!("  forget: removed {removed} snapshot(s) beyond the retention policy");
         }
-        let _ = write!(line, ", {seconds}s");
-        println!("{line}");
-        if let Some(cause) = attempt
-            .cause
-            .as_deref()
-            .filter(|_| attempt.outcome != Outcome::Complete)
-        {
-            println!("  cause: {cause}");
-        }
-        for problem in attempt.problems.iter().take(PROBLEMS_SHOWN) {
-            println!("  skipped {}: {}", problem.path, problem.message);
-        }
-        if attempt.problems_total > PROBLEMS_SHOWN {
-            println!("  ... and {} more", attempt.problems_total - PROBLEMS_SHOWN);
-        }
+        Some(TaskResult::Failed { cause, .. }) => println!("  forget failed: {cause}"),
+        Some(TaskResult::Interrupted) => println!("  forget interrupted"),
+        None => {}
     }
 }

@@ -7,6 +7,7 @@
 mod builtins;
 mod check;
 mod eval;
+mod policy;
 mod store;
 
 use std::collections::HashSet;
@@ -15,6 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ignore::gitignore::GitignoreBuilder;
+use jiff::SignedDuration;
 use serde::Deserialize;
 
 use crate::diagnostic::{Code, Diagnostic};
@@ -22,6 +24,7 @@ use crate::locations::Locations;
 
 pub use check::check;
 pub(crate) use eval::{RuleFunction, call as call_rule};
+pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
 
 /// A validated configuration: names are unique, references resolve, roots exist and are
 /// canonical.
@@ -34,12 +37,16 @@ pub struct Config {
     pub rules: Vec<Rule>,
 }
 
-/// One restic repository and how to unlock it (D13).
+/// One restic repository, how to unlock it, its backup interval and retention (D13, D11).
 #[derive(Debug, Clone)]
 pub struct Destination {
     pub name: String,
     pub repo: String,
     pub password: Password,
+    /// Backup interval: a set is due when its last snapshot here is this old.
+    pub every: SignedDuration,
+    /// What `restic forget` keeps per (machine, set) after a complete backup.
+    pub keep: Keep,
 }
 
 /// A secret reference, never the secret itself (D10).
@@ -174,13 +181,77 @@ impl<'a> Validator<'a> {
                         format!("destination {}: keychain service must be non-empty and contain no quotes or backslashes", d.name),
                     ));
                 }
+                let every = self.every(&d.name, d.every.as_deref());
+                let keep = self.keep(&d.name, d.keep.as_ref());
                 Destination {
                     name: d.name,
                     repo: d.repo,
                     password: d.password,
+                    every,
+                    keep,
                 }
             })
             .collect()
+    }
+
+    fn every(&mut self, destination: &str, every: Option<&str>) -> SignedDuration {
+        let Some(text) = every else {
+            return DEFAULT_EVERY;
+        };
+        parse_duration(text).unwrap_or_else(|| {
+            self.errors.push(
+                Diagnostic::error(
+                    Code::InvalidEvery,
+                    format!("destination {destination}: every = {text:?} is not a duration"),
+                )
+                .hint("write a whole number and one unit: \"24h\", \"90m\", \"7d\""),
+            );
+            DEFAULT_EVERY
+        })
+    }
+
+    fn keep(&mut self, destination: &str, keep: Option<&eval::KeepDecl>) -> Keep {
+        let Some(decl) = keep else {
+            return Keep::DEFAULT;
+        };
+        let mut problem = None;
+        let mut count = |value: i32| {
+            u32::try_from(value).unwrap_or_else(|_| {
+                problem = Some("counts must not be negative".to_owned());
+                0
+            })
+        };
+        let (daily, weekly, monthly) = (count(decl.daily), count(decl.weekly), count(decl.monthly));
+        let within_hours = if decl.within.is_empty() {
+            0
+        } else {
+            parse_duration(&decl.within)
+                .filter(|d| d.as_secs() % 3600 == 0)
+                .and_then(|d| u32::try_from(d.as_hours()).ok())
+                .unwrap_or_else(|| {
+                    problem = Some(format!(
+                        "within = {:?} must be whole hours or days, such as \"48h\"",
+                        decl.within
+                    ));
+                    0
+                })
+        };
+        let keep = Keep {
+            within_hours,
+            daily,
+            weekly,
+            monthly,
+        };
+        if problem.is_none() && keep.is_empty() {
+            problem = Some("keeps nothing; set at least one of within, daily, weekly, monthly (D11 rejects zero retention)".to_owned());
+        }
+        if let Some(problem) = problem {
+            self.errors.push(Diagnostic::error(
+                Code::InvalidKeep,
+                format!("destination {destination}: keep {problem}"),
+            ));
+        }
+        keep
     }
 
     fn sets(&mut self, decls: Vec<eval::SetDecl>, destinations: &[Destination]) -> Vec<BackupSet> {

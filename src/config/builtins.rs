@@ -17,7 +17,7 @@ use starlark::values::list::UnpackList;
 use starlark::values::none::NoneType;
 use starlark::values::structs::AllocStruct;
 
-use super::eval::{DestinationDecl, PendingRule, SetDecl, function_slot, into_anyhow};
+use super::eval::{DestinationDecl, KeepDecl, PendingRule, SetDecl, function_slot, into_anyhow};
 use super::store::Store;
 use super::{Artifact, Password};
 
@@ -74,16 +74,24 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
     }
 
     /// Declares a restic repository; returns its name for `backup_set(to = ...)`.
+    ///
+    /// `every` is the backup interval (default 24h), `keep` the retention (`keep(...)`, default
+    /// D11's). Nothing else about scheduling is configurable (D17).
     fn destination(
         #[starlark(require = named)] name: &str,
         #[starlark(require = named)] repo: &str,
         #[starlark(require = named)] password: Value,
+        #[starlark(require = named)] every: Option<&str>,
+        #[starlark(require = named)] keep: Option<Value>,
         eval: &mut Evaluator,
     ) -> anyhow::Result<String> {
         let password = match parse_json::<PasswordJson>(password, "password")? {
             PasswordJson::Keychain { service } => Password::Keychain { service },
             PasswordJson::File { path } => Password::File { path },
         };
+        let keep = keep
+            .map(|value| parse_json::<KeepDecl>(value, "keep"))
+            .transpose()?;
         store(eval, "destination")?
             .destinations
             .borrow_mut()
@@ -91,8 +99,28 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
                 name: name.to_owned(),
                 repo: repo.to_owned(),
                 password,
+                every: every.map(str::to_owned),
+                keep,
             });
         Ok(name.to_owned())
+    }
+
+    /// Retention for `destination(keep = ...)`: what `restic forget` keeps per (machine, set).
+    /// Omitted counts keep nothing; at least one must be positive.
+    fn keep<'v>(
+        #[starlark(require = named)] within: Option<&str>,
+        #[starlark(require = named, default = 0)] daily: i32,
+        #[starlark(require = named, default = 0)] weekly: i32,
+        #[starlark(require = named, default = 0)] monthly: i32,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let heap = eval.heap();
+        Ok(heap.alloc(AllocStruct([
+            ("within", heap.alloc(within.unwrap_or(""))),
+            ("daily", heap.alloc(daily)),
+            ("weekly", heap.alloc(weekly)),
+            ("monthly", heap.alloc(monthly)),
+        ])))
     }
 
     /// Declares a backup set: roots walked with one filter, backed up to each destination.

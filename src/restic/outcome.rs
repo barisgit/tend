@@ -1,4 +1,4 @@
-//! Classifies a finished `restic backup` from its exit code and error lines (restic 0.19.1).
+//! Classifies finished restic runs from their exit code and error lines (restic 0.19.1).
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,89 @@ impl Outcome {
     }
 }
 
+/// Why a run failed. Network and lock failures are retried without escalating: they surface
+/// only through overdue age (D9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Failure {
+    /// The backend could not be reached; restic already retried for up to 15 minutes.
+    Network,
+    /// Another process holds the repository lock (exit 11) and tend may not remove it.
+    Locked,
+    /// Exit 12.
+    WrongPassword,
+    /// Exit 10: never initialised automatically.
+    RepositoryMissing,
+    /// restic's progress counters stalled; the daemon's watchdog killed it.
+    Hung,
+    Other,
+}
+
+impl Failure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Locked => "locked",
+            Self::WrongPassword => "wrong-password",
+            Self::RepositoryMissing => "repository-missing",
+            Self::Hung => "hung",
+            Self::Other => "error",
+        }
+    }
+
+    /// Whether repeated failures of this kind need the user (count toward alerts and backoff).
+    pub fn escalates(self) -> bool {
+        !matches!(self, Self::Network | Self::Locked)
+    }
+}
+
+/// Text restic relays from Go's network stack and rclone when the backend is unreachable.
+const NETWORK_PATTERNS: [&str; 8] = [
+    "dial tcp",
+    "no such host",
+    "i/o timeout",
+    "context deadline exceeded",
+    "connection refused",
+    "connection reset",
+    "network is unreachable",
+    "TLS handshake timeout",
+];
+
+/// The failure kind and cause of a run that did not succeed, from its exit code and stderr.
+/// `exit` is `None` when restic died from a signal.
+pub fn failure(exit: Option<i32>, stderr_tail: &[String]) -> (Failure, String) {
+    match exit {
+        None => (Failure::Other, "restic was killed by a signal".to_owned()),
+        Some(10) => (
+            Failure::RepositoryMissing,
+            "repository does not exist (run tend init)".to_owned(),
+        ),
+        Some(11) => (
+            Failure::Locked,
+            "repository is locked by another restic process".to_owned(),
+        ),
+        Some(12) => (
+            Failure::WrongPassword,
+            "wrong repository password".to_owned(),
+        ),
+        Some(code) => {
+            let cause = fatal_line(stderr_tail).map_or_else(
+                || format!("restic exited {code}"),
+                |line| format!("restic exited {code}: {line}"),
+            );
+            let network = stderr_tail
+                .iter()
+                .any(|line| NETWORK_PATTERNS.iter().any(|p| line.contains(p)));
+            let kind = if network {
+                Failure::Network
+            } else {
+                Failure::Other
+            };
+            (kind, cause)
+        }
+    }
+}
+
 /// One path restic reported, from a JSON error line or a plain "skipping" line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
@@ -42,6 +125,8 @@ pub struct Classified {
     pub outcome: Outcome,
     /// Why the run failed or is incomplete; `None` when complete.
     pub cause: Option<String>,
+    /// Set when the outcome is `Failed`.
+    pub failure: Option<Failure>,
     /// Skipped paths that count against completeness (vanished paths are dropped).
     pub problems: Vec<Problem>,
 }
@@ -60,16 +145,12 @@ pub fn classify(
         .into_iter()
         .filter(|p| !vanished(p, roots))
         .collect();
-    let failed = |cause: String| Classified {
-        outcome: Outcome::Failed,
-        cause: Some(cause),
-        problems: Vec::new(),
-    };
     match exit {
         // Exit 3 with every reported path vanished is complete; exit 3 naming nothing is not.
         Some(code @ (0 | 3)) if real.is_empty() && (code == 0 || reported_any) => Classified {
             outcome: Outcome::Complete,
             cause: None,
+            failure: None,
             problems: real,
         },
         Some(0 | 3) => {
@@ -81,22 +162,25 @@ pub fn classify(
             Classified {
                 outcome: Outcome::Incomplete,
                 cause: Some(cause),
+                failure: None,
                 problems: real,
             }
         }
         Some(130) => Classified {
             outcome: Outcome::Interrupted,
             cause: Some("interrupted".to_owned()),
+            failure: None,
             problems: Vec::new(),
         },
-        None => failed("restic was killed by a signal".to_owned()),
-        Some(10) => failed("repository does not exist (run tend init)".to_owned()),
-        Some(11) => failed("repository is locked by another restic process".to_owned()),
-        Some(12) => failed("wrong repository password".to_owned()),
-        Some(code) => failed(fatal_line(stderr_tail).map_or_else(
-            || format!("restic exited {code}"),
-            |line| format!("restic exited {code}: {line}"),
-        )),
+        _ => {
+            let (kind, cause) = failure(exit, stderr_tail);
+            Classified {
+                outcome: Outcome::Failed,
+                cause: Some(cause),
+                failure: Some(kind),
+                problems: Vec::new(),
+            }
+        }
     }
 }
 
@@ -156,6 +240,21 @@ mod tests {
         let result = classify(Some(0), vec![denied.clone()], &[], &[PathBuf::from("/r")]);
         assert_eq!(result.outcome, Outcome::Incomplete);
         assert_eq!(result.problems, vec![denied]);
+    }
+
+    #[test]
+    fn network_and_lock_failures_do_not_escalate() {
+        let tail =
+            ["Fatal: unable to open repository: dial tcp 1.2.3.4:443: i/o timeout".to_owned()];
+        let (kind, _) = failure(Some(1), &tail);
+        assert_eq!(kind, Failure::Network);
+        assert!(!kind.escalates());
+        assert!(!failure(Some(11), &[]).0.escalates());
+        assert!(failure(Some(12), &[]).0.escalates());
+        assert_eq!(
+            failure(Some(1), &["Fatal: boom".to_owned()]).0,
+            Failure::Other
+        );
     }
 
     #[test]

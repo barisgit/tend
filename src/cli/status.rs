@@ -1,22 +1,56 @@
-//! `tend status`: last attempt, last complete backup and exclusions per (set, destination).
+//! `tend status`: per (set, destination) and per destination: state, ages, next due and what
+//! needs the user, plus whether the daemon runs. Ages are computed at read time, so a stopped
+//! daemon still shows growing ages.
 
 use std::process::ExitCode;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use super::output::{self, Table};
 use crate::config::Config;
 use crate::locations::Locations;
-use crate::state::{PairRecord, SetRecord, StateDir};
+use crate::restic::{CHECK_BUCKETS, Outcome};
+use crate::schedule::{self, Alert, DestinationRecords};
+use crate::state::{DaemonRecord, PairRecord, SetRecord, StateDir, TaskRecord, UpkeepRecord};
 
 /// Largest excluded paths listed per set by `--excluded`.
 const EXCLUDED_SHOWN: usize = 15;
 
 #[derive(Serialize)]
 struct Status {
-    pairs: Vec<PairRecord>,
+    daemon: DaemonStatus,
+    pairs: Vec<PairStatus>,
+    destinations: Vec<DestinationStatus>,
     sets: Vec<SetStatus>,
+    /// Conditions that need the user, as the daemon alerts them.
+    needs_you: Vec<Alert>,
+}
+
+#[derive(Serialize)]
+struct DaemonStatus {
+    running: bool,
+    record: Option<DaemonRecord>,
+}
+
+#[derive(Serialize)]
+struct PairStatus {
+    #[serde(flatten)]
+    record: PairRecord,
+    /// `None`: due now.
+    next_backup: Option<Timestamp>,
+    overdue: bool,
+}
+
+#[derive(Serialize)]
+struct DestinationStatus {
+    name: String,
+    every_seconds: i64,
+    #[serde(flatten)]
+    upkeep: UpkeepRecord,
+    /// `None`: due now. Prune is paused while `damaged` is set.
+    next_prune: Option<Timestamp>,
+    next_check: Option<Timestamp>,
 }
 
 #[derive(Serialize)]
@@ -32,31 +66,53 @@ pub fn run(
     excluded: bool,
     json: bool,
 ) -> anyhow::Result<ExitCode> {
+    let now = Timestamp::now();
+    let records = DestinationRecords::load(config, state)?;
     let mut status = Status {
+        daemon: DaemonStatus {
+            running: state.daemon_running(),
+            record: state.read_daemon()?,
+        },
         pairs: Vec::new(),
+        destinations: Vec::new(),
         sets: Vec::new(),
+        needs_you: schedule::alerts(&records, now),
     };
     for set in &config.sets {
         status.sets.push(SetStatus {
             name: set.name.clone(),
             walk: state.read_set(&set.name)?,
         });
-        for dest in &set.to {
-            status
-                .pairs
-                .push(state.read_pair(&set.name, dest)?.unwrap_or(PairRecord {
-                    set: set.name.clone(),
-                    destination: dest.clone(),
-                    last_attempt: None,
-                    last_snapshot: None,
-                    last_complete: None,
-                }));
+    }
+    for r in records {
+        let every = r.destination.every;
+        status.destinations.push(DestinationStatus {
+            name: r.destination.name.clone(),
+            every_seconds: every.as_secs(),
+            next_prune: schedule::prune_next(&r.upkeep),
+            next_check: schedule::check_next(&r.upkeep),
+            upkeep: r.upkeep,
+        });
+        for pair in r.pairs {
+            status.pairs.push(PairStatus {
+                next_backup: schedule::backup_next(&pair, every),
+                overdue: schedule::overdue(&pair, every, now).is_some(),
+                record: pair,
+            });
         }
     }
     if json {
         output::print_json("status", true, &[], &status);
     } else {
-        print_pairs(&status);
+        print_daemon(&status.daemon, now);
+        print_pairs(&status, now);
+        print_destinations(&status, now);
+        if !status.needs_you.is_empty() {
+            println!("\nneeds you:");
+            for alert in &status.needs_you {
+                println!("  {}: {}", alert.kind.as_str(), alert.message);
+            }
+        }
         if excluded {
             print_excluded(&status, locations);
         }
@@ -64,41 +120,60 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_pairs(status: &Status) {
-    let now = Timestamp::now();
+fn print_daemon(daemon: &DaemonStatus, now: Timestamp) {
+    let last = daemon
+        .record
+        .as_ref()
+        .and_then(|r| r.last_pass)
+        .map_or_else(|| "never".to_owned(), |at| output::age(at, now));
+    if daemon.running {
+        let pid = daemon.record.as_ref().map_or(0, |r| r.pid);
+        println!("daemon: running (pid {pid}), last pass {last}");
+    } else {
+        println!("daemon: not running, last pass {last}");
+    }
+    if let Some(blocked) = daemon.record.as_ref().and_then(|r| r.blocked.as_deref()) {
+        println!("  blocked: {}", blocked.lines().next().unwrap_or_default());
+    }
+}
+
+fn print_pairs(status: &Status, now: Timestamp) {
     let mut table = Table::new(
         vec![
             "SET",
             "DEST",
-            "LAST ATTEMPT",
+            "STATE",
             "LAST COMPLETE",
+            "NEXT BACKUP",
+            "FORGET",
             "SNAPSHOT",
             "EXCLUDED",
         ],
         vec![],
     );
-    let mut causes = Vec::new();
     for pair in &status.pairs {
-        let attempt = pair.last_attempt.as_ref().map_or_else(
-            || "never".to_owned(),
-            |a| format!("{} {}", a.outcome.as_str(), output::age(a.finished, now)),
-        );
-        if let Some(cause) = pair.last_attempt.as_ref().and_then(|a| a.cause.as_deref()) {
-            causes.push(format!("{} -> {}: {cause}", pair.set, pair.destination));
-        }
+        let record = &pair.record;
         let walk = status
             .sets
             .iter()
-            .find(|s| s.name == pair.set)
+            .find(|s| s.name == record.set)
             .and_then(|s| s.walk.as_ref());
+        let mut state = pair_state(record);
+        if pair.overdue {
+            state.push_str(", overdue");
+        }
         table.row(vec![
-            pair.set.clone(),
-            pair.destination.clone(),
-            attempt,
-            pair.last_complete
+            record.set.clone(),
+            record.destination.clone(),
+            state,
+            record
+                .last_complete
                 .as_ref()
                 .map_or_else(|| "never".to_owned(), |c| output::age(c.at, now)),
-            pair.last_snapshot
+            until(pair.next_backup, now),
+            task_age(&record.forget, now),
+            record
+                .last_snapshot
                 .as_ref()
                 .map_or_else(|| "-".to_owned(), |s| s.id.chars().take(8).collect()),
             walk.map_or_else(
@@ -114,8 +189,101 @@ fn print_pairs(status: &Status) {
         ]);
     }
     print!("{}", table.render());
-    for cause in causes {
-        println!("  {cause}");
+    for pair in &status.pairs {
+        let record = &pair.record;
+        if let Some(attempt) = record
+            .last_attempt
+            .as_ref()
+            .filter(|a| a.outcome != Outcome::Complete)
+            && let Some(cause) = &attempt.cause
+        {
+            println!("  {} -> {}: {cause}", record.set, record.destination);
+        }
+    }
+}
+
+fn print_destinations(status: &Status, now: Timestamp) {
+    let mut table = Table::new(
+        vec!["DEST", "EVERY", "STATE", "PRUNE", "CHECK", "NEXT CHECK"],
+        vec![],
+    );
+    for dest in &status.destinations {
+        let upkeep = &dest.upkeep;
+        let prune = if upkeep.damaged.is_some() {
+            "paused".to_owned()
+        } else {
+            task_age(&upkeep.prune, now)
+        };
+        let check = format!(
+            "{}, bucket {}/{CHECK_BUCKETS} cycle {}",
+            task_age(&upkeep.check, now),
+            upkeep.cursor.bucket,
+            upkeep.cursor.cycle
+        );
+        table.row(vec![
+            dest.name.clone(),
+            interval(SignedDuration::from_secs(dest.every_seconds)),
+            if upkeep.damaged.is_some() {
+                "damaged"
+            } else {
+                "ok"
+            }
+            .to_owned(),
+            prune,
+            check,
+            until(dest.next_check, now),
+        ]);
+    }
+    println!();
+    print!("{}", table.render());
+}
+
+/// `ok`, `incomplete`, `interrupted`, `failed: <kind> (n)` or `never run`.
+fn pair_state(record: &PairRecord) -> String {
+    let Some(attempt) = &record.last_attempt else {
+        return "never run".to_owned();
+    };
+    match attempt.outcome {
+        Outcome::Complete => "ok".to_owned(),
+        Outcome::Failed => {
+            let kind = attempt.failure.map_or("error", |f| f.as_str());
+            if record.retry.failures > 0 {
+                format!("failed: {kind} ({}x)", record.retry.failures)
+            } else {
+                format!("waiting: {kind}")
+            }
+        }
+        outcome => outcome.as_str().to_owned(),
+    }
+}
+
+/// `3m ago`, `never`, or `failed 3m ago` when the last attempt failed.
+fn task_age(task: &TaskRecord, now: Timestamp) -> String {
+    match (&task.error, task.last_attempt, task.last_complete) {
+        (Some(_), Some(at), _) => format!("failed {}", output::age(at, now)),
+        (_, _, Some(at)) => output::age(at, now),
+        _ => "never".to_owned(),
+    }
+}
+
+fn until(next: Option<Timestamp>, now: Timestamp) -> String {
+    match next {
+        Some(at) if at > now => format!("in {}", short(at.duration_since(now))),
+        _ => "now".to_owned(),
+    }
+}
+
+fn interval(every: SignedDuration) -> String {
+    short(every)
+}
+
+fn short(d: SignedDuration) -> String {
+    let secs = d.as_secs();
+    match secs {
+        ..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
     }
 }
 

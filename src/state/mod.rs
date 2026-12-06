@@ -2,10 +2,14 @@
 //!
 //! | File | Writer (lock held) |
 //! |---|---|
-//! | `sets/<set>.json`, `sets/<set>.exclude` | the walk of that set (`sets/<set>.lock`) |
-//! | `pairs/<set>@<dest>.json` | the backup of that set to that destination (`pairs/<set>@<dest>.lock`) |
+//! | `sets/<set>.json` | a walk of that set (`sets/<set>.lock`, waited for) |
+//! | `dests/<dest>/sets/<set>.json`, `.exclude` | work on that destination (`dests/<dest>/lock`) |
+//! | `dests/<dest>/upkeep.json` | work on that destination (`dests/<dest>/lock`) |
+//! | `daemon.json` | the daemon (`daemon.lock`) |
 //!
-//! Every write is temp file, fsync, rename; readers take no lock.
+//! Every destination's backups and upkeep run under its one lock, so restic's exclusive
+//! `prune` and `check` never overlap a backup there, while destinations never wait for each
+//! other (D9). Every write is temp file, fsync, rename; readers take no lock.
 
 mod records;
 
@@ -13,11 +17,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use records::{Attempt, PairRecord, SetRecord, SnapshotRef};
+pub use records::{
+    Attempt, DaemonRecord, Damaged, PairRecord, Retry, SetRecord, SnapshotRef, TaskError,
+    TaskRecord, UpkeepRecord,
+};
 
 /// The state directory.
 #[derive(Debug, Clone)]
@@ -30,35 +37,65 @@ pub struct Lock {
     _file: File,
 }
 
+/// Why a lock could not be taken.
+#[derive(Debug)]
+pub enum LockError {
+    /// Another process holds it.
+    Busy(String),
+    Io(anyhow::Error),
+}
+
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy(what) => write!(f, "another tend process is working on {what}"),
+            Self::Io(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for LockError {}
+
 impl StateDir {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }
 
-    pub fn exclude_file(&self, set: &str) -> PathBuf {
-        self.root.join("sets").join(format!("{set}.exclude"))
+    /// The exclude file a destination's backup of `set` hands restic.
+    pub fn exclude_file(&self, destination: &str, set: &str) -> PathBuf {
+        self.dest_dir(destination)
+            .join("sets")
+            .join(format!("{set}.exclude"))
     }
 
-    /// Locks a set's walk records; fails at once when another tend holds it.
+    /// Locks a set's walk record, waiting for another walk of it to finish.
     pub fn lock_set(&self, set: &str) -> anyhow::Result<Lock> {
-        Self::lock(&self.root.join("sets").join(format!("{set}.lock")), set)
+        let file = open_lock(&self.root.join("sets").join(format!("{set}.lock")))?;
+        file.lock()
+            .with_context(|| format!("cannot lock the walk record of set {set}"))?;
+        Ok(Lock { _file: file })
     }
 
-    /// Locks one (set, destination) backup; fails at once when another tend holds it.
-    pub fn lock_pair(&self, set: &str, destination: &str) -> anyhow::Result<Lock> {
-        let name = format!("{set}@{destination}");
-        Self::lock(&self.root.join("pairs").join(format!("{name}.lock")), &name)
+    /// Locks a destination for backups and upkeep; fails at once when another tend holds it.
+    pub fn lock_destination(&self, destination: &str) -> Result<Lock, LockError> {
+        try_lock(
+            &self.dest_dir(destination).join("lock"),
+            &format!("destination {destination}"),
+        )
     }
 
-    /// Writes a set's exclude file and record. Requires the set's lock.
-    pub fn write_set(
-        &self,
-        _lock: &Lock,
-        set: &str,
-        exclude_file: &str,
-        record: &SetRecord,
-    ) -> anyhow::Result<()> {
-        write_atomic(&self.exclude_file(set), exclude_file.as_bytes())?;
+    /// Locks the daemon's record; held for the daemon's lifetime (single instance).
+    pub fn lock_daemon(&self) -> Result<Lock, LockError> {
+        try_lock(&self.root.join("daemon.lock"), "the daemon")
+    }
+
+    /// Whether a daemon holds its lock right now.
+    pub fn daemon_running(&self) -> bool {
+        matches!(self.lock_daemon(), Err(LockError::Busy(_)))
+    }
+
+    /// Writes a set's walk record. Requires the set's lock.
+    pub fn write_set(&self, _lock: &Lock, set: &str, record: &SetRecord) -> anyhow::Result<()> {
         write_json(&self.set_path(set), record)
     }
 
@@ -66,7 +103,19 @@ impl StateDir {
         read_json(&self.set_path(set))
     }
 
-    /// Writes a pair's record. Requires the pair's lock.
+    /// Writes the exclude file for a destination's backup of a set. Requires the destination's
+    /// lock.
+    pub fn write_exclude(
+        &self,
+        _lock: &Lock,
+        destination: &str,
+        set: &str,
+        text: &str,
+    ) -> anyhow::Result<()> {
+        write_atomic(&self.exclude_file(destination, set), text.as_bytes())
+    }
+
+    /// Writes a pair's record. Requires the destination's lock.
     pub fn write_pair(&self, _lock: &Lock, record: &PairRecord) -> anyhow::Result<()> {
         write_json(&self.pair_path(&record.set, &record.destination), record)
     }
@@ -75,34 +124,72 @@ impl StateDir {
         read_json(&self.pair_path(set, destination))
     }
 
+    /// A pair's record, or a fresh one when it has never run.
+    pub fn pair(&self, set: &str, destination: &str) -> anyhow::Result<PairRecord> {
+        Ok(self
+            .read_pair(set, destination)?
+            .unwrap_or_else(|| PairRecord::new(set, destination)))
+    }
+
+    /// Writes a destination's upkeep record. Requires the destination's lock.
+    pub fn write_upkeep(&self, _lock: &Lock, record: &UpkeepRecord) -> anyhow::Result<()> {
+        write_json(
+            &self.dest_dir(&record.destination).join("upkeep.json"),
+            record,
+        )
+    }
+
+    /// A destination's upkeep record, or a fresh one when nothing has run.
+    pub fn upkeep(&self, destination: &str) -> anyhow::Result<UpkeepRecord> {
+        Ok(read_json(&self.dest_dir(destination).join("upkeep.json"))?
+            .unwrap_or_else(|| UpkeepRecord::new(destination)))
+    }
+
+    /// Writes the daemon's record. Requires the daemon's lock.
+    pub fn write_daemon(&self, _lock: &Lock, record: &DaemonRecord) -> anyhow::Result<()> {
+        write_json(&self.root.join("daemon.json"), record)
+    }
+
+    pub fn read_daemon(&self) -> anyhow::Result<Option<DaemonRecord>> {
+        read_json(&self.root.join("daemon.json"))
+    }
+
     fn set_path(&self, set: &str) -> PathBuf {
         self.root.join("sets").join(format!("{set}.json"))
     }
 
-    fn pair_path(&self, set: &str, destination: &str) -> PathBuf {
-        self.root
-            .join("pairs")
-            .join(format!("{set}@{destination}.json"))
+    fn dest_dir(&self, destination: &str) -> PathBuf {
+        self.root.join("dests").join(destination)
     }
 
-    fn lock(path: &Path, what: &str) -> anyhow::Result<Lock> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("cannot create {}", parent.display()))?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)
-            .with_context(|| format!("cannot open {}", path.display()))?;
-        if file.try_lock().is_err() {
-            bail!(
-                "another tend process is working on {what} ({})",
-                path.display()
-            );
-        }
-        Ok(Lock { _file: file })
+    fn pair_path(&self, set: &str, destination: &str) -> PathBuf {
+        self.dest_dir(destination)
+            .join("sets")
+            .join(format!("{set}.json"))
+    }
+}
+
+fn open_lock(path: &Path) -> anyhow::Result<File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))
+}
+
+fn try_lock(path: &Path, what: &str) -> Result<Lock, LockError> {
+    let file = open_lock(path).map_err(LockError::Io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Lock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => Err(LockError::Busy(what.to_owned())),
+        Err(fs::TryLockError::Error(e)) => Err(LockError::Io(
+            anyhow::Error::new(e).context(format!("cannot lock {}", path.display())),
+        )),
     }
 }
 

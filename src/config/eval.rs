@@ -31,6 +31,17 @@ pub(super) struct DestinationDecl {
     pub name: String,
     pub repo: String,
     pub password: Password,
+    pub every: Option<String>,
+    pub keep: Option<KeepDecl>,
+}
+
+/// `keep(...)` as written; validation turns it into [`super::Keep`].
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct KeepDecl {
+    pub within: String,
+    pub daily: i32,
+    pub weekly: i32,
+    pub monthly: i32,
 }
 
 pub(super) struct SetDecl {

@@ -9,6 +9,7 @@ mod guards;
 mod scan;
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -119,7 +120,7 @@ pub fn plan(config: &Config, locations: &Locations, only_rule: Option<&str>) -> 
             .into_iter()
             .chain(config.destinations.iter().filter_map(|d| {
                 match Repository::parse(&d.repo, locations) {
-                    Repository::Local(path) => Some(path),
+                    Repository::Local(path) => Some(fs::canonicalize(&path).unwrap_or(path)),
                     Repository::Remote => None,
                 }
             }))

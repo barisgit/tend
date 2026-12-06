@@ -173,6 +173,8 @@ impl Layers {
 /// line is an error, because a lost `!` line would back up less.
 pub(super) fn read_ignore_file(base: &Path, path: &Path) -> Result<Gitignore, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // git, like the ignore crate's own reader, skips a UTF-8 byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut builder = GitignoreBuilder::new(base);
     for line in text.lines() {
         builder

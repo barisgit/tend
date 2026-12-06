@@ -132,7 +132,7 @@ fn print_plan(
     }
     if !plan.walk_errors.is_empty() {
         eprintln!(
-            "{} walk problem(s): the affected paths count as covered (first: {})",
+            "{} walk problem(s) while computing coverage; see tend status --excluded (first: {})",
             plan.walk_errors.len(),
             plan.walk_errors[0]
         );

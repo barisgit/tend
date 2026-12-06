@@ -225,3 +225,16 @@ fn an_unreadable_resticignore_turns_git_ignore_files_off_below_it() {
     assert!(report.excluded.is_empty(), "{:?}", report.excluded);
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
 }
+
+#[test]
+fn a_byte_order_mark_does_not_cost_the_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root.join(".gitignore"), "build/\n");
+    write(&root.join(".resticignore"), "\u{feff}!build/\n");
+    write(&root.join("build/firmware.bin"), "the only copy");
+    let report = walk(&root, &[]);
+    assert!(report.excluded.is_empty(), "{:?}", report.excluded);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+}

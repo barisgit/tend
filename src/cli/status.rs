@@ -12,7 +12,9 @@ use crate::config::Config;
 use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, Outcome};
 use crate::schedule::{self, Alert, DestinationRecords};
-use crate::state::{DaemonRecord, PairRecord, SetRecord, StateDir, TaskRecord, UpkeepRecord};
+use crate::state::{
+    CleanRecord, DaemonRecord, PairRecord, SetRecord, StateDir, TaskRecord, UpkeepRecord,
+};
 
 /// Largest excluded paths listed per set by `--excluded`.
 const EXCLUDED_SHOWN: usize = 15;
@@ -23,6 +25,8 @@ struct Status {
     pairs: Vec<PairStatus>,
     destinations: Vec<DestinationStatus>,
     sets: Vec<SetStatus>,
+    /// The last real cleanup pass.
+    cleanup: Option<CleanRecord>,
     /// Conditions that need the user, as the daemon alerts them.
     needs_you: Vec<Alert>,
 }
@@ -76,6 +80,7 @@ pub fn run(
         pairs: Vec::new(),
         destinations: Vec::new(),
         sets: Vec::new(),
+        cleanup: state.read_clean()?,
         needs_you: schedule::alerts(&records, now),
     };
     for set in &config.sets {
@@ -107,6 +112,7 @@ pub fn run(
         print_daemon(&status.daemon, now);
         print_pairs(&status, now);
         print_destinations(&status, now);
+        print_cleanup(status.cleanup.as_ref(), now);
         if !status.needs_you.is_empty() {
             println!("\nneeds you:");
             for alert in &status.needs_you {
@@ -236,6 +242,35 @@ fn print_destinations(status: &Status, now: Timestamp) {
     }
     println!();
     print!("{}", table.render());
+}
+
+fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
+    let Some(record) = record else {
+        println!("\ncleanup: never run");
+        return;
+    };
+    println!(
+        "\ncleanup: last {} ({}), removed {}, freed up to {}, {} suggested, {} refused by G1",
+        output::age(record.finished, now),
+        record.trigger,
+        record.removed,
+        output::bytes(record.freed_bytes),
+        output::bytes(record.suggested_bytes),
+        record.refused,
+    );
+    for (rule, failure) in &record.rule_failures {
+        println!(
+            "  rule {rule} failed ({} pass(es) in a row): {}",
+            failure.passes,
+            failure.error.lines().next().unwrap_or_default()
+        );
+    }
+    if !record.quarantine.is_empty() {
+        println!(
+            "  {} item(s) left in the quarantine; the next pass retries them",
+            record.quarantine.len()
+        );
+    }
 }
 
 /// `ok`, `incomplete`, `interrupted`, `failed: <kind> (n)` or `never run`.

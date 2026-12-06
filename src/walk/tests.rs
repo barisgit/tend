@@ -172,6 +172,36 @@ fn coverage_matches_the_exclusions() {
 }
 
 #[test]
+fn coverage_now_agrees_with_a_full_walk_for_every_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fixture(dir.path());
+    write(&root.join("vendor/lib/out/deep/x.o"), "o");
+    let exclude = ["*.tmp", "src/"];
+    let report = walk(&root, &exclude);
+    let coverage = Coverage::new([&report]);
+    let set = BackupSet {
+        name: "t".to_owned(),
+        roots: vec![root.clone()],
+        exclude: exclude.iter().map(|s| (*s).to_owned()).collect(),
+        to: vec![],
+    };
+    let mut dirs = vec![root.clone()];
+    let mut checked = 0;
+    while let Some(next) = dirs.pop() {
+        for entry in fs::read_dir(&next).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() && entry.file_name() != ".git" {
+                let now = super::covered_now(std::slice::from_ref(&set), Path::new("/x"), &path);
+                assert_eq!(now, coverage.covers(&path), "{}", path.display());
+                checked += 1;
+                dirs.push(path);
+            }
+        }
+    }
+    assert!(checked >= 10, "{checked}");
+}
+
+#[test]
 fn the_exclude_file_lists_exactly_the_excluded_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = fixture(dir.path());

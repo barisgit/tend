@@ -1,0 +1,339 @@
+//! `tend clean` deleting for real, in sandboxes under /tmp: only a signed, uncovered, idle,
+//! unused artifact of a delete-mode rule goes; the quarantine, its ledger and recovery; rule
+//! limits; G1 against a buggy rule.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::fixture::{Sandbox, backdate, cargo_project, describe, git, write};
+
+fn ledger(sandbox: &Sandbox) -> Vec<Value> {
+    sandbox
+        .read("state/tend/clean/ledger.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Verdict per project directory under `base`.
+fn verdicts(report: &Value, base: &Path) -> BTreeMap<String, String> {
+    report["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| {
+            let path = Path::new(f["path"].as_str().unwrap());
+            let project = path.parent()?.strip_prefix(base).ok()?;
+            let verdict = f["verdict"].as_str().unwrap().to_owned();
+            Some((project.display().to_string(), verdict))
+        })
+        .collect()
+}
+
+/// One cargo project per verdict under `work`, plus a suggest-mode rule's project and a file
+/// outside both that a symlink in the deletable candidate points to.
+fn verdict_projects(sandbox: &Sandbox, work: &Path) {
+    write(&sandbox.path("precious/notes.txt"), "hand-made");
+    for name in [
+        "signed", "unsigned", "covered", "tracked", "nested", "open", "fresh",
+    ] {
+        cargo_project(&work.join(name), name != "unsigned");
+    }
+    git(&work.join("tracked"), &["init", "-q"]);
+    git(&work.join("tracked"), &["add", "-f", "target/debug/app"]);
+    fs::create_dir_all(work.join("nested/target/dep")).unwrap();
+    git(&work.join("nested/target/dep"), &["init", "-q"]);
+    cargo_project(&sandbox.path("suggest/only"), true);
+    // Deletion must not follow a symlink out of the candidate.
+    symlink(sandbox.path("precious"), work.join("signed/target/escape")).unwrap();
+    for name in ["signed", "unsigned", "covered", "tracked", "nested", "open"] {
+        backdate(&work.join(name).join("target"));
+    }
+    backdate(&sandbox.path("suggest/only/target"));
+}
+
+#[test]
+fn a_real_pass_removes_only_what_every_check_allows() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    let precious = sandbox.path("precious/notes.txt");
+    verdict_projects(&sandbox, &work);
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         backup_set(name = \"b\", roots = [\"{work}/covered\"], to = [dest])\n\
+         rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{work}\"], table = std_artifacts))\n\
+         rule(name = \"sug\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        sandbox.path("suggest").display(),
+        work = work.display(),
+    ));
+    let mut holder = Command::new("sh")
+        .arg("-c")
+        .arg("exec 3< debug/app; sleep 60")
+        .current_dir(work.join("open/target"))
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+
+    let output = sandbox.tend(&["clean", "--json"]);
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = [
+        ("signed", "would-delete"),
+        ("unsigned", "suggest:no-signature"),
+        ("covered", "suggest:covered"),
+        ("tracked", "blocked:G1"),
+        ("nested", "blocked:G1"),
+        ("open", "blocked:G3"),
+        ("fresh", "blocked:G4"),
+    ];
+    let expected: BTreeMap<String, String> = expected
+        .iter()
+        .map(|(p, v)| ((*p).to_owned(), (*v).to_owned()))
+        .collect();
+    assert_eq!(verdicts(&report, &work), expected, "{report:#}");
+    assert!(!work.join("signed/target").exists(), "{report:#}");
+    for name in ["unsigned", "covered", "tracked", "nested", "open", "fresh"] {
+        assert!(work.join(name).join("target/debug/app").exists(), "{name}");
+    }
+    assert!(
+        sandbox.path("suggest/only/target").exists(),
+        "suggest mode acted"
+    );
+    assert_eq!(fs::read_to_string(&precious).unwrap(), "hand-made");
+
+    let actions = report["data"]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{report:#}");
+    assert_eq!(actions[0]["result"], "removed");
+    assert!(actions[0]["freed"].as_u64().unwrap() > 0);
+    let lines = ledger(&sandbox);
+    let events: Vec<&str> = lines.iter().map(|l| l["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["intent", "removed"], "{lines:?}");
+    assert_eq!(lines[0]["id"], actions[0]["id"]);
+    assert_eq!(
+        lines[0]["path"],
+        work.join("signed/target").display().to_string()
+    );
+    let quarantine = sandbox.path("state/tend/clean/quarantine");
+    assert_eq!(fs::read_dir(quarantine).unwrap().count(), 0);
+}
+
+/// `lsof` reports a file open inside the quarantined copy, as when a build starts between the
+/// plan and the rename: the candidate goes back where it was.
+#[test]
+fn a_candidate_opened_after_the_rename_is_put_back() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    cargo_project(&work.join("p"), true);
+    backdate(&work.join("p/target"));
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        work.display()
+    ));
+    sandbox.fake_tool(
+        "lsof",
+        &format!(
+            "/usr/sbin/lsof \"$@\"\nfor d in {}/*; do [ -e \"$d\" ] && printf 'p1\\nf3\\nn%s/debug/app\\n' \"$d\"; done\nexit 0",
+            sandbox.path("state/tend/clean/quarantine").display()
+        ),
+    );
+    let report = sandbox.tend_json(&["clean", "--json"]);
+    let action = &report["data"]["actions"][0];
+    assert_eq!(action["result"], "restored", "{report:#}");
+    assert!(work.join("p/target/debug/app").exists());
+    let events: Vec<String> = ledger(&sandbox)
+        .iter()
+        .map(|l| l["event"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(events, ["intent", "restored"]);
+}
+
+/// A crash between the rename and the removal leaves an intent without a completion; the
+/// next pass removes what is in the quarantine and closes intents that never moved anything.
+#[test]
+fn the_next_pass_recovers_an_interrupted_one() {
+    let sandbox = Sandbox::new();
+    let quarantine = sandbox.path("state/tend/clean/quarantine");
+    write(&quarantine.join("1-1-1/debug/app"), "binary");
+    let never_moved = sandbox.path("work/p/target");
+    write(&never_moved.join("debug/app"), "binary");
+    let intent = |id: &str, path: &Path| {
+        format!(
+            "{{\"at\":\"2026-12-01T00:00:00Z\",\"id\":\"{id}\",\"event\":\"intent\",\"rule\":\"r\",\"path\":\"{}\"}}\n",
+            path.display()
+        )
+    };
+    let gone = sandbox.path("work/q/target");
+    write(
+        &sandbox.path("state/tend/clean/ledger.jsonl"),
+        &(intent("1-1-1", &gone) + &intent("1-1-2", &never_moved) + "{\"torn"),
+    );
+    sandbox.config("");
+
+    let report = sandbox.tend_json(&["clean", "--json"]);
+    let recovered = report["data"]["recovered"].as_array().unwrap();
+    let results: Vec<(&str, &str)> = recovered
+        .iter()
+        .map(|a| (a["id"].as_str().unwrap(), a["result"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        results,
+        [("1-1-1", "removed"), ("1-1-2", "failed")],
+        "{report:#}"
+    );
+    assert!(!quarantine.join("1-1-1").exists());
+    assert!(never_moved.join("debug/app").exists());
+    let again = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(again["data"]["recovered"], serde_json::json!([]));
+}
+
+#[test]
+fn a_runaway_rule_is_stopped_and_the_others_still_run() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    cargo_project(&work.join("p"), true);
+    let rule = |name: &str, body: &str| {
+        format!(
+            "def {name}(entries, ctx):\n    {body}\n\
+             rule(name = \"{name}\", scan = artifacts(roots = [\"{}\"], table = std_artifacts), evaluate = {name})\n",
+            work.display()
+        )
+    };
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n{}{}{}",
+        rule(
+            "spin",
+            "for i in range(2000000000):\n        pass\n    return []"
+        ),
+        rule("hog", "return [\"a\" * len(entries) * 1000000000]"),
+        rule("good", "return [finding(e) for e in entries]"),
+    ));
+    let start = Instant::now();
+    let output = sandbox.tend(&["clean", "--dry-run", "--json"]);
+    let elapsed = start.elapsed();
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let errors: BTreeMap<String, String> = report["data"]["rule_errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["rule"].as_str().unwrap().to_owned(),
+                e["error"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    // Which limit ends each depends on the build's speed; a debug build is slower.
+    assert!(errors["spin"].contains("limit"), "{errors:?}");
+    assert!(errors["hog"].contains("limit"), "{errors:?}");
+    assert!(!errors.contains_key("good"), "{errors:?}");
+    assert_eq!(report["data"]["findings"].as_array().unwrap().len(), 1);
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+
+    // A real pass records the errors; status shows them.
+    let real = sandbox.tend(&["clean"]);
+    assert_eq!(real.status.code(), Some(1), "{}", describe(&real));
+    let status = sandbox.tend_json(&["status", "--json"]);
+    let failures = &status["data"]["cleanup"]["rule_failures"];
+    assert!(
+        failures["hog"]["error"].as_str().unwrap().contains("limit"),
+        "{status:#}"
+    );
+    let text = sandbox.tend(&["status"]);
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("rule spin"),
+        "{}",
+        describe(&text)
+    );
+}
+
+/// Constant folding runs while the file compiles, before any limit inside Starlark applies:
+/// the contained first evaluation stops it.
+#[test]
+fn a_config_that_explodes_while_compiling_is_stopped() {
+    let sandbox = Sandbox::new();
+    sandbox.config("def hog(entries, ctx):\n    return [\"a\" * 1000000000]\n");
+    let start = Instant::now();
+    let check = sandbox.tend_json(&["check-config", "--json"]);
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        start.elapsed()
+    );
+    let message = check["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("limit"), "{check:#}");
+}
+
+/// Artifact rows that match the home directory, a directory holding a set root, and tend's
+/// quarantine: a buggy delete-mode rule. G1 refuses each, and nothing is deleted.
+#[test]
+fn g1_refuses_home_a_root_and_the_quarantine_whatever_the_rule_says() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.path("home");
+    write(&home.join("CACHEDIR.TAG"), crate::fixture::CACHEDIR_TAG);
+    write(&sandbox.path("data/proj/file.txt"), "kept");
+    write(
+        &sandbox.path("data/CACHEDIR.TAG"),
+        crate::fixture::CACHEDIR_TAG,
+    );
+    write(
+        &sandbox.path("state/tend/clean/quarantine/CACHEDIR.TAG"),
+        crate::fixture::CACHEDIR_TAG,
+    );
+    for dir in ["home", "data", "state"] {
+        backdate(&sandbox.path(dir));
+    }
+    sandbox.config(&format!(
+        "bad = artifact(name = \"bad\", dirs = [\"home\", \"data\", \"quarantine\"], signatures = [\"CACHEDIR.TAG\"])\n\
+         backup_set(name = \"b\", roots = [\"{0}/data/proj\"], to = [dest])\n\
+         rule(name = \"bad\", mode = \"delete\", scan = artifacts(roots = [\"{0}\"], table = [bad]))\n",
+        sandbox.path("").display()
+    ));
+    let output = sandbox
+        .command(&["clean", "--json"])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", describe(&output)));
+    let findings = report["data"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "{report:#}");
+    for finding in findings {
+        assert_eq!(finding["verdict"], "blocked:G1", "{finding:#}");
+    }
+    assert_eq!(report["data"]["actions"], serde_json::json!([]));
+    assert!(home.join("CACHEDIR.TAG").exists());
+    assert!(sandbox.path("data/proj/file.txt").exists());
+    assert!(
+        sandbox
+            .path("state/tend/clean/quarantine/CACHEDIR.TAG")
+            .exists()
+    );
+}
+
+#[test]
+fn check_config_rejects_a_set_root_holding_the_quarantine() {
+    let sandbox = Sandbox::new();
+    sandbox.config(&format!(
+        "backup_set(name = \"all\", roots = [\"{}\"], to = [dest])\n",
+        sandbox.path("").display()
+    ));
+    let check = sandbox.tend_json(&["check-config", "--json"]);
+    let codes: Vec<&str> = check["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"root-holds-quarantine"), "{check:#}");
+}

@@ -21,7 +21,7 @@ is provisional guidance only; its section 17 lists defects to avoid.
 
 | Module | Owns |
 |---|---|
-| `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table), validation, environment checks |
+| `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table and `std_idle`), its limits and contained child processes, validation, environment checks |
 | `src/walk/` | The selection walk: layered ignore files, nested-repository rescue, exact exclude-file lines, coverage |
 | `src/restic/` | Running restic (backup, forget, prune, check), classifying outcomes and failure kinds, clearing provably dead local locks |
 | `src/state/` | The state directory: per-set walk, per-(set, destination) and per-destination records, the daemon record, locks, atomic writes |
@@ -29,7 +29,7 @@ is provisional guidance only; its section 17 lists defects to avoid.
 | `src/backup.rs` | One (set, destination) backup: fresh walk, exclude file, restic, record, forget |
 | `src/upkeep.rs` | Forget, prune and the rotating check with their records, cursor and `damaged` |
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
-| `src/clean/` | Cleanup planning: candidate scan, rule evaluation, engine guards and verdicts |
+| `src/clean/` | Cleanup: candidate scan, rule evaluation in a contained child, engine guards and verdicts, the action-time recheck, quarantine, ledger and recovery |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
 | `tests/cli/` | The binary end to end against real git and restic repositories; `daemon.rs` replaces `pmset`, `osascript` and one destination's `restic` with scripts on PATH |
 
@@ -56,7 +56,9 @@ is provisional guidance only; its section 17 lists defects to avoid.
 
 ## Limits
 
-- No deletion code exists yet: `tend clean` is dry-run only and has no `--delete` flag.
+- `tend clean` without `--dry-run` deletes. Run it for real only on fixture trees under `/tmp`
+  that you created (the CLI tests' sandboxes live there); against real directories use
+  `--dry-run`, with `XDG_STATE_HOME` pointing at a scratch directory.
 - Never install or load the LaunchAgent from a test or agent session: `tend agent print` only
   prints, and the daemon runs in the foreground for trials.
 - Tests and manual runs write only to temporary directories and the restic repositories they

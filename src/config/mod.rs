@@ -6,11 +6,13 @@
 
 mod builtins;
 mod check;
+pub mod contained;
 mod eval;
 mod policy;
 mod store;
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -98,7 +100,7 @@ pub struct Artifact {
 }
 
 /// A rule's consent to unattended deletion (D20).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Suggest,
@@ -115,10 +117,42 @@ impl Config {
     }
 }
 
-/// Reads, evaluates and validates the config file; `Err` holds every error found.
+/// Reads, evaluates and validates the config file; `Err` holds every error found. The file
+/// is first evaluated in a contained child (`tend config-eval`), so a runaway config stops at
+/// `contained`'s limits instead of hanging or exhausting this process.
 pub fn load(locations: &Locations) -> Result<Config, Vec<Diagnostic>> {
+    let source = read(locations)?;
+    let args = [
+        OsStr::new("--config"),
+        locations.config_file.as_os_str(),
+        OsStr::new("config-eval"),
+    ];
+    let failure = match contained::run(&args, source.clone().into_bytes()) {
+        Ok(answer) if answer.success => None,
+        Ok(answer) => Some(answer.error()),
+        Err(why) => Some(format!("evaluating the config {why}")),
+    };
+    if let Some(error) = failure {
+        return Err(vec![Diagnostic::error(Code::Starlark, error)]);
+    }
+    evaluate(locations, source)
+}
+
+/// [`load`] without the contained first pass, for a process that is itself contained.
+pub fn load_contained(locations: &Locations) -> Result<Config, Vec<Diagnostic>> {
+    evaluate(locations, read(locations)?)
+}
+
+/// The `tend config-eval` child: evaluates the source on `input`.
+pub fn serve_probe(locations: &Locations, mut input: impl std::io::Read) -> anyhow::Result<()> {
+    let mut source = String::new();
+    input.read_to_string(&mut source)?;
+    eval::evaluate(&locations.config_file.display().to_string(), source).map(drop)
+}
+
+fn read(locations: &Locations) -> Result<String, Vec<Diagnostic>> {
     let path = &locations.config_file;
-    let source = fs::read_to_string(path).map_err(|e| {
+    fs::read_to_string(path).map_err(|e| {
         vec![
             Diagnostic::error(
                 Code::ConfigUnreadable,
@@ -126,8 +160,12 @@ pub fn load(locations: &Locations) -> Result<Config, Vec<Diagnostic>> {
             )
             .hint("create it from examples/config.star, or pass --config PATH"),
         ]
-    })?;
-    let declarations = eval::evaluate(&path.display().to_string(), source)
+    })
+}
+
+fn evaluate(locations: &Locations, source: String) -> Result<Config, Vec<Diagnostic>> {
+    let label = locations.config_file.display().to_string();
+    let declarations = eval::evaluate(&label, source)
         .map_err(|e| vec![Diagnostic::error(Code::Starlark, format!("{e:#}"))])?;
     Validator::new(locations).validate(declarations)
 }
@@ -274,6 +312,7 @@ impl<'a> Validator<'a> {
                     }
                 }
                 let roots = self.roots(&format!("backup set {}", set.name), &set.roots);
+                self.outside_quarantine(&set.name, &roots);
                 self.excludes(&set.name, &set.exclude);
                 BackupSet {
                     name: set.name,
@@ -363,6 +402,24 @@ impl<'a> Validator<'a> {
             }
         }
         roots
+    }
+
+    /// Deletions pass through the quarantine, so no backup set may hold it.
+    fn outside_quarantine(&mut self, set: &str, roots: &[PathBuf]) {
+        let quarantine = crate::locations::canonical(&self.locations.quarantine_dir());
+        for root in roots.iter().filter(|r| quarantine.starts_with(r)) {
+            self.errors.push(
+                Diagnostic::error(
+                    Code::RootHoldsQuarantine,
+                    format!(
+                        "backup set {set}: root {} holds tend's quarantine {}",
+                        root.display(),
+                        quarantine.display()
+                    ),
+                )
+                .hint("narrow the root, or set XDG_STATE_HOME so tend's state lies outside it"),
+            );
+        }
     }
 
     fn excludes(&mut self, set: &str, lines: &[String]) {

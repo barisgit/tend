@@ -8,6 +8,7 @@ mod cli;
 mod config;
 mod daemon;
 mod diagnostic;
+mod disk;
 mod locations;
 mod restic;
 mod schedule;

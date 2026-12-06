@@ -2,9 +2,10 @@
 
 tend is a personal macOS tool, with server support planned later, for restic backups, cleanup of rebuildable clutter, and scheduled repository upkeep.
 
-Status: second slice. Foreground and scheduled backups, repository upkeep (forget, prune,
-rotating check), alerts, status and a dry-run cleanup plan work; tend cannot delete anything
-yet. Settled decisions are in [the design record](docs/design.md).
+Status: third slice. Foreground and scheduled backups, repository upkeep (forget, prune,
+rotating check), alerts, status and cleanup work: rules in `mode = "delete"` remove their
+would-delete findings, by hand or hourly from the daemon. Settled decisions are in
+[the design record](docs/design.md).
 
 | Command | What it does |
 |---|---|
@@ -15,7 +16,7 @@ yet. Settled decisions are in [the design record](docs/design.md).
 | `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
-| `tend clean --dry-run [--rule NAME]` | The cleanup plan: every candidate with the engine's verdict and size |
+| `tend clean [--dry-run] [--rule NAME]` | Plans cleanup (every candidate with the engine's verdict and size), then removes the would-delete findings of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
 
 Every command takes `--config PATH`; `check-config`, `status` and `clean` take `--json`.
 
@@ -48,7 +49,34 @@ Verdicts in the plan, in the order the engine decides them:
 | `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside (D14) |
 | `blocked:G3` | A process has a file open inside or works in the project |
 | `blocked:G4` | Changed in the last 24 hours |
-| `would-delete` | What `mode = "delete"` would remove once deletion exists |
+| `would-delete` | Removed by `tend clean` when the rule is `mode = "delete"`; a suggest-mode rule only shows it |
+
+### How a removal runs
+
+```mermaid
+sequenceDiagram
+    participant C as tend clean
+    participant L as ledger.jsonl
+    participant Q as quarantine
+    C->>C: recover intents left by a crash
+    C->>C: per candidate: re-measure, G1, coverage now, signature, G4
+    C->>L: intent (rule, path)
+    C->>Q: rename candidate (same volume, no replace)
+    C->>C: one fresh lsof over the quarantine
+    alt a file inside is open
+        C->>Q: rename back
+        C->>L: restored
+    else
+        C->>Q: remove, never following symlinks
+        C->>L: removed (freed bytes from st_blocks)
+    end
+```
+
+The quarantine and ledger live in tend's state directory (`~/.local/state/tend/clean/`); no
+backup set may contain the quarantine (`check-config` says `root-holds-quarantine`). Freed space
+is reported "up to": hard links elsewhere keep their data. A rule's `evaluate` runs in a child
+process stopped after 10 s or 512 MiB; the config itself is first evaluated the same way. A
+rule that fails yields no findings and shows its error in the plan and `tend status`.
 
 ## The daemon
 

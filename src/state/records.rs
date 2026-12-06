@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::config::Mode;
 use crate::restic::{Failure, Outcome, Problem, Summary};
 use crate::walk::Excluded;
 
@@ -169,4 +170,39 @@ pub struct DaemonRecord {
     pub free_bytes: Option<u64>,
     /// Alert key to when it was last delivered; keys of cleared alerts are removed.
     pub notified: BTreeMap<String, Timestamp>,
+}
+
+/// The last real cleanup pass (`clean/last.json`): what it removed, what failed, and how
+/// often each failing rule has failed in a row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanRecord {
+    pub started: Timestamp,
+    pub finished: Timestamp,
+    /// `manual`, `hourly` or `low-disk`.
+    pub trigger: String,
+    /// Free space was below the low-disk level when the pass planned.
+    pub low_disk: bool,
+    pub free_before: Option<u64>,
+    pub free_after: Option<u64>,
+    pub removed: usize,
+    /// Allocated bytes removed, "up to": clones and hard links share blocks.
+    pub freed_bytes: u64,
+    pub restored: usize,
+    pub failed: usize,
+    /// Bytes only suggested (covered or without a signature): what the user could free.
+    pub suggested_bytes: u64,
+    /// Findings G1 refused.
+    pub refused: usize,
+    /// Rules that failed in this pass, by name.
+    pub rule_failures: BTreeMap<String, RuleFailure>,
+    /// Entries left in the quarantine after the pass.
+    pub quarantine: Vec<String>,
+}
+
+/// A rule's failure and how many passes in a row it has failed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleFailure {
+    pub mode: Mode,
+    pub error: String,
+    pub passes: u32,
 }

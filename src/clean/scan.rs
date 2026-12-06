@@ -123,7 +123,7 @@ fn measure_all(found: &[Found<'_>]) -> Vec<Candidate> {
 }
 
 /// The first of `signatures` present inside `candidate`; `CACHEDIR.TAG` must be valid.
-fn signature(candidate: &Path, signatures: &[String]) -> Option<String> {
+pub fn signature(candidate: &Path, signatures: &[String]) -> Option<String> {
     signatures
         .iter()
         .find(|name| {

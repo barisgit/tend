@@ -3,7 +3,7 @@
 #
 # Paths may start with ~/. Roots must exist. Nothing here is a product default.
 
-load("std.star", "std_artifacts")
+load("std.star", "std_artifacts", "std_idle")
 
 # Passed to restic as --host, so a replacement Mac continues the same history (D12).
 machine = "mbp"
@@ -38,14 +38,14 @@ stm32 = artifact(
     signatures = ["makefile"],
 )
 
-# evaluate(entries, ctx) is optional and pure: no files, no processes.
-def idle_week(entries, ctx):
-    return [finding(e, why = "idle %d d" % e.idle_days) for e in entries if e.idle_days >= 7]
-
-# Rules start in suggest mode (D20); `tend clean --dry-run --rule artifacts` shows what
-# mode = "delete" would remove. This version never deletes.
+# evaluate(entries, ctx) is optional and pure: no files, no processes. It runs in a child
+# process with time (10 s) and memory (512 MiB) limits. std_idle keeps entries idle 14 days,
+# 3 under low disk (ctx.low_disk); write your own to choose differently.
+#
+# Rules start in suggest mode (D20); review `tend clean --dry-run --rule artifacts`, then
+# write mode = "delete" to let tend remove its would-delete findings unattended.
 rule(
     name = "artifacts",
     scan = artifacts(roots = ["~/Programming_local"], table = std_artifacts + [stm32]),
-    evaluate = idle_week,
+    evaluate = std_idle,
 )

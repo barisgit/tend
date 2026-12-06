@@ -18,7 +18,11 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Under /tmp: cleanup tests delete for real, and only ever inside these sandboxes.
+        let dir = tempfile::Builder::new()
+            .prefix("tend-test-")
+            .tempdir_in("/tmp")
+            .unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         fs::write(root.join("password"), PASSWORD).unwrap();
         Self { _dir: dir, root }
@@ -184,8 +188,16 @@ pub fn backdate(path: &Path) {
     let old = SystemTime::now() - Duration::from_hours(24 * 30);
     for entry in fs::read_dir(path).unwrap() {
         let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
             backdate(&entry.path());
+        } else if kind.is_symlink() {
+            let status = Command::new("touch")
+                .args(["-h", "-t", "202001010000"])
+                .arg(entry.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
         } else {
             File::options()
                 .write(true)

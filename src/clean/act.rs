@@ -1,0 +1,209 @@
+//! A real cleanup pass: recover the quarantine, plan, recheck each delete-mode `would-delete`
+//! finding, rename the survivors into the quarantine, take a fresh `lsof`, rename back what is
+//! now open, remove the rest, and record the pass for status and alerts.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::SystemTime;
+
+use jiff::Timestamp;
+
+use super::guards::{self, OpenFiles, Protected};
+use super::quarantine::{Action, ActionResult, Quarantine};
+use super::scan::{self, Candidate};
+use super::{Finding, Guard, Plan, Verdict, plan, protected};
+use crate::config::{Config, Mode};
+use crate::disk;
+use crate::locations::Locations;
+use crate::state::{CleanRecord, LockError, RuleFailure, StateDir};
+use crate::walk;
+
+/// Another tend process (the daemon's cleanup worker or `tend clean`) holds the cleanup lock.
+#[derive(Debug)]
+pub struct Busy;
+
+impl fmt::Display for Busy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("another tend process is cleaning")
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// What one real pass did.
+pub struct Report {
+    pub plan: Plan,
+    /// Intents an interrupted pass left, resolved first.
+    pub recovered: Vec<Action>,
+    pub actions: Vec<Action>,
+    pub free_before: Option<u64>,
+    pub free_after: Option<u64>,
+}
+
+/// One real pass. `trigger` is recorded (`manual`, `hourly`, `low-disk`); `progress` is
+/// called between steps for the daemon's watchdog. Fails with [`Busy`] when another pass runs.
+pub fn run(
+    config: &Config,
+    locations: &Locations,
+    state: &StateDir,
+    only_rule: Option<&str>,
+    trigger: &str,
+    progress: &mut dyn FnMut(),
+) -> anyhow::Result<Report> {
+    let lock = state.lock_clean().map_err(|e| match e {
+        LockError::Busy(_) => anyhow::Error::new(Busy),
+        LockError::Io(e) => e,
+    })?;
+    let started = Timestamp::now();
+    let mut quarantine = Quarantine::open(locations.quarantine_dir(), state.ledger_file())?;
+    let recovered = quarantine.recover()?;
+    progress();
+    let free_before = disk::free_bytes(&locations.home);
+    let mut plan = plan(config, locations, only_rule, free_before);
+    progress();
+    let protected = protected(config, locations);
+    let mut moved = Vec::new();
+    let mut actions = Vec::new();
+    for finding in plan
+        .findings
+        .iter_mut()
+        .filter(|f| f.mode == Mode::Delete && f.verdict == Verdict::WouldDelete)
+    {
+        progress();
+        if let Some(verdict) = recheck(config, locations, &protected, finding) {
+            finding.detail = match &verdict {
+                Verdict::Blocked { detail, .. } => Some(format!("at action time: {detail}")),
+                _ => Some("at action time".to_owned()),
+            };
+            finding.covered |= verdict == Verdict::SuggestCovered;
+            finding.verdict = verdict;
+            continue;
+        }
+        match quarantine.move_in(&finding.rule, &finding.path) {
+            Ok(m) => moved.push(m),
+            Err(why) => actions.push(Action {
+                id: String::new(),
+                rule: finding.rule.clone(),
+                path: finding.path.clone(),
+                result: ActionResult::Failed,
+                freed: 0,
+                detail: Some(why),
+            }),
+        }
+    }
+    if !moved.is_empty() {
+        // One fresh look per batch: anything opened since the plan's lsof goes back.
+        let open = OpenFiles::snapshot();
+        for m in &moved {
+            progress();
+            actions.push(quarantine.finish(m, &open));
+        }
+    }
+    let report = Report {
+        free_after: disk::free_bytes(&locations.home),
+        plan,
+        recovered,
+        actions,
+        free_before,
+    };
+    let previous = state.read_clean()?;
+    let record = record(&report, previous.as_ref(), started, trigger, &quarantine);
+    state.write_clean(&lock, &record)?;
+    Ok(report)
+}
+
+/// The checks repeated at action time on fresh facts: G1 on a fresh measure, coverage
+/// recomputed for this path (failing closed), the signature, G4. `Some` is the new verdict.
+fn recheck(
+    config: &Config,
+    locations: &Locations,
+    protected: &Protected,
+    finding: &Finding,
+) -> Option<Verdict> {
+    let blocked = |guard, detail| Some(Verdict::Blocked { guard, detail });
+    let candidate = Candidate {
+        path: finding.path.clone(),
+        project: finding.project.clone(),
+        artifact: finding.artifact.clone(),
+        signature: finding.signature.clone(),
+        measure: scan::measure(&finding.path),
+    };
+    if let Err(detail) = guards::g1(&candidate, protected) {
+        return blocked(Guard::G1, detail);
+    }
+    if walk::covered_now(&config.sets, &locations.state_dir, &finding.path) {
+        return Some(Verdict::SuggestCovered);
+    }
+    let signatures: Vec<String> = finding.signature.iter().cloned().collect();
+    if scan::signature(&finding.path, &signatures).is_none() {
+        return Some(Verdict::SuggestNoSignature);
+    }
+    if let Err(detail) = guards::g4(&candidate, SystemTime::now()) {
+        return blocked(Guard::G4, detail);
+    }
+    None
+}
+
+fn record(
+    report: &Report,
+    previous: Option<&CleanRecord>,
+    started: Timestamp,
+    trigger: &str,
+    quarantine: &Quarantine,
+) -> CleanRecord {
+    let all = || report.recovered.iter().chain(&report.actions);
+    let count = |result| all().filter(|a| a.result == result).count();
+    let rule_failures: BTreeMap<String, RuleFailure> = report
+        .plan
+        .rule_errors
+        .iter()
+        .map(|e| {
+            let before = previous
+                .and_then(|p| p.rule_failures.get(&e.rule))
+                .map_or(0, |f| f.passes);
+            let failure = RuleFailure {
+                mode: e.mode,
+                error: e.error.clone(),
+                passes: before + 1,
+            };
+            (e.rule.clone(), failure)
+        })
+        .collect();
+    let findings = &report.plan.findings;
+    CleanRecord {
+        started,
+        finished: Timestamp::now(),
+        trigger: trigger.to_owned(),
+        low_disk: report.plan.low_disk,
+        free_before: report.free_before,
+        free_after: report.free_after,
+        removed: count(ActionResult::Removed) + count(ActionResult::Partial),
+        freed_bytes: all().map(|a| a.freed).sum(),
+        restored: count(ActionResult::Restored),
+        failed: count(ActionResult::Failed),
+        suggested_bytes: findings
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.verdict,
+                    Verdict::SuggestCovered | Verdict::SuggestNoSignature
+                )
+            })
+            .map(|f| f.bytes)
+            .sum(),
+        refused: findings
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.verdict,
+                    Verdict::Blocked {
+                        guard: Guard::G1,
+                        ..
+                    }
+                )
+            })
+            .count(),
+        rule_failures,
+        quarantine: quarantine.entries(),
+    }
+}

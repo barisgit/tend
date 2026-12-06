@@ -2,6 +2,8 @@
 //! repositories in a temporary directory. Needs `git` and `restic` on PATH.
 
 #[cfg(test)]
+mod clean;
+#[cfg(test)]
 mod daemon;
 #[cfg(test)]
 mod fixture;
@@ -206,7 +208,7 @@ fn a_rule_function_narrows_findings_and_cannot_touch_the_filesystem() {
         plan["data"]["findings"].as_array().unwrap().is_empty(),
         "{plan:#}"
     );
-    let error = plan["data"]["rule_errors"][0].as_str().unwrap();
+    let error = plan["data"]["rule_errors"][0]["error"].as_str().unwrap();
     assert!(error.contains("boom"), "{error}");
 
     // Rules get no file or process access: the config does not load.

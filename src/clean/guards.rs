@@ -2,45 +2,77 @@
 //! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
 
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use super::scan::Candidate;
+use crate::locations::canonical;
 
 /// A candidate must be untouched this long (G4).
 pub const IDLE: Duration = Duration::from_hours(24);
 
-/// Paths G1 never lets a candidate be, contain or lie inside.
+/// Paths G1 never lets a candidate be, contain or lie inside. Every path is canonical, so a
+/// state directory reached through a symlink (`/tmp` is `/private/tmp`) still matches.
 pub struct Protected {
     pub home: PathBuf,
     /// Set and rule roots: a candidate may not be one or an ancestor of one.
     pub roots: Vec<PathBuf>,
-    /// tend's state directory, config file and local restic repositories.
+    /// tend's quarantine, state directory, config file and local restic repositories.
     pub own: Vec<PathBuf>,
+    /// Device of the quarantine: a rename into it works only on the same filesystem.
+    pub quarantine_dev: Option<u64>,
 }
 
-/// G1: path invariants. `Err` carries why the path is refused.
+impl Protected {
+    pub fn new(
+        home: &Path,
+        roots: impl IntoIterator<Item = PathBuf>,
+        quarantine: &Path,
+        own: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        let quarantine = canonical(quarantine);
+        let quarantine_dev = quarantine
+            .ancestors()
+            .find_map(|dir| dir.symlink_metadata().ok())
+            .map(|meta| meta.dev());
+        Self {
+            home: canonical(home),
+            roots: roots.into_iter().map(|r| canonical(&r)).collect(),
+            own: std::iter::once(quarantine)
+                .chain(own.into_iter().map(|o| canonical(&o)))
+                .collect(),
+            quarantine_dev,
+        }
+    }
+}
+
+/// G1: path invariants. `Err` carries why the path is refused. tend's own paths (the
+/// quarantine, state, config, repositories) are refused first and without exception.
 pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
     let path = &candidate.path;
-    if !path.is_absolute() || path == Path::new("/") || *path == protected.home {
-        return Err("is / or the home directory".to_owned());
-    }
-    if path
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err("is a symlink".to_owned());
-    }
-    if let Some(root) = protected.roots.iter().find(|r| r.starts_with(path)) {
-        return Err(format!("is or contains root {}", root.display()));
-    }
     if let Some(own) = protected
         .own
         .iter()
         .find(|o| o.starts_with(path) || path.starts_with(o))
     {
         return Err(format!("overlaps tend's {}", own.display()));
+    }
+    if !path.is_absolute() || protected.home.starts_with(path) {
+        return Err("is the home directory or one of its ancestors".to_owned());
+    }
+    let meta = path
+        .symlink_metadata()
+        .map_err(|e| format!("cannot stat: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("is a symlink".to_owned());
+    }
+    if protected.quarantine_dev != Some(meta.dev()) {
+        return Err("lies on another filesystem than tend's quarantine".to_owned());
+    }
+    if let Some(root) = protected.roots.iter().find(|r| r.starts_with(path)) {
+        return Err(format!("is or contains root {}", root.display()));
     }
     if path
         .components()
@@ -129,14 +161,18 @@ impl OpenFiles {
         Ok(open)
     }
 
-    /// G3: a file open at or under the candidate, or a process working in its project.
-    pub fn g3(&self, candidate: &Candidate) -> Result<(), String> {
-        if let Some(file) = self
-            .files
+    /// An open file or working directory at or under `path`.
+    pub fn under(&self, path: &Path) -> Option<&Path> {
+        self.files
             .iter()
             .chain(&self.cwds)
-            .find(|f| f.starts_with(&candidate.path))
-        {
+            .find(|f| f.starts_with(path))
+            .map(PathBuf::as_path)
+    }
+
+    /// G3: a file open at or under the candidate, or a process working in its project.
+    pub fn g3(&self, candidate: &Candidate) -> Result<(), String> {
+        if let Some(file) = self.under(&candidate.path) {
             return Err(format!("{} is open", file.display()));
         }
         if let Some(cwd) = self.cwds.iter().find(|c| c.starts_with(&candidate.project)) {

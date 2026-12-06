@@ -6,6 +6,7 @@
 //! | `dests/<dest>/sets/<set>.json`, `.exclude` | work on that destination (`dests/<dest>/lock`) |
 //! | `dests/<dest>/upkeep.json` | work on that destination (`dests/<dest>/lock`) |
 //! | `daemon.json` | the daemon (`daemon.lock`) |
+//! | `clean/last.json`, `clean/ledger.jsonl`, `clean/quarantine/` (`Locations::quarantine_dir`) | a real cleanup pass (`clean/lock`) |
 //!
 //! Every destination's backups and upkeep run under its one lock, so restic's exclusive
 //! `prune` and `check` never overlap a backup there, while destinations never wait for each
@@ -22,8 +23,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use records::{
-    Attempt, DaemonRecord, Damaged, PairRecord, Retry, SetRecord, SnapshotRef, TaskError,
-    TaskRecord, UpkeepRecord,
+    Attempt, CleanRecord, DaemonRecord, Damaged, PairRecord, Retry, RuleFailure, SetRecord,
+    SnapshotRef, TaskError, TaskRecord, UpkeepRecord,
 };
 
 /// The state directory.
@@ -152,6 +153,29 @@ impl StateDir {
 
     pub fn read_daemon(&self) -> anyhow::Result<Option<DaemonRecord>> {
         read_json(&self.root.join("daemon.json"))
+    }
+
+    /// Cleanup's append-only ledger of deletions (`clean::quarantine`).
+    pub fn ledger_file(&self) -> PathBuf {
+        self.clean_dir().join("ledger.jsonl")
+    }
+
+    fn clean_dir(&self) -> PathBuf {
+        self.root.join("clean")
+    }
+
+    /// Locks cleanup; fails at once when another tend process is cleaning.
+    pub fn lock_clean(&self) -> Result<Lock, LockError> {
+        try_lock(&self.clean_dir().join("lock"), "cleanup")
+    }
+
+    /// Writes the last cleanup pass's record. Requires the cleanup lock.
+    pub fn write_clean(&self, _lock: &Lock, record: &CleanRecord) -> anyhow::Result<()> {
+        write_json(&self.clean_dir().join("last.json"), record)
+    }
+
+    pub fn read_clean(&self) -> anyhow::Result<Option<CleanRecord>> {
+        read_json(&self.clean_dir().join("last.json"))
     }
 
     fn set_path(&self, set: &str) -> PathBuf {

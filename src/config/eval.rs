@@ -4,6 +4,8 @@
 //! extensions and tend's declaration builtins (D6). Paths stay unexpanded strings here;
 //! `config::load` resolves and validates them.
 
+use std::time::{Duration, Instant};
+
 use anyhow::anyhow;
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
 use starlark::eval::{Evaluator, FileLoader};
@@ -18,6 +20,12 @@ const STD_STAR: &str = include_str!("std.star");
 const STD_NAME: &str = "std.star";
 /// Deepest Starlark call stack a config or rule may build.
 const MAX_CALLSTACK: usize = 64;
+/// Function calls plus loop iterations one evaluation may take (a few seconds of work).
+const MAX_TICKS: u64 = 50_000_000;
+/// Starlark heap one evaluation may grow to.
+const MAX_HEAP: usize = 256 << 20;
+/// Wall time one evaluation may take, checked between statements.
+const DEADLINE: Duration = Duration::from_secs(5);
 
 /// Everything `config.star` declared, before validation.
 pub(super) struct Declarations {
@@ -86,10 +94,11 @@ pub(super) fn evaluate(file_name: &str, source: String) -> anyhow::Result<Declar
     let store = Store::default();
     let frozen = Module::with_temp_heap(|module| -> anyhow::Result<_> {
         let mut eval = Evaluator::new(&module);
-        eval.set_max_callstack_size(MAX_CALLSTACK)?;
+        let deadline = limit(&mut eval)?;
         eval.set_loader(&loader);
         eval.extra = Some(&store);
-        eval.eval_module(ast, &globals).map_err(into_anyhow)?;
+        eval.eval_module(ast, &globals)
+            .map_err(|e| limited(e, deadline))?;
         drop(eval);
         let machine = module.get("machine").map(|value| {
             value
@@ -116,9 +125,13 @@ pub(super) fn evaluate(file_name: &str, source: String) -> anyhow::Result<Declar
     })
 }
 
-/// Calls a frozen `evaluate(entries, ctx)` function on a fresh heap.
+/// Calls a frozen `evaluate(entries, ctx)` function on a fresh heap, within the tick, heap
+/// and time limits.
 ///
 /// `build` allocates the arguments; `read` converts the result before the heap is dropped.
+/// The limits are checked between statements, so one builtin call (`sorted(range(10**9))`)
+/// can still run long or allocate outside the heap limit: callers that must stay bounded run
+/// this in a child process (`clean::evaluate`).
 pub(crate) fn call<T>(
     function: &RuleFunction,
     build: impl for<'v> FnOnce(&Module<'v>) -> (Value<'v>, Value<'v>),
@@ -130,16 +143,37 @@ pub(crate) fn call<T>(
         let lookup = AstModule::parse("tend", function.slot.clone(), &Dialect::Standard)
             .map_err(into_anyhow)?;
         let mut eval = Evaluator::new(&module);
-        eval.set_max_callstack_size(MAX_CALLSTACK)?;
+        let deadline = limit(&mut eval)?;
         let callee = eval
             .eval_module(lookup, &Globals::new())
             .map_err(into_anyhow)?;
         let (entries, ctx) = build(&module);
         let result = eval
             .eval_function(callee, &[entries, ctx], &[])
-            .map_err(into_anyhow)?;
+            .map_err(|e| limited(e, deadline))?;
         read(result)
     })
+}
+
+/// Call stack, tick, heap and wall-time limits for one evaluation; exceeding one is an error.
+/// Returns the deadline.
+fn limit(eval: &mut Evaluator) -> anyhow::Result<Instant> {
+    eval.set_max_callstack_size(MAX_CALLSTACK)?;
+    eval.set_max_tick_count(MAX_TICKS)?;
+    eval.set_max_heap_size(MAX_HEAP)?;
+    let deadline = Instant::now() + DEADLINE;
+    eval.set_check_cancelled(Box::new(move || Instant::now() > deadline));
+    Ok(deadline)
+}
+
+/// An evaluation error, named as the time limit once `deadline` has passed (Starlark says
+/// only "Evaluation cancelled").
+fn limited(error: starlark::Error, deadline: Instant) -> anyhow::Error {
+    if Instant::now() > deadline {
+        anyhow!("stopped after {} s (time limit)", DEADLINE.as_secs())
+    } else {
+        into_anyhow(error)
+    }
 }
 
 fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDecl {

@@ -103,13 +103,15 @@ enum Command {
     /// The `LaunchAgent` that keeps `tend daemon` running.
     #[command(subcommand)]
     Agent(AgentCommand),
-    /// Plan a cleanup: findings and the engine's verdicts. Never deletes in this version.
+    /// Clean once in the foreground: delete-mode rules' `would-delete` findings go through the
+    /// quarantine and are removed; everything else is listed with the engine's verdict.
+    /// `--dry-run` only plans.
     #[command(
-        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --rule artifacts --json"
+        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --rule artifacts --json\n  tend clean\n  tend clean --rule artifacts --json\n\nExit: 0 done, 1 a rule failed or a removal was incomplete, 75 another tend process is cleaning."
     )]
     Clean {
-        /// Required: this version only plans.
-        #[arg(long, required = true)]
+        /// Plan only: show every finding and verdict; delete nothing.
+        #[arg(long)]
         dry_run: bool,
         /// Only this rule.
         #[arg(long, value_name = "NAME")]
@@ -118,6 +120,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Internal: one rule's evaluate function in a limited child process.
+    #[command(hide = true)]
+    RuleEval { rule: String },
+    /// Internal: evaluates the config source on stdin in a limited child process.
+    #[command(hide = true)]
+    ConfigEval,
 }
 
 #[derive(Subcommand)]
@@ -162,8 +170,17 @@ pub fn run(cli: Cli) -> ExitCode {
             load(&locations).and_then(|c| daemon::worker(&c, &locations, &state, &destination))
         }
         Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
-        Command::Clean { rule, json, .. } => {
-            load(&locations).and_then(|c| clean::run(&c, &locations, rule.as_deref(), json))
+        Command::Clean {
+            rule,
+            dry_run,
+            json,
+        } => load(&locations)
+            .and_then(|c| clean::run(&c, &locations, &state, rule.as_deref(), dry_run, json)),
+        Command::RuleEval { rule } => {
+            load_with(config::load_contained, &locations).and_then(|c| clean::serve_rule(&c, &rule))
+        }
+        Command::ConfigEval => {
+            config::serve_probe(&locations, std::io::stdin().lock()).map(|()| ExitCode::SUCCESS)
         }
     };
     result.unwrap_or_else(|e| {
@@ -174,7 +191,14 @@ pub fn run(cli: Cli) -> ExitCode {
 
 /// Loads the config for commands that need a valid one; errors go to stderr.
 fn load(locations: &Locations) -> anyhow::Result<Config> {
-    config::load(locations).map_err(|errors| {
+    load_with(config::load, locations)
+}
+
+fn load_with(
+    loader: fn(&Locations) -> Result<Config, Vec<crate::diagnostic::Diagnostic>>,
+    locations: &Locations,
+) -> anyhow::Result<Config> {
+    loader(locations).map_err(|errors| {
         for error in &errors {
             eprintln!("{error}");
         }

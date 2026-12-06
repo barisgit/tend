@@ -55,6 +55,61 @@ pub(super) fn walk(roots: &[PathBuf], exclude: &[String], state_dir: &Path) -> W
     report
 }
 
+/// Whether the walk of `roots` would back up `dir` or anything under it, deciding only the
+/// directories from the root down to `dir` and, when git ignores `dir`, what its subtree
+/// rescues. Agrees with a full walk's [`super::Coverage`]; anything this cannot read counts
+/// as covered (D14: coverage recomputed at action time fails closed).
+pub(super) fn covers(roots: &[PathBuf], exclude: &[String], state_dir: &Path, dir: &Path) -> bool {
+    roots
+        .iter()
+        .filter(|root| dir.starts_with(root))
+        .any(|root| chain_covers(root, exclude, state_dir, dir))
+}
+
+fn chain_covers(root: &Path, exclude: &[String], state_dir: &Path, target: &Path) -> bool {
+    let (mut layers, _) = Layers::root(root, exclude);
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return true;
+    };
+    let mut report = WalkReport::default();
+    let mut walker = Walker {
+        state_dir,
+        dev: meta.dev(),
+        tracked: HashSet::new(),
+        report: &mut report,
+    };
+    walker.add_enclosing_tracked(root);
+    let Ok(relative) = target.strip_prefix(root) else {
+        return true;
+    };
+    let mut dir = root.to_path_buf();
+    let mut rescue: Option<Reason> = None;
+    for component in relative.components() {
+        let Ok(entries) = read_dir_sorted(&dir) else {
+            return true;
+        };
+        let (next, kept_rescue) = walker.enter(&dir, &entries, &layers, rescue.as_ref());
+        let kept_rescue = kept_rescue.cloned();
+        layers = next;
+        let child = dir.join(component);
+        if walker.is_mount(&child) {
+            return false;
+        }
+        rescue = match walker.decide(&child, true, &layers, kept_rescue.as_ref()) {
+            Decision::Keep => None,
+            Decision::DropForBackup(_) => return false,
+            Decision::DropForGit(reason) => Some(reason),
+        };
+        dir = child;
+    }
+    // Inside a directory git ignores, only nested repositories and tracked files are kept.
+    rescue.is_none_or(|reason| {
+        walker
+            .visit(target, &layers, Some(&reason), &mut Vec::new())
+            .kept
+    })
+}
+
 struct Walker<'a> {
     state_dir: &'a Path,
     /// Device of the root being walked; other devices are mount points.
@@ -108,6 +163,32 @@ impl Walker<'_> {
                 };
             }
         };
+        let (layers, rescue) = self.enter(dir, &entries, layers, rescue);
+        let mut visit = Visit {
+            kept: rescue.is_none(),
+            bytes: 0,
+        };
+        for (name, file_type) in entries {
+            self.report.entries += 1;
+            if name == ".git" {
+                visit.kept = true;
+                continue;
+            }
+            let path = dir.join(&name);
+            self.child(path, file_type.is_dir(), &layers, rescue, &mut visit, out);
+        }
+        visit
+    }
+
+    /// The layers and rescue reason in force for the children of `dir`, given its entries and
+    /// the layers and rescue it was reached with.
+    fn enter<'r>(
+        &mut self,
+        dir: &Path,
+        entries: &[(OsString, FileType)],
+        layers: &Layers,
+        rescue: Option<&'r Reason>,
+    ) -> (Layers, Option<&'r Reason>) {
         let has = |name: &str| entries.iter().any(|(n, _)| n == name);
         let is_repository = has(".git");
         let mut layers = if is_repository {
@@ -128,20 +209,27 @@ impl Walker<'_> {
                 None => layers.without_git(),
             };
         }
-        let mut visit = Visit {
-            kept: rescue.is_none(),
-            bytes: 0,
-        };
-        for (name, file_type) in entries {
-            self.report.entries += 1;
-            if name == ".git" {
-                visit.kept = true;
-                continue;
-            }
-            let path = dir.join(&name);
-            self.child(path, file_type.is_dir(), &layers, rescue, &mut visit, out);
+        (layers, rescue)
+    }
+
+    /// The filter's decision for one child, before the mount-point check.
+    fn decide(
+        &self,
+        path: &Path,
+        is_dir: bool,
+        layers: &Layers,
+        rescue: Option<&Reason>,
+    ) -> Decision {
+        if path == self.state_dir {
+            Decision::DropForBackup(Reason::StateDir)
+        } else if let Some(reason) = rescue {
+            layers.backup_drop(path, is_dir).map_or_else(
+                || Decision::DropForGit(reason.clone()),
+                Decision::DropForBackup,
+            )
+        } else {
+            layers.decide(path, is_dir)
         }
-        visit
     }
 
     fn child(
@@ -153,16 +241,7 @@ impl Walker<'_> {
         visit: &mut Visit,
         out: &mut Vec<Excluded>,
     ) {
-        let decision = if path == self.state_dir {
-            Decision::DropForBackup(Reason::StateDir)
-        } else if let Some(reason) = rescue {
-            layers.backup_drop(&path, is_dir).map_or_else(
-                || Decision::DropForGit(reason.clone()),
-                Decision::DropForBackup,
-            )
-        } else {
-            layers.decide(&path, is_dir)
-        };
+        let decision = self.decide(&path, is_dir, layers, rescue);
         if is_dir && !matches!(decision, Decision::DropForBackup(_)) && self.is_mount(&path) {
             self.report.errors.push(format!(
                 "{} is another filesystem and is not backed up",

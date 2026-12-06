@@ -1,6 +1,7 @@
 //! Where tend reads its configuration and keeps its state.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -32,6 +33,12 @@ impl Locations {
         })
     }
 
+    /// tend's quarantine (G5): deletions pass through it, so it must share a volume with what
+    /// rules clean and lie outside every set root. G1 refuses it without exception.
+    pub fn quarantine_dir(&self) -> PathBuf {
+        self.state_dir.join("clean/quarantine")
+    }
+
     /// Expands a leading `~/` (or a bare `~`) to the home directory.
     pub fn expand(&self, raw: &str) -> PathBuf {
         if raw == "~" {
@@ -42,4 +49,20 @@ impl Locations {
             Path::new(raw).to_path_buf()
         }
     }
+}
+
+/// `path` with its deepest existing ancestor canonicalized, so it compares with canonical
+/// paths before it exists (`/tmp/x` is `/private/tmp/x`).
+pub fn canonical(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(real) = fs::canonicalize(ancestor) {
+            let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
+            return if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            };
+        }
+    }
+    path.to_path_buf()
 }

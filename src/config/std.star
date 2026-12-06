@@ -32,3 +32,10 @@ std_artifacts = [
         signatures = ["pyvenv.cfg"],
     ),
 ]
+
+# The standard idle threshold, for `rule(evaluate = std_idle)`: a candidate untouched for 14
+# days, or 3 days while free space is below 20 GiB. The engine's own 24 h idle guard (G4)
+# applies either way.
+def std_idle(entries, ctx):
+    days = 3 if ctx.low_disk else 14
+    return [finding(e, why = "idle %d d" % e.idle_days) for e in entries if e.idle_days >= days]

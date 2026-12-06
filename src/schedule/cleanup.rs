@@ -7,6 +7,7 @@
 use jiff::{SignedDuration, Timestamp};
 
 use super::alerts::{Alert, AlertKind};
+use crate::cli::output::bytes;
 use crate::config::Mode;
 use crate::disk;
 use crate::state::CleanRecord;
@@ -86,16 +87,15 @@ pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
         })
         .collect();
     if record.low_disk && disk::is_low(record.free_after) {
-        let gib = |b: u64| b >> 30;
         alerts.push(Alert::new(
             AlertKind::LowDisk,
             "home",
             format!(
-                "Free space is {} GiB after cleanup freed up to {} MiB; {} GiB more is only \
-                 suggested. Run: tend clean --dry-run",
-                gib(record.free_after.unwrap_or_default()),
-                record.freed_bytes >> 20,
-                gib(record.suggested_bytes)
+                "Free space is {} after cleanup freed up to {}; {} more is only suggested. \
+                 Run: tend clean --dry-run",
+                bytes(record.free_after.unwrap_or_default()),
+                bytes(record.freed_bytes),
+                bytes(record.suggested_bytes)
             ),
         ));
     }

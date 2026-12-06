@@ -1,0 +1,100 @@
+//! When the daemon cleans, and which cleanup conditions need the user.
+//!
+//! Cleanup runs hourly, and at once when free space falls below the low-disk level and the
+//! last pass ran without low disk. It never waits on backups or the network; the power gate
+//! holds it except under low disk (the daemon applies that).
+
+use jiff::{SignedDuration, Timestamp};
+
+use super::alerts::{Alert, AlertKind};
+use crate::config::Mode;
+use crate::disk;
+use crate::state::CleanRecord;
+
+/// Time between cleanup passes.
+const CLEAN_EVERY: SignedDuration = SignedDuration::from_hours(1);
+/// Passes in a row a delete-mode rule fails before it alerts.
+const RULE_FAILURES_TO_ALERT: u32 = 2;
+
+/// Why the daemon starts a cleanup pass; recorded in the cleanup record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CleanTrigger {
+    Hourly,
+    LowDisk,
+}
+
+impl CleanTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hourly => "hourly",
+            Self::LowDisk => "low-disk",
+        }
+    }
+}
+
+/// Whether a cleanup pass is due at `now`. `last` is the last recorded pass; `spawned` the
+/// daemon's last start of a cleanup worker, so a worker that dies before recording is not
+/// restarted every pass.
+pub fn cleanup_due(
+    last: Option<&CleanRecord>,
+    spawned: Option<Timestamp>,
+    low_disk: bool,
+    now: Timestamp,
+) -> Option<CleanTrigger> {
+    let trigger = if low_disk {
+        CleanTrigger::LowDisk
+    } else {
+        CleanTrigger::Hourly
+    };
+    let attempted = last.map(|r| r.started).max(spawned);
+    let Some(attempted) = attempted else {
+        return Some(trigger);
+    };
+    if attempted + CLEAN_EVERY <= now {
+        return Some(trigger);
+    }
+    // Low disk arrived since the last recorded pass, and no worker started since that pass.
+    let recorded_without = last.is_none_or(|r| !r.low_disk);
+    let started_since = spawned.is_some_and(|s| last.is_none_or(|r| s > r.started));
+    (low_disk && recorded_without && !started_since).then_some(CleanTrigger::LowDisk)
+}
+
+/// The cleanup conditions that need the user: a delete-mode rule that keeps failing (its
+/// findings are skipped, so its clutter grows), and free space still low after a pass.
+pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
+    let Some(record) = last else {
+        return Vec::new();
+    };
+    let mut alerts: Vec<Alert> = record
+        .rule_failures
+        .iter()
+        .filter(|(_, f)| f.mode == Mode::Delete && f.passes >= RULE_FAILURES_TO_ALERT)
+        .map(|(rule, failure)| {
+            Alert::new(
+                AlertKind::RuleError,
+                rule,
+                format!(
+                    "Cleanup rule {rule} failed {} passes in a row, so tend deletes nothing \
+                     for it: {}. Run: tend clean --dry-run --rule {rule}",
+                    failure.passes,
+                    failure.error.lines().next().unwrap_or_default()
+                ),
+            )
+        })
+        .collect();
+    if record.low_disk && disk::is_low(record.free_after) {
+        let gib = |b: u64| b >> 30;
+        alerts.push(Alert::new(
+            AlertKind::LowDisk,
+            "home",
+            format!(
+                "Free space is {} GiB after cleanup freed up to {} MiB; {} GiB more is only \
+                 suggested. Run: tend clean --dry-run",
+                gib(record.free_after.unwrap_or_default()),
+                record.freed_bytes >> 20,
+                gib(record.suggested_bytes)
+            ),
+        ));
+    }
+    alerts
+}

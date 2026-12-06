@@ -75,6 +75,7 @@ pub fn run(
 ) -> anyhow::Result<ExitCode> {
     let now = Timestamp::now();
     let records = DestinationRecords::load(config, state)?;
+    let cleanup = state.read_clean()?;
     let mut status = Status {
         daemon: DaemonStatus {
             running: state.daemon_running(),
@@ -83,8 +84,12 @@ pub fn run(
         pairs: Vec::new(),
         destinations: Vec::new(),
         sets: Vec::new(),
-        cleanup: state.read_clean()?,
-        needs_you: schedule::alerts(&records, now),
+        cleanup: cleanup.clone(),
+        needs_you: [
+            schedule::alerts(&records, now),
+            schedule::cleanup_alerts(cleanup.as_ref()),
+        ]
+        .concat(),
     };
     for set in &config.sets {
         status.sets.push(SetStatus {

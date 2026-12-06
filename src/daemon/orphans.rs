@@ -49,7 +49,8 @@ pub fn stop(recorded: &[WorkerPid]) {
 }
 
 /// Guards against pid reuse: the process leads its own group (workers start with
-/// `process_group(0)`) and its command line is this binary running `worker`.
+/// `process_group(0)`) and its command line is this binary running `worker` or
+/// `clean-worker`.
 fn is_worker(pid: Pid, exe_prefix: &str) -> bool {
     if getpgid(Some(pid)).ok() != Some(pid) {
         return false;
@@ -62,7 +63,8 @@ fn is_worker(pid: Pid, exe_prefix: &str) -> bool {
         return false;
     };
     let command = String::from_utf8_lossy(&output.stdout);
-    command.starts_with(exe_prefix) && command.contains(" worker ")
+    command.starts_with(exe_prefix)
+        && (command.contains(" worker ") || command.contains(" clean-worker "))
 }
 
 fn alive(group: Pid) -> bool {

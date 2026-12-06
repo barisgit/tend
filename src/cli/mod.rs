@@ -100,6 +100,12 @@ enum Command {
     /// Internal: one destination's due work, started by the daemon.
     #[command(hide = true)]
     Worker { destination: String },
+    /// Internal: one cleanup pass, started by the daemon.
+    #[command(hide = true)]
+    CleanWorker {
+        #[arg(long, value_enum)]
+        trigger: crate::schedule::CleanTrigger,
+    },
     /// The `LaunchAgent` that keeps `tend daemon` running.
     #[command(subcommand)]
     Agent(AgentCommand),
@@ -168,6 +174,9 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Daemon { poll, stall } => daemon::run(&locations, &state, poll, stall),
         Command::Worker { destination } => {
             load(&locations).and_then(|c| daemon::worker(&c, &locations, &state, &destination))
+        }
+        Command::CleanWorker { trigger } => {
+            load(&locations).and_then(|c| daemon::clean_worker(&c, &locations, &state, trigger))
         }
         Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
         Command::Clean {

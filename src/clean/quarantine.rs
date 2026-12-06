@@ -71,6 +71,19 @@ pub enum ActionResult {
     Failed,
 }
 
+impl ActionResult {
+    /// The result in words, for tables and the daemon log.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Removed => "removed",
+            Self::Partial => "partly removed",
+            Self::Restored => "restored",
+            Self::Held => "held in quarantine",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// A candidate renamed into the quarantine.
 pub struct Moved {
     id: String,

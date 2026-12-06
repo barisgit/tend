@@ -29,6 +29,10 @@ pub enum AlertKind {
     Overdue,
     /// config.star does not evaluate: nothing is scheduled.
     ConfigInvalid,
+    /// A delete-mode cleanup rule failed in passes in a row.
+    RuleError,
+    /// Free space stayed below the low-disk level after a cleanup pass.
+    LowDisk,
 }
 
 impl AlertKind {
@@ -38,6 +42,8 @@ impl AlertKind {
             Self::Failing => "failing",
             Self::Overdue => "overdue",
             Self::ConfigInvalid => "config-invalid",
+            Self::RuleError => "rule-error",
+            Self::LowDisk => "low-disk",
         }
     }
 }
@@ -52,7 +58,7 @@ pub struct Alert {
 }
 
 impl Alert {
-    fn new(kind: AlertKind, scope: &str, message: String) -> Self {
+    pub(super) fn new(kind: AlertKind, scope: &str, message: String) -> Self {
         Self {
             key: format!("{}:{scope}", kind.as_str()),
             kind,

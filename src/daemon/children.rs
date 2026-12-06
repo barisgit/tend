@@ -1,4 +1,5 @@
-//! The daemon's workers: one child process per destination, its event pipe and the watchdog.
+//! The daemon's workers: one child process per destination plus the cleanup worker, their
+//! event pipes and the watchdog.
 //!
 //! launchd restarts a crashed daemon but not a hung child, so the daemon watches each worker's
 //! progress counter: a worker whose counter has not moved for the stall window is stuck (a
@@ -6,9 +7,9 @@
 //! upload keeps moving restic's counters and is never killed.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -21,6 +22,9 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use super::{WorkerEvent, log};
 use crate::schedule::Task;
 use crate::state::WorkerPid;
+
+/// The cleanup worker's label; destination names cannot contain brackets.
+pub const CLEANUP: &str = "[cleanup]";
 
 /// How long `stop_all` waits for workers to record an interrupted attempt before killing them.
 pub const STOP_GRACE: Duration = Duration::from_secs(30);
@@ -39,7 +43,7 @@ struct Worker {
     killed: bool,
 }
 
-/// The running workers, keyed by destination.
+/// The running workers, keyed by label: the destination name, or [`CLEANUP`].
 pub struct Children {
     stall: Duration,
     workers: BTreeMap<String, Worker>,
@@ -73,13 +77,12 @@ impl Children {
             .collect()
     }
 
-    /// Starts `tend worker <destination>` in its own process group, so a kill reaches restic.
-    pub fn spawn(&mut self, config_file: &Path, destination: &str) -> anyhow::Result<()> {
+    /// Starts `tend <args>` labelled `destination` in its own process group, so a kill
+    /// reaches restic and rule processes.
+    pub fn spawn(&mut self, destination: &str, args: &[&OsStr]) -> anyhow::Result<()> {
         let exe = std::env::current_exe().context("cannot find the tend binary")?;
         let mut child = Command::new(exe)
-            .arg("--config")
-            .arg(config_file)
-            .args(["worker", destination])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .process_group(0)

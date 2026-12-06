@@ -186,7 +186,7 @@ fn print_actions(
         table.row(vec![
             short(&action.path, locations),
             output::bytes(action.freed),
-            result_label(action.result).to_owned(),
+            action.result.label().to_owned(),
             action.id.clone(),
             action.detail.clone().unwrap_or_default(),
         ]);
@@ -215,16 +215,6 @@ fn print_problems(plan: &Plan) {
             plan.walk_errors.len(),
             plan.walk_errors[0]
         );
-    }
-}
-
-fn result_label(result: ActionResult) -> &'static str {
-    match result {
-        ActionResult::Removed => "removed",
-        ActionResult::Partial => "partly removed",
-        ActionResult::Restored => "restored",
-        ActionResult::Held => "held in quarantine",
-        ActionResult::Failed => "failed",
     }
 }
 

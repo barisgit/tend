@@ -3,7 +3,8 @@
 //! Each pass re-reads config.star and state, decides per destination what is due (D9: by the
 //! age of each destination's last success) and starts one worker process per destination
 //! with due work, so destinations never wait for each other and a stuck upload never stalls
-//! scheduling. Passes run every `poll`, at once on wake from sleep and when free disk space
+//! scheduling. A cleanup worker runs hourly and at once on low disk, beside the destinations'
+//! workers and never waiting for them (`schedule::cleanup_due`). Passes run every `poll`, at once on wake from sleep and when free disk space
 //! drops below the low-disk level; triggers that arrive together coalesce into one pass. The
 //! watchdog ([`children`]) kills workers whose restic progress stalls. Alerts are delivered as
 //! macOS notifications, at most daily per condition.
@@ -15,6 +16,7 @@ mod orphans;
 mod probes;
 pub mod worker;
 
+use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,12 +28,13 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, Config};
+use crate::disk;
 use crate::locations::Locations;
-use crate::schedule::{self, Alert, DestinationRecords, Task};
+use crate::schedule::{self, Alert, CleanTrigger, DestinationRecords, Task};
 use crate::state::{DaemonRecord, Lock, LockError, StateDir};
 use crate::upkeep;
-use children::Children;
 pub use children::STOP_GRACE;
+use children::{CLEANUP, Children};
 use probes::WakeDetector;
 
 /// Default time between passes.
@@ -93,6 +96,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         },
         children: Children::new(options.stall),
         waiting: false,
+        cleanup_spawned: None,
     };
     log(&format!(
         "daemon started (pid {}, config {}, pass every {}s)",
@@ -114,8 +118,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         }
         if Instant::now() >= next_disk {
             next_disk = Instant::now() + DISK_PROBE;
-            let low =
-                probes::free_bytes(&locations.home).is_some_and(|f| f < probes::LOW_DISK_BYTES);
+            let low = disk::is_low(disk::free_bytes(&locations.home));
             if low && !low_disk {
                 log("free disk space dropped below the low-disk level");
                 next_pass = Instant::now();
@@ -144,6 +147,8 @@ struct Daemon<'a> {
     children: Children,
     /// Whether the last pass held work back for power, to log only the change.
     waiting: bool,
+    /// When this daemon last started a cleanup worker.
+    cleanup_spawned: Option<Timestamp>,
 }
 
 impl Daemon<'_> {
@@ -156,11 +161,13 @@ impl Daemon<'_> {
             Err(e) => log(&format!("cannot rotate the log: {e}")),
         }
         let now = Timestamp::now();
-        let free = probes::free_bytes(&self.locations.home);
+        let free = disk::free_bytes(&self.locations.home);
         let (alerts, config_loaded) = match config::load(self.locations) {
             Ok(config) => {
                 self.record.blocked = None;
-                (self.schedule(&config, now), true)
+                let mut alerts = self.schedule(&config, now);
+                alerts.extend(self.clean(&config, now, disk::is_low(free)));
+                (alerts, true)
             }
             Err(errors) => {
                 let detail = errors.first().map_or_else(String::new, ToString::to_string);
@@ -219,10 +226,13 @@ impl Daemon<'_> {
             }
             if allowed {
                 for destination in due {
-                    match self
-                        .children
-                        .spawn(&self.locations.config_file, destination)
-                    {
+                    let args = [
+                        OsStr::new("--config"),
+                        self.locations.config_file.as_os_str(),
+                        OsStr::new("worker"),
+                        OsStr::new(destination),
+                    ];
+                    match self.children.spawn(destination, &args) {
                         Ok(()) => log(&format!("{destination}: work is due; worker started")),
                         Err(e) => log(&format!("{destination}: {e:#}")),
                     }
@@ -230,6 +240,38 @@ impl Daemon<'_> {
             }
         }
         schedule::alerts(&records, now)
+    }
+
+    /// Starts the cleanup worker when a pass is due and returns the alerts cleanup raises.
+    /// The power gate holds it except under low disk.
+    fn clean(&mut self, config: &Config, now: Timestamp, low_disk: bool) -> Vec<Alert> {
+        let last = match self.state.read_clean() {
+            Ok(last) => last,
+            Err(e) => {
+                log(&format!("cannot read the cleanup record: {e:#}"));
+                return Vec::new();
+            }
+        };
+        let due = (!config.rules.is_empty() && !self.children.is_running(CLEANUP))
+            .then(|| schedule::cleanup_due(last.as_ref(), self.cleanup_spawned, low_disk, now))
+            .flatten();
+        if let Some(trigger) = due
+            && (trigger == CleanTrigger::LowDisk || probes::power().allows_work())
+        {
+            let args = [
+                OsStr::new("--config"),
+                self.locations.config_file.as_os_str(),
+                OsStr::new("clean-worker"),
+                OsStr::new("--trigger"),
+                OsStr::new(trigger.as_str()),
+            ];
+            self.cleanup_spawned = Some(now);
+            match self.children.spawn(CLEANUP, &args) {
+                Ok(()) => log(&format!("cleanup ({}): worker started", trigger.as_str())),
+                Err(e) => log(&format!("cleanup: {e:#}")),
+            }
+        }
+        schedule::cleanup_alerts(last.as_ref())
     }
 
     /// Writes the daemon record when the set of running workers changed since the last write.

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::fixture::{Sandbox, describe, write};
+use crate::fixture::{Sandbox, backdate, cargo_project, describe, write};
 
 /// Four destinations backed up every 2 s: two healthy, one with the wrong password and one
 /// whose restic hangs. The healthy two back up, forget and check without waiting for the
@@ -223,6 +223,45 @@ fn the_daemon_rotates_its_launchd_log() {
 }
 
 /// Polls `probe` for 30 s; panics with the end of the daemon's log if it never yields.
+/// The cleanup worker removes a delete-mode rule's artifact while the `hang` destination's
+/// backup is stuck: cleanup never waits for backups.
+#[test]
+fn the_daemon_cleans_beside_a_hung_backup() {
+    let sandbox = daemon_sandbox();
+    let work = sandbox.path("work");
+    cargo_project(&work.join("p"), true);
+    backdate(&work.join("p/target"));
+    let config = sandbox.read("config.star")
+        + &format!(
+            "load(\"std.star\", \"std_artifacts\", \"std_idle\")\n\
+         rule(name = \"art\", mode = \"delete\", evaluate = std_idle, \
+         scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+            work.display()
+        );
+    fs::write(sandbox.path("config.star"), config).unwrap();
+    let daemon = Daemon::start(&sandbox);
+    let status = wait_for(&daemon, || {
+        let status = sandbox.tend_json(&["status", "--json"]);
+        (!status["data"]["cleanup"].is_null()).then_some(status)
+    });
+    let log = daemon.log();
+    assert!(!work.join("p/target").exists(), "{status:#}\n{log}");
+    assert!(work.join("p/Cargo.toml").exists());
+    // The trigger is `low-disk` when the Mac running the test has under 20 GiB free.
+    let trigger = status["data"]["cleanup"]["trigger"].as_str().unwrap();
+    assert!(["hourly", "low-disk"].contains(&trigger), "{status:#}");
+    assert_eq!(status["data"]["cleanup"]["removed"], 1, "{status:#}");
+    assert!(
+        log.contains(&format!("cleanup ({trigger}): removed 1")),
+        "{log}"
+    );
+    assert!(
+        !log.contains("hang: backup code made no progress"),
+        "cleanup finished before the watchdog freed the hung destination\n{log}"
+    );
+    daemon.stop();
+}
+
 fn wait_for<T>(daemon: &Daemon, mut probe: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {

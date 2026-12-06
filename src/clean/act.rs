@@ -107,7 +107,17 @@ pub fn run(
         free_before,
     };
     let previous = state.read_clean()?;
-    let record = record(&report, previous.as_ref(), started, trigger, &quarantine);
+    let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
+    // A pass limited to one rule says nothing about the others' failures.
+    if only_rule.is_some()
+        && let Some(previous) = previous
+    {
+        for (rule, failure) in previous.rule_failures {
+            if Some(rule.as_str()) != only_rule {
+                record.rule_failures.entry(rule).or_insert(failure);
+            }
+        }
+    }
     state.write_clean(&lock, &record)?;
     Ok(report)
 }

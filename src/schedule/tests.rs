@@ -321,3 +321,76 @@ fn held_upkeep_names_what_it_waits_for() {
     let held = holds(&[fine], &upkeep);
     assert_eq!((held.prune, held.check), (Some(Hold::Damaged), None));
 }
+
+fn cleaned(at: Timestamp, low_disk: bool) -> crate::state::CleanRecord {
+    crate::state::CleanRecord {
+        started: at,
+        finished: at + SignedDuration::from_mins(1),
+        trigger: "hourly".to_owned(),
+        low_disk,
+        free_before: None,
+        free_after: Some(if low_disk { 5 << 30 } else { 100 << 30 }),
+        removed: 0,
+        freed_bytes: 0,
+        restored: 0,
+        failed: 0,
+        suggested_bytes: 0,
+        refused: 0,
+        rule_failures: BTreeMap::new(),
+        quarantine: Vec::new(),
+    }
+}
+
+#[test]
+fn cleanup_runs_hourly_and_at_once_when_disk_turns_low() {
+    let last = cleaned(t0(), false);
+    let soon = t0() + SignedDuration::from_mins(10);
+    assert_eq!(
+        cleanup_due(None, None, false, t0()),
+        Some(CleanTrigger::Hourly)
+    );
+    assert_eq!(cleanup_due(Some(&last), None, false, soon), None);
+    assert_eq!(
+        cleanup_due(Some(&last), None, false, t0() + HOUR),
+        Some(CleanTrigger::Hourly)
+    );
+    // Low disk since a pass that ran without it: at once, but once per worker start.
+    assert_eq!(
+        cleanup_due(Some(&last), None, true, soon),
+        Some(CleanTrigger::LowDisk)
+    );
+    assert_eq!(cleanup_due(Some(&last), Some(soon), true, soon), None);
+    // A pass that already ran under low disk waits its hour.
+    let low = cleaned(t0(), true);
+    assert_eq!(cleanup_due(Some(&low), None, true, soon), None);
+    // A worker that died before recording is not restarted every pass.
+    assert_eq!(cleanup_due(None, Some(t0()), false, soon), None);
+}
+
+#[test]
+fn a_delete_rule_failing_twice_and_lasting_low_disk_need_the_user() {
+    let failure = |mode, passes| crate::state::RuleFailure {
+        mode,
+        error: "stopped after 10 s (time limit)".to_owned(),
+        passes,
+    };
+    let mut last = cleaned(t0(), false);
+    last.rule_failures
+        .insert("once".to_owned(), failure(crate::config::Mode::Delete, 1));
+    last.rule_failures.insert(
+        "suggest".to_owned(),
+        failure(crate::config::Mode::Suggest, 5),
+    );
+    assert_eq!(cleanup_alerts(Some(&last)), []);
+    last.rule_failures
+        .insert("twice".to_owned(), failure(crate::config::Mode::Delete, 2));
+    let alerts = cleanup_alerts(Some(&last));
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, AlertKind::RuleError);
+    assert!(alerts[0].message.contains("twice"), "{}", alerts[0].message);
+
+    let low = cleaned(t0(), true);
+    let alerts = cleanup_alerts(Some(&low));
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, AlertKind::LowDisk);
+}

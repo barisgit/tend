@@ -1,6 +1,6 @@
-//! What the daemon reads from the Mac: wake from sleep, free disk space and the power source.
+//! What the daemon reads from the Mac: wake from sleep and the power source (free space is
+//! `crate::disk`).
 
-use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -8,10 +8,6 @@ use crate::schedule::Power;
 
 /// A wall-clock jump beyond the monotonic clock by more than this means the Mac slept.
 const SLEEP_GAP: Duration = Duration::from_secs(30);
-/// Below this much free space on the home volume the daemon starts a pass at once. No alert:
-/// nothing acts on low disk until cleanup can delete.
-pub const LOW_DISK_BYTES: u64 = 20 * 1024 * 1024 * 1024;
-
 /// Detects wake from sleep without `IOKit`: `Instant` (`CLOCK_UPTIME_RAW` on macOS) stops while
 /// the Mac sleeps and the wall clock does not, so a gap between them is a sleep.
 pub struct WakeDetector {
@@ -37,12 +33,6 @@ impl WakeDetector {
         let slept = wall_elapsed.saturating_sub(mono_elapsed);
         (slept > SLEEP_GAP).then_some(slept)
     }
-}
-
-/// Free bytes available to this user on the volume holding `path`.
-pub fn free_bytes(path: &Path) -> Option<u64> {
-    let stat = rustix::fs::statvfs(path).ok()?;
-    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
 /// The power source from `pmset -g batt`; unknown when pmset cannot run.

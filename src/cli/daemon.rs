@@ -1,5 +1,6 @@
-//! `tend daemon` and the internal `tend worker`.
+//! `tend daemon` and the internal `tend worker` and `tend clean-worker`.
 
+use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -8,9 +9,12 @@ use std::time::Duration;
 use anyhow::Context as _;
 
 use super::backup::BUSY;
+use crate::clean::{self, Busy};
+use crate::cli::output::bytes;
 use crate::config::Config;
-use crate::daemon::{self, Options};
+use crate::daemon::{self, Options, WorkerEvent};
 use crate::locations::Locations;
+use crate::schedule::CleanTrigger;
 use crate::state::{LockError, StateDir};
 
 pub fn run(
@@ -50,5 +54,60 @@ pub fn worker(
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
     daemon::worker::run(config, locations, state, &lock, destination, &stop)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One cleanup pass for the daemon: reports progress on stdout for the watchdog and logs a
+/// summary. SIGTERM ends it where it stands; the next pass recovers the quarantine.
+pub fn clean_worker(
+    config: &Config,
+    locations: &Locations,
+    state: &StateDir,
+    trigger: CleanTrigger,
+) -> anyhow::Result<ExitCode> {
+    let mut counter = 0;
+    let mut progress = || {
+        counter += 1;
+        if let Ok(line) = serde_json::to_string(&WorkerEvent::Progress { counter }) {
+            println!("{line}");
+        }
+    };
+    let report = match clean::run(
+        config,
+        locations,
+        state,
+        None,
+        trigger.as_str(),
+        &mut progress,
+    ) {
+        Ok(report) => report,
+        Err(e) if e.is::<Busy>() => {
+            daemon::log(&format!("cleanup: skipped, {e}"));
+            return Ok(ExitCode::from(BUSY));
+        }
+        Err(e) => return Err(e),
+    };
+    let actions = || report.recovered.iter().chain(&report.actions);
+    let removed = actions()
+        .filter(|a| a.result == clean::ActionResult::Removed)
+        .count();
+    let freed: u64 = actions().map(|a| a.freed).sum();
+    let mut line = format!(
+        "cleanup ({}): removed {removed}, freed up to {}",
+        trigger.as_str(),
+        bytes(freed)
+    );
+    for action in actions().filter(|a| a.result != clean::ActionResult::Removed) {
+        let _ = write!(
+            line,
+            "; {} {}",
+            action.result.label(),
+            action.path.display()
+        );
+    }
+    for error in &report.plan.rule_errors {
+        let _ = write!(line, "; rule {} failed: {}", error.rule, error.error);
+    }
+    daemon::log(&line);
     Ok(ExitCode::SUCCESS)
 }

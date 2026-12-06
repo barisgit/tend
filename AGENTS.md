@@ -1,0 +1,43 @@
+# Agent Contract
+
+## Orientation
+
+tend is a personal macOS tool for restic backups, cleanup of rebuildable clutter and repository
+upkeep. Settled decisions live in [`docs/design.md`](docs/design.md) (D1-D21); read it before
+changing behavior. The fuller proposal on branch `design/proposal` (`docs/proposed-design.md`)
+is provisional guidance only; its section 17 lists defects to avoid.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `just setup` | Installs the pre-commit hook, checks for cargo, just, restic and git, fetches crates |
+| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests |
+| `just lint` | The pre-commit gate: formatting, Clippy, quality baseline |
+| `just test` | All tests, including the end-to-end test against a real restic repository |
+| `just run <args>` | Runs `tend` from source |
+
+## Rust conventions
+
+- Edition 2024, latest stable toolchain, one binary crate. `unsafe_code` is forbidden.
+- Clippy checks pedantic lints, function length (80 lines) and cognitive complexity (15) with
+  warnings denied. Suppress only with a rule-specific `#[expect(lint, reason = "...")]`; `#[allow]`
+  fails the gate. `scripts/check-quality-baseline.sh` holds file length at 600 lines and caps
+  length/complexity expectations at the count in `quality-baseline.tsv` (zero); the baseline may
+  only shrink.
+- Modules: a folder is one concept with parts; a file is one cohesive responsibility named by
+  domain concept, never `utils`, `helpers` or `types`. `mod.rs` holds module docs, `mod`
+  declarations, re-exports and the module's small interface.
+- Errors: `anyhow` with context at command level; typed enums where a caller branches
+  (restic outcomes, diagnostics, verdicts).
+- Tests sit at contracts: module interfaces (walk, exclude file, config, restic outcome) and the
+  CLI. `tests/e2e.rs` drives the binary against a real restic repository. No tests that mirror the
+  implementation.
+- Every dependency in `Cargo.toml` names the need it serves. `starlark` is pinned exactly: its API
+  is unstable.
+
+## Limits
+
+- No deletion code exists yet: `tend clean` is dry-run only and has no `--delete` flag.
+- Tests and manual runs write only to temporary directories and the restic repositories they
+  create; never point a test at real data or a real repository.

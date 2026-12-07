@@ -3,7 +3,7 @@
 ## Orientation
 
 tend is a personal macOS tool for restic backups, cleanup of rebuildable clutter and repository
-upkeep. Settled decisions live in [`docs/design.md`](docs/design.md) (D1-D21); read it before
+upkeep. Settled decisions live in [`docs/design.md`](docs/design.md) (D1-D35); read it before
 changing behavior. The fuller proposal on branch `design/proposal` (`docs/proposed-design.md`)
 is provisional guidance only; its section 17 lists defects to avoid.
 

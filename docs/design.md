@@ -17,9 +17,9 @@ the primary concern. The README lists what works today; the restore drill is not
 - A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
   commits, stashes and local branches survive. Git state feeds status and cleanup guards, never
   skips history.
-- tend walks each set and hands restic an exact exclude file; restic walks the roots. Because an
-  exclude file fails toward backing up more (a directory created mid-run stays under its root),
-  while a file list fails silently (restic exits 0 when a listed directory vanishes). Measured on
+- tend walks each set and hands restic an exact exclude file; restic walks the roots; it never hands restic a file list,
+  because an exclude file fails toward backing up more (a directory created mid-run stays under
+  its root) while a file list fails silently (restic exits 0 when a listed directory vanishes). Measured on
   `~/Programming_local` (30 GB): 2,772 exclude lines versus 9,930 list entries, 61-63 s versus
   56 s dry run. Set `exclude` lines may only drop paths, never whitelist. No gitignore form
   re-includes a file under an ignored parent directory; `!dir/`, `dir/*`, `!dir/keep` is the form.
@@ -51,7 +51,8 @@ the primary concern. The README lists what works today; the restore drill is not
   up; repair is the user's, and `damaged` clears only after a passing check (`tend check <dest>`
   runs one at once). Observed on restic 0.19.1: after a data pack is lost a plain backup uploads
   0 B and check still fails, because the index still lists the lost blobs; only
-  `restic repair index` then a backup re-uploads them. So the alert names the repair commands.
+  `restic repair index` then a backup re-uploads them. So the alert names the repair commands; tend does not run
+  `repair index` itself.
 - The `low-disk` alert fires only when a low-disk cleanup pass could not free enough space.
 - `tend status` shows `damaged` ahead of "waits for backups".
 
@@ -72,8 +73,8 @@ never wait on each other.
 - Permission is coverage first. Detection never removes a path from backup. A covered path is only
   suggested. An uncovered path is deleted unattended only when a `mode = "delete"` rule claims it,
   the engine guards pass, and a signature the build tool itself writes lies inside the candidate
-  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). Because markers alone once
-  deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
+  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). Markers alone are not enough:
+  they once deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
   Cost: nothing is freed for an artifact type until its signature is known.
 - A lockfile beside `node_modules` (`bun.lock`, `package-lock.json`) is not a signature; measured
   on `~/Programming_local`, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,

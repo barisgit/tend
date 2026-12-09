@@ -1,5 +1,5 @@
-//! Scheduling decisions as pure functions of state records, config and an injected `now`
-//!: what is due per destination and when cleanup runs, how failures back off,
+//! Scheduling decisions as pure functions of state records, config and an injected `now`:
+//! what is due per destination and when cleanup runs, how failures back off,
 //! which conditions need the user, and the fixed power gate. The daemon and `tend status` share them.
 
 mod alerts;

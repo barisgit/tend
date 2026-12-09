@@ -1,4 +1,4 @@
-//! Engine guards (proposal 8.3), independent of any rule: rules cannot add, skip or weaken
+//! Engine guards, independent of any rule: rules cannot add, skip or weaken
 //! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
 
 use std::ffi::{OsStr, OsString};

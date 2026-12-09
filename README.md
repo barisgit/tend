@@ -5,7 +5,7 @@ tend is a personal macOS tool, with server support planned later, for restic bac
 Status: third slice. Foreground and scheduled backups, repository upkeep (forget, prune,
 rotating check), alerts, status and cleanup work: rules in `mode = "delete"` remove their
 would-delete findings, by hand or hourly from the daemon. Design and its reasons:
-[docs/design.md](docs/design.md).
+[docs/architecture.md](docs/architecture.md).
 
 | Command | What it does |
 |---|---|

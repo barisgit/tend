@@ -3,7 +3,7 @@
 ## Orientation
 
 tend is a personal macOS tool for restic backups, cleanup of rebuildable clutter and repository
-upkeep. [`docs/design.md`](docs/design.md) holds how it works and why; read it before changing
+upkeep. [`docs/architecture.md`](docs/architecture.md) holds how it works and why; read it before changing
 behavior.
 
 ## Commands

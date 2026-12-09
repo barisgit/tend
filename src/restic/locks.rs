@@ -1,4 +1,4 @@
-//! Clearing restic locks left by this Mac's own dead restic processes (D9).
+//! Clearing restic locks left by this Mac's own dead restic processes.
 //!
 //! A killed restic leaves its lock behind and every exclusive operation fails with exit 11
 //! until it is removed. `restic unlock` also removes any lock older than 30 minutes from any

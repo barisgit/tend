@@ -1,10 +1,10 @@
-//! A destination's schedule settings: `every` and `keep` (D11). Nothing else about scheduling
-//! is configurable (D17): prune and check cadences and the power gate are fixed.
+//! A destination's schedule settings: `every` and `keep`. Nothing else about scheduling
+//! is configurable: prune and check cadences and the power gate are fixed.
 
 use jiff::SignedDuration;
 use serde::Serialize;
 
-/// Backup interval when `every` is omitted (D11).
+/// Backup interval when `every` is omitted.
 pub const DEFAULT_EVERY: SignedDuration = SignedDuration::from_hours(24);
 
 /// What `restic forget` keeps in each (machine, set) group; zero leaves a rule unused.
@@ -17,7 +17,7 @@ pub struct Keep {
 }
 
 impl Keep {
-    /// D11: everything from the last 48 h, 7 daily, 4 weekly, 12 monthly.
+    /// Everything from the last 48 h, 7 daily, 4 weekly, 12 monthly.
     pub const DEFAULT: Self = Self {
         within_hours: 48,
         daily: 7,

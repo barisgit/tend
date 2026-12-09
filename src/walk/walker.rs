@@ -58,7 +58,7 @@ pub(super) fn walk(roots: &[PathBuf], exclude: &[String], state_dir: &Path) -> W
 /// Whether the walk of `roots` would back up `dir` or anything under it, deciding only the
 /// directories from the root down to `dir` and, when git ignores `dir`, what its subtree
 /// rescues. Agrees with a full walk's [`super::Coverage`]; anything this cannot read counts
-/// as covered (D14: coverage recomputed at action time fails closed).
+/// as covered: coverage recomputed at action time fails closed.
 pub(super) fn covers(roots: &[PathBuf], exclude: &[String], state_dir: &Path, dir: &Path) -> bool {
     roots
         .iter()

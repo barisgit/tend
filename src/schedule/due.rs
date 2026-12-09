@@ -7,9 +7,9 @@ use crate::config::Destination;
 use crate::restic::{Failure, Outcome};
 use crate::state::{PairRecord, Retry, TaskRecord, UpkeepRecord};
 
-/// Prune cadence (D11); fixed (D17).
+/// Prune cadence; fixed.
 pub const PRUNE_EVERY: SignedDuration = SignedDuration::from_hours(7 * 24);
-/// Rotating check cadence (D11); fixed (D17).
+/// Rotating check cadence; fixed.
 pub const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// Waits after the 1st, 2nd and 3rd-or-later consecutive real failure.
 const BACKOFF: [SignedDuration; 3] = [
@@ -17,7 +17,7 @@ const BACKOFF: [SignedDuration; 3] = [
     SignedDuration::from_hours(1),
     SignedDuration::from_hours(6),
 ];
-/// Wait after a network or lock failure; these never escalate (D9).
+/// Wait after a network or lock failure; these never escalate.
 const RETRY_WAIT: SignedDuration = SignedDuration::from_mins(15);
 /// A pair is overdue when its last complete backup is older than this many intervals.
 const OVERDUE_INTERVALS: i32 = 2;
@@ -79,7 +79,7 @@ pub fn is_due(next: Option<Timestamp>, now: Timestamp) -> bool {
     next.is_none_or(|at| now >= at)
 }
 
-/// A backup is due by the age of the pair's last complete snapshot (D9), or earlier when an
+/// A backup is due by the age of the pair's last complete snapshot, or earlier when an
 /// incomplete or failed attempt's backoff ends.
 pub fn backup_next(pair: &PairRecord, every: SignedDuration) -> Option<Timestamp> {
     next_due(
@@ -137,7 +137,7 @@ impl Plan {
 pub enum Hold {
     /// A backup here has never written a snapshot, or its last attempt wrote none.
     Backups,
-    /// A check found damage: prune pauses until the user repairs (D21).
+    /// A check found damage: prune pauses until the user repairs.
     Damaged,
 }
 

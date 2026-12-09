@@ -14,7 +14,7 @@ use super::layers;
 /// One repository's ignore facts.
 pub(super) struct Repo {
     pub info_exclude: Option<Gitignore>,
-    /// Absolute paths of tracked files that match an ignore line: always backed up (D5).
+    /// Absolute paths of tracked files that match an ignore line: always backed up.
     pub tracked_ignored: HashSet<PathBuf>,
     /// Set when git or `info/exclude` failed; the walk then backs up the repository unfiltered
     /// by git's files.

@@ -4,8 +4,8 @@ tend is a personal macOS tool, with server support planned later, for restic bac
 
 Status: third slice. Foreground and scheduled backups, repository upkeep (forget, prune,
 rotating check), alerts, status and cleanup work: rules in `mode = "delete"` remove their
-would-delete findings, by hand or hourly from the daemon. Settled decisions are in
-[the design record](docs/design.md).
+would-delete findings, by hand or hourly from the daemon. Design and its reasons:
+[docs/design.md](docs/design.md).
 
 | Command | What it does |
 |---|---|
@@ -45,8 +45,8 @@ Verdicts in the plan, in the order the engine decides them:
 | Verdict | Meaning |
 |---|---|
 | `blocked:G1` | A path invariant fails: tracked by git, holds a repository, a root, tend's own files, unreadable entries |
-| `suggest:covered` | A backup set includes it, so tend only suggests (D14) |
-| `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside (D14) |
+| `suggest:covered` | A backup set includes it, so tend only suggests |
+| `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside |
 | `blocked:G3` | A process has a file open inside or works in the project |
 | `blocked:G4` | Changed in the last 24 hours |
 | `would-delete` | Removed by `tend clean` when the rule is `mode = "delete"`; a suggest-mode rule only shows it |

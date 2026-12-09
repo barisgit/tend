@@ -1,9 +1,9 @@
 //! Runs restic for one destination: `init`, `backup`, `forget`, `prune` and `check`.
 //!
 //! restic owns the repository; tend passes the repository, the password reference (Keychain
-//! via `--password-command`, or a password file), the machine as `--host` (D12) and the set's
-//! exact exclude file (D15). A command that finds the repository locked clears only provably
-//! dead locks of this Mac's own restic processes, then runs once more (D9).
+//! via `--password-command`, or a password file), the machine as `--host` and the set's
+//! exact exclude file. A command that finds the repository locked clears only provably
+//! dead locks of this Mac's own restic processes, then runs once more.
 
 mod backup;
 mod locks;

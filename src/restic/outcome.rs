@@ -30,7 +30,7 @@ impl Outcome {
 }
 
 /// Why a run failed. Network and lock failures are retried without escalating: they surface
-/// only through overdue age (D9).
+/// only through overdue age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Failure {
@@ -188,7 +188,7 @@ pub fn classify(
 /// A report that leaves the snapshot whole: a path that disappeared while restic read it,
 /// such as a build cleaning `target/` (unless it is a root: a missing root means the backup
 /// missed everything under it), or a file restic stored again because its data was missing
-/// from the index, as on the first backup after `restic repair index` (D21).
+/// from the index, as on the first backup after `restic repair index`.
 fn benign(problem: &Problem, roots: &[PathBuf]) -> bool {
     let vanished = problem.message.contains("no such file or directory")
         && !roots.iter().any(|root| Path::new(&problem.path) == root);

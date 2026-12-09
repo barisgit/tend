@@ -1,8 +1,8 @@
-//! The selection walk (D4, D5, D15): what a backup set leaves out, as exact paths.
+//! The selection walk: what a backup set leaves out, as exact paths.
 //!
 //! [`walk`] visits a set's roots once with the set's filter and returns every excluded path.
 //! restic walks the roots itself and skips exactly these (the exclude file errs toward backing
-//! up more). The same report answers coverage for cleanup (D14): a path is covered when some
+//! up more). The same report answers coverage for cleanup: a path is covered when some
 //! set's roots contain it and no excluded path is it or an ancestor.
 //!
 //! Kept regardless of `.gitignore`: `.git` entries (never descended), nested repositories
@@ -116,14 +116,14 @@ pub fn walk(set: &BackupSet, state_dir: &Path) -> WalkReport {
 }
 
 /// Whether some set backs up `dir` or anything under it now, deciding only the path from each
-/// root down to `dir`: coverage recomputed at action time (D14). Fails closed: what cannot be
+/// root down to `dir`: coverage recomputed at action time. Fails closed: what cannot be
 /// read counts as covered.
 pub fn covered_now(sets: &[BackupSet], state_dir: &Path, dir: &Path) -> bool {
     sets.iter()
         .any(|set| walker::covers(&set.roots, &set.exclude, state_dir, dir))
 }
 
-/// Coverage answers from the walks of every set (D14).
+/// Coverage answers from the walks of every set.
 pub struct Coverage {
     sets: Vec<(Vec<PathBuf>, BTreeSet<PathBuf>)>,
 }

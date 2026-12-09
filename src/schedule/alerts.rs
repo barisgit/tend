@@ -1,7 +1,7 @@
 //! Needs-you alerts: which conditions the user must act on, and when to repeat them.
 //!
 //! Alerts exist to make the user act, so each message names the cause and the next command.
-//! Network and lock failures never alert on their own; they surface as overdue (D9).
+//! Network and lock failures never alert on their own; they surface as overdue.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ const FAILURES_TO_ALERT: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlertKind {
-    /// A check found repository damage (D21).
+    /// A check found repository damage.
     Damaged,
     /// A task failed repeatedly for a reason other than network or locks.
     Failing,
@@ -107,7 +107,7 @@ impl<'a> DestinationRecords<'a> {
     }
 }
 
-/// restic's repair sequence for a damaged destination (D21). The backup stores lost data
+/// restic's repair sequence for a damaged destination. The backup stores lost data
 /// again from the source; snapshots whose trees were lost need `repair snapshots`.
 pub fn repair_steps(destination: &Destination) -> String {
     let (name, repo) = (&destination.name, &destination.repo);

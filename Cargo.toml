@@ -11,9 +11,9 @@ publish = false
 clap = { version = "4.6", features = ["derive"] }
 # Error context at command level.
 anyhow = "1"
-# config.star and cleanup rules (D6, D10); pinned exactly because its API is unstable.
+# config.star and cleanup rules; pinned exactly because its API is unstable.
 starlark = "=0.14.3"
-# Gitignore-syntax matching for .gitignore, .resticignore and set `exclude` lines (D4).
+# Gitignore-syntax matching for .gitignore, .resticignore and set `exclude` lines.
 ignore = "0.4.35"
 # State files, restic --json output and tend's --json output.
 serde = { version = "1", features = ["derive"] }

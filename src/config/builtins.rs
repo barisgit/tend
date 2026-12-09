@@ -76,7 +76,7 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
     /// Declares a restic repository; returns its name for `backup_set(to = ...)`.
     ///
     /// `every` is the backup interval (default 24h), `keep` the retention (`keep(...)`, default
-    /// D11's). Nothing else about scheduling is configurable (D17).
+    /// [`Keep::DEFAULT`]). Nothing else about scheduling is configurable.
     fn destination(
         #[starlark(require = named)] name: &str,
         #[starlark(require = named)] repo: &str,

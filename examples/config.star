@@ -5,10 +5,10 @@
 
 load("std.star", "std_artifacts", "std_idle")
 
-# Passed to restic as --host, so a replacement Mac continues the same history (D12).
+# Passed to restic as --host, so a replacement Mac continues the same history.
 machine = "mbp"
 
-# One destination is one restic repository (D13). For a real one, prefer the Keychain:
+# One destination is one restic repository. For a real one, prefer the Keychain:
 #   password = keychain("tend-onedrive")
 # `every` (default "24h") is how old the last complete backup may get before the daemon backs
 # up again; `keep` is the forget policy after each complete backup (default: everything from
@@ -30,7 +30,7 @@ backup_set(
     to = [scratch],
 )
 
-# A user artifact row declares its own tool-written signature (D14).
+# A user artifact row declares its own tool-written signature.
 stm32 = artifact(
     name = "stm32cubeide",
     dirs = ["Debug", "Release"],
@@ -42,7 +42,7 @@ stm32 = artifact(
 # process with time (10 s) and memory (512 MiB) limits. std_idle keeps entries idle 14 days,
 # 3 under low disk (ctx.low_disk); write your own to choose differently.
 #
-# Rules start in suggest mode (D20); review `tend clean --dry-run --rule artifacts`, then
+# Rules start in suggest mode; review `tend clean --dry-run --rule artifacts`, then
 # write mode = "delete" to let tend remove its would-delete findings unattended.
 rule(
     name = "artifacts",

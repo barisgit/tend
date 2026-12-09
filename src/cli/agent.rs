@@ -1,4 +1,4 @@
-//! `tend agent print`: the `LaunchAgent` plist that keeps `tend daemon` running (D19).
+//! `tend agent print`: the `LaunchAgent` plist that keeps `tend daemon` running.
 //!
 //! It only prints; installing and loading it is the user's step (README), later nix-darwin's.
 

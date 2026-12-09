@@ -1,6 +1,6 @@
 //! Environment checks for `tend check-config`: restic, roots, secrets and repositories.
 //!
-//! Root, secret and repository problems are warnings (D17): a locked keychain or an unplugged
+//! Root, secret and repository problems are warnings: a locked keychain or an unplugged
 //! disk must not fail a rebuild. These checks never read a secret and never touch the network.
 
 use std::fs;

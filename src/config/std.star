@@ -1,9 +1,9 @@
-# tend's standard artifact table (D16), embedded in the binary.
+# tend's standard artifact table, embedded in the binary.
 #
 # Load it from config.star with `load("std.star", "std_artifacts")`.
 # A row finds a candidate directory named one of `dirs` whose parent holds every file in
 # `markers`. The candidate is claimed regenerable only when one of `signatures`, a file the
-# build tool itself writes, lies inside it (D14). CACHEDIR.TAG must carry the cachedir header.
+# build tool itself writes, lies inside it. CACHEDIR.TAG must carry the cachedir header.
 
 std_artifacts = [
     artifact(

@@ -1,71 +1,121 @@
 # tend design
 
-Personal macOS tool first, server support later. Three slices are implemented (`check-config`, `init`, `backup`, `status`, `clean --dry-run`; then `daemon`, `check`, `agent print` with forget, prune, the rotating check and alerts; then deletion by `tend clean` and the daemon's cleanup worker; see README); the restore drill is not.
-Source: T3 Code thread `1d22cad6-a04f-47cf-99e2-786ea8f6cea8` (30 runs, read through item 187); question numbers below follow the original questions, not the thread's later renumbered summaries. Later user corrections take precedence.
-Decisions 14-18 were settled on 2026-12-06 from the proposal on branch `design/proposal` (`docs/proposed-design.md`) and its explainer `docs/explainer/proposal/proposal.html`; the rest of that proposal is not settled.
+tend is one Rust tool for restic backups, cleanup of rebuildable clutter and repository upkeep,
+on macOS first with server support later. Backup and cleanup share one picture of which files
+matter: discovery, ignore rules, configuration and backup state. Backup comes first: data loss is
+the primary concern. The README lists what works today; the restore drill is not built yet.
 
-## Settled decisions
+## Backup
 
-1. **Backup and cleanup both belong in tend; backup comes first.** Data loss is the primary concern; both jobs need shared knowledge of projects and rebuildable artifacts.
-2. **Use Rust with restic as the backup engine; start fresh, borrowing ideas rather than adopting an old codebase.** Restic owns encryption, incremental deduplication and repository operations; cobr's Python/zip approach is not carried forward, and restic-enhanced is reference material only.
-3. **Ship one tool for backup, cleanup and status, sharing discovery, ignore rules, configuration and backup state.** Splitting the jobs would duplicate knowledge and complicate backup-aware cleanup; tool-specific restore commands are deferred under Q12.
-4. **Backup roots and exclusions are user configuration, with layered `.gitignore` and `.resticignore` support; `.resticignore` can re-include ignored files such as `.env`.** Whole-home coverage and skipping Documents or Downloads were personal configuration examples, not product defaults; cloud sync is not equivalent to backup.
-5. **Back up whole git repositories: filtered working trees plus all of `.git`; use git state for status and cleanup guards, never to skip repository history.** Restic deduplication makes this affordable while preserving unpushed commits, stashes and local branches; `.resticignore` can retain ignored secrets.
-6. **Write cleanup rules in embedded Starlark; rules return structured findings, while the Rust engine owns actions and safety checks, supporting delete, suggest and dry-run modes.** No Python runtime or rule-side filesystem/process access is needed; use kondo-lib for artifact detection, with `CACHEDIR.TAG` a hint rather than deletion permission.
-7. **The binary is named `tend`.** It fits backup and cleanup; crates.io `tend` belongs to an unrelated process supervisor, so publication would need another package name such as `tendhome`, without affecting personal nix-darwin installation.
-8. **Destinations are user-configurable restic backends; use direct rclone access for OneDrive when possible, not a repository staged through its local sync folder.** This avoids local staging space and sync fragility; surviving network drops and restarts is required, with independent repositories clarified in Q13.
-9. **Schedule by age of each destination's last success, checking roughly every 15 minutes, at login and on wake; failed runs retry at later checks without advancing success.** Configurable network/power conditions gate work; use a single-instance lock, clear only provably dead local-machine restic locks, never foreign locks, and persist per-destination success/error state so overdue macOS alerts and status report age and cause rather than every transient failure; destinations never block one another.
-10. **Use one `config.star` for destinations, backup sets, schedules and rules, with optional Starlark `load()` files and secret references rather than secret values.** nix-darwin/Home Manager installs the binary and launchd job, and places configuration under `~/.config/tend/`; resolve Keychain passwords or rclone-managed credentials at runtime, and run `tend check-config` during rebuild/activation to validate types, references, roots and secret availability before unattended runs.
-11. **Run per-destination upkeep on the age-based scheduler: backup every 24h; forget after successful backup (keep 7 daily, 4 weekly, 12 monthly and all snapshots from the last 48h); prune weekly; check a rotating 5% weekly; restore drill monthly.** These configurable defaults make retention and recoverability routine: retain each set's newest snapshot, reject zero-retention policies, restrict snapshot removal to the configured machine/set, alert immediately on failed checks/drills, and show task success ages in status; drills restore random latest-snapshot files to temporary storage with verification and compare only unchanged live files.
-12. **Defer user-facing restore tooling: plain `restic restore` is sufficient; backups require no tend-specific format, metadata or index to restore.** Keep `machine = "mbp"` in configuration and pass it as restic's host, rather than deriving identity from the hostname, so a replacement Mac can continue the same snapshot history.
-13. **A destination is exactly one restic repository; a backup set can target several, each receiving its own direct `restic backup`, not `restic copy`.** Independent destinations provide redundancy; sets/machines may share a repository for deduplication, while separate destinations provide isolation at the cost of separate initial uploads and repository-wide prune contention.
+- restic is the engine: it owns encryption, deduplication and repository operations. Backups need
+  no tend-specific format, metadata or index; plain `restic restore` restores them, and tend has
+  no restore command.
+- `machine` in `config.star` is passed to restic as `--host`, not the OS hostname, so a
+  replacement Mac continues the same snapshot history.
+- Roots and exclusions are user configuration, with layered `.gitignore` and `.resticignore`;
+  `.resticignore` can re-include ignored files such as `.env`. Cloud sync is not a backup.
+- A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
+  commits, stashes and local branches survive. Git state feeds status and cleanup guards, never
+  skips history.
+- tend walks each set and hands restic an exact exclude file; restic walks the roots. Because an
+  exclude file fails toward backing up more (a directory created mid-run stays under its root),
+  while a file list fails silently (restic exits 0 when a listed directory vanishes). Measured on
+  `~/Programming_local` (30 GB): 2,772 exclude lines versus 9,930 list entries, 61-63 s versus
+  56 s dry run. Set `exclude` lines may only drop paths, never whitelist. No gitignore form
+  re-includes a file under an ignored parent directory; `!dir/`, `dir/*`, `!dir/keep` is the form.
+- A destination is exactly one restic repository. A set can go to several, each with its own
+  `restic backup`, not `restic copy`, for independent redundancy. Sets and machines may share a
+  repository for deduplication; separate repositories isolate at the cost of separate uploads.
+- OneDrive is reached through restic's rclone backend, not a repository inside the local sync
+  folder, which would need staging space and inherit sync fragility.
 
-14. **Cleanup permission is coverage first (answers Q14).** Detection never removes a path from backup: only the user's roots, ignore files and `exclude` decide coverage. A path a backup covers is never deleted unattended in v1, only suggested. An uncovered path is deleted unattended only when a rule in `mode = "delete"` claims it regenerable, the engine guards pass (path invariants, coverage recomputed at action time and failing closed, not in use, idle), and a signature the build tool itself writes lies inside the candidate (for example `CMakeCache.txt`, `CACHEDIR.TAG` or a package manager's state file); user rules declare their signature. This replaces the blanket "snapshot before cleaning a project's artifacts" guard, because a snapshot cannot protect a path no backup holds. **Why the signature:** held-out scenario H2 (hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`) was deleted with no backup and no undo when markers alone decided. **Cost:** cleanup frees nothing for an artifact type until its signature is known; which real artifacts carry one needs a spike. The original three-class model (Protected/Rebuildable/Unprotected) is not adopted.
-15. **tend hands restic an exact exclude file; restic walks the roots.** tend walks each set with the same ignore semantics (layered `.gitignore` and `.resticignore`, set `exclude`, nested-repository rescue per D5) and writes the paths to exclude; it does not hand restic a file list. **Why:** an exclude file fails toward backing up more (a directory created or moved during a run stays under its root), while a file list fails toward silently missing data (restic exits 0 when a listed directory vanishes mid-run). Measured on `~/Programming_local` (30 GB): 2,772 exclude lines versus 9,930 list entries, 61-63 s versus 56 s dry-run wall time, a superset of the files. **Cost:** exclude patterns need escaping (verified on restic 0.19.1) and matching costs some CPU; set `exclude` lines must only ever drop paths, never whitelist. No gitignore form re-includes a file under an ignored parent directory; `!dir/`, `dir/*`, `!dir/keep` is the documented form.
-16. **Artifact detection is tend's own marker table in embedded Starlark, not kondo-lib (revises D6's detector).** kondo-lib's project types are a closed enum with no registration API (ESP-IDF and STM32 would need a fork), its scan stops at the first project root (missing nested projects), and it treats `build`, `bin`, `obj` and `vendor` as artifacts from a marker alone. kondo's tables remain reference material; D6's rule model and `CACHEDIR.TAG`-as-hint stand.
-17. **v1 narrows three settled details (revises D9, D10, D11):** network conditions are deferred and v1 gates on power only, because nothing verified detects a metered network or SSID from a launchd agent; secret problems are warnings, not errors, in rebuild-time `check-config`, because a locked keychain must not block unrelated rebuilds; only backup interval (`every`) and retention (`keep`) are configurable, with prune, check and drill cadences fixed until a need appears.
-18. **Design explainers are committed with the design** under `docs/explainer/`.
-19. **tend runs as a resident process under launchd (`KeepAlive`), reacting to wake and low-disk events; file watchers come only when a concrete feature needs them (settled 2026-12-06; refines D9's 15-minute checks).** The daemon schedules and spawns restic and cleanup work as child processes, so a stuck upload never stalls scheduling. It replaces the proposal's `tend-launch` launcher, tick and failed-tick counting. **Why:** idle cost is negligible (measured on this Mac: 0.75 MB RSS for an idle Rust release binary, 5.9 MB with one FSEvents watch on all of `~`), and events beat a 15-minute poll for wake and low disk. **Cost:** launchd restarts a crash, not a hang, so the daemon needs its own watchdog; every rebuild restarts it (`launchctl kickstart -k`); Full Disk Access still needs a fixed binary path. FSEvents' persistent event IDs are the growth path for an incremental walk.
-20. **Consent to unattended deletion is the rule's mode (settled 2026-12-06).** A rule starts in `mode = "suggest"`; the user reviews `tend clean --dry-run --rule <name>` and switches it to `mode = "delete"`. An edited delete-mode rule acts at the next pass with no separate approval, fingerprint or hold. **Why:** D14 already limits unattended deletion to uncovered paths carrying a tool-written signature, so a second consent step would protect little and add a command and state. **Cost:** a widened selector acts before the user sees its findings.
-21. **On repository damage tend alerts, stops forget and prune for that destination, and keeps backing up; repair is the user's (settled 2026-12-06).** `damaged` clears only after the user's repair and a passing check. **Cost, observed on restic 0.19.1:** after a data pack is lost, a plain backup uploads 0 B and check still fails, because the index still lists the lost blobs; only `restic repair index` followed by a backup re-uploads them (which also heals older snapshots). Continued backups therefore heal nothing until the user runs the repair, so the alert names the repair commands. Self-healing (tend running `repair index` itself) was considered and not chosen.
-22. **A `node_modules` without a tool-written state file inside stays suggest-only; a lockfile beside it (`bun.lock`, `package-lock.json`) is not a signature (settled 2026-12-06, applies D14).** Measured on `~/Programming_local`: 7 of 409 `node_modules` carry a signature inside (`.bun`, `.modules.yaml`, `.package-lock.json`); the rest, including 18 bun projects, are only suggested. **Why:** a marker beside the candidate is the evidence that deleted H2's KiCad `build/`.
+## Schedule and upkeep
 
-Decisions 23-29 were settled on 2026-12-06 while reviewing the scheduling slice (`tend daemon`).
+- The daemon runs resident under launchd (`KeepAlive`) and spawns restic and cleanup work as
+  child processes, so a stuck upload never stalls scheduling. Measured idle cost: 0.75 MB RSS;
+  5.9 MB with one FSEvents watch on all of `~`, the growth path for an incremental walk. A
+  launchd timer would not be simpler: it would still need a hang watchdog and a second start path
+  on wake. launchd restarts a crash, not a hang, hence the 30-minute progress watchdog.
+- Work is due by the age of the last complete backup per (set, destination), never by a fixed
+  clock; destinations never block one another. Only `every` and `keep` are configurable; prune,
+  check and power-gate settings are fixed until a need appears.
+- Conditions are power only. Network conditions (metered, SSID) are not gated, because nothing
+  verified detects them from a launchd agent.
+- An incomplete backup (unreadable paths) retries on the failure backoff and does not hold forget,
+  prune or check: an unreadable local file says nothing about the repository.
+- Forget is restricted to this machine and set, always keeps each set's newest snapshot and
+  rejects zero retention. Prune still reclaims repository-wide unreferenced data, so it contends
+  with other machines sharing the repository.
+- tend clears only provably dead restic locks of its own Mac, never foreign ones.
+- On repository damage tend alerts, stops forget and prune for that destination and keeps backing
+  up; repair is the user's, and `damaged` clears only after a passing check (`tend check <dest>`
+  runs one at once). Observed on restic 0.19.1: after a data pack is lost a plain backup uploads
+  0 B and check still fails, because the index still lists the lost blobs; only
+  `restic repair index` then a backup re-uploads them. So the alert names the repair commands.
+- The `low-disk` alert fires only when a low-disk cleanup pass could not free enough space.
+- `tend status` shows `damaged` ahead of "waits for backups".
 
-23. **The resident daemon stays (confirms D19).** A launchd timer is not simpler: it would still need its own watchdog for a hung restic and a second start path on wake. The daemon kills a worker whose restic progress counters stand still for 30 minutes; a slow upload keeps moving and is never killed.
-24. **`tend check <dest>` runs the rotating check on demand,** so a repaired destination clears `damaged` at once instead of waiting a week (D21).
-25. **The daemon passes every 60 s (refines D9's ~15 minutes),** plus at once on wake and when free space drops below 20 GiB. A pass only reads config and state, so frequency costs nothing measurable.
-26. **A backup is overdue after twice its `every`** (48 h at the default), scaling with `every`.
-27. **Alert classes are `damaged`, `failing` (two or more real failures in a row of a backup, forget, prune or check; network and lock failures never count), `overdue` and `config-invalid`, each delivered as a macOS notification at most daily while its condition lasts.** Slice 3 adds `rule-error` and `low-disk` (D31, D32).
-28. **State layout:** `dests/<dest>/{lock, upkeep.json, sets/<set>.json, sets/<set>.exclude}`, `sets/<set>.json`, `daemon.json` and `daemon.lock` under `~/.local/state/tend/`. One lock per destination, so its upkeep never overlaps its backup and destinations never wait on each other. Slice 1's `pairs/` records are dropped, not migrated: they only ever held scratch runs.
-29. **Only a complete backup advances the schedule.** An incomplete one (restic could not read some paths) is retried after the failure backoff (15 min, 1 h, then every 6 h) and alerts as `failing` from the second in a row; it does not hold forget, prune or check, because an unreadable local file says nothing about the repository. **Why:** otherwise a skipped file waits a whole interval with no alert until overdue.
-30. **The quarantine lives in the state directory, `~/.local/state/tend/clean/quarantine` (settled 2026-12-07).** A removal renames the candidate into it, rechecks that nothing has it open, then deletes it; G1 and `check-config` (`root-holds-quarantine`) refuse a root or candidate that holds it. **Cost:** no backup set or rule may be rooted at the whole home folder; `/Users/Shared/.tend-<uid>/` would allow one and is the move if that need appears.
-31. **Alert `rule-error`: a delete-mode rule fails two cleanup passes in a row (settled 2026-12-07).** A suggest-mode rule's error shows only in `tend status`, as do G1 refusals.
-32. **Alert `low-disk`: free space is still under 20 GiB after a low-disk cleanup pass (settled 2026-12-07, revises D27).** Cleanup can now act on low disk, so the alert means cleanup could not fix it, not merely that space is low.
-33. **Cleanup runs hourly, plus early when free space drops under 20 GiB, at most once per 10 minutes (settled 2026-12-07).** It never waits for backups; on battery it runs only under low disk.
-34. **The low-disk idle drop (14 days to 3) lives in `std_idle`, not the engine (settled 2026-12-07).** A rule opts in with `evaluate = std_idle`, which reads `ctx.low_disk`; the engine's own 24 h idle guard (G4) applies to every rule.
-35. **Small slice-3 rules (settled 2026-12-07):** status shows `damaged` ahead of "waits for backups"; at start the daemon stops a worker left by a killed daemon only when it runs from the same binary path; the log rotates at 10 MiB, keeping one old copy.
+### State
 
-## Open questions
+Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, sets/<set>.json,
+sets/<set>.exclude}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, and `clean/` (quarantine
+and ledger). One lock per destination, so its upkeep never overlaps its backup and destinations
+never wait on each other.
 
-### Remaining specification and implementation checks
+## Cleanup
 
-- **Proposal residuals:** `docs/proposed-design.md` section 17 lists defects found at held-out acceptance (G1's tracked-file test needs a pathspec, a mount under a root is skipped silently, `damaged` clears on a payload-blind check, retention of vanished roots, a worker watchdog, `tend init` password handling); they must be fixed before the proposal's other parts are settled.
-- **Rule/API and safety details:** the thread's Starlark function names, CLI examples, thresholds and action signatures were illustrative, not an accepted API. Define discovery, guard coverage, path/snapshot freshness, and safe handling of command actions before implementation; a subprocess action must not bypass the engine's safety contract.
-- **Shared-repository upkeep:** Q11's machine/set isolation is the intended retention boundary, not a claim that `restic prune` is host-scoped; prune reclaims repository-wide unreferenced data. Specify snapshot selectors, locking and check/drill accounting without touching other machines' retained snapshots.
-- **Verification mechanics:** Q11 accepts rotating data checks, but repeating a literal `--read-data-subset=5%` is not evidence of complete coverage in 20 weeks; choose a supported rotation scheme. Define drill sample selection and unchanged-file comparison without assuming the live tree is static.
-- **Config-detail consent:** Q10's user reply was “yes one starlark”; the assistant then recorded Keychain and rebuild-time validation as settled. This record retains that interpretation, but those details were not separately approved; exact validation/activation mechanics remain to be specified.
-- **Credential recovery:** keep an offline restic-password copy; the suggested status warning for a missing offline copy has no defined way to establish its existence. Do not claim automatic detection without a design.
+- Rules are embedded Starlark: they return findings and have no filesystem or process access. The
+  Rust engine owns every action and safety check.
+- Artifact detection is tend's own marker table (`std.star`), not kondo-lib: kondo's project types
+  are a closed enum (ESP-IDF and STM32 would need a fork), its scan stops at the first project
+  root, and it treats `build`, `bin`, `obj` and `vendor` as artifacts from a marker alone.
+- Permission is coverage first. Detection never removes a path from backup. A covered path is only
+  suggested. An uncovered path is deleted unattended only when a `mode = "delete"` rule claims it,
+  the engine guards pass, and a signature the build tool itself writes lies inside the candidate
+  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). Because markers alone once
+  deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
+  Cost: nothing is freed for an artifact type until its signature is known.
+- A lockfile beside `node_modules` (`bun.lock`, `package-lock.json`) is not a signature; measured
+  on `~/Programming_local`, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,
+  `.package-lock.json`).
+- Consent is the rule's mode: rules start in `suggest`, the user reviews
+  `tend clean --dry-run --rule <name>` and switches to `delete`. An edited delete rule acts at the
+  next pass without further approval; a widened selector acts before the user sees its findings.
+- The quarantine sits in the state directory, so no backup set or rule may be rooted at the whole
+  home folder. If that need appears, move it to `/Users/Shared/.tend-<uid>/`.
+- The low-disk idle drop (14 to 3 days) lives in `std_idle`, not the engine; the engine's 24 h idle
+  guard applies to every rule.
 
-## Deferred items
+## Configuration
 
-- **Restore conveniences:** snapshot search/history, staging versus in-place restore policy, pausing scheduled backups during full restore, and post-restore rebuild suggestions were proposed in Q12, not accepted. Plain restic remains sufficient; automated restore drills from Q11 are still in scope.
-- **Desktop UI:** possible later consumer of structured findings and suggestions; no UI or interaction design is settled.
-- **Server integration and publication:** later platform scheduling/secret integration and a published package name remain unspecified; `tendhome` is an example, not a chosen package name.
+One `config.star` holds destinations, sets, schedules and rules, with optional `load()` files and
+secret references, never secret values (Keychain items or rclone-managed credentials, resolved at
+runtime). nix-darwin installs the binary and LaunchAgent and places the config under
+`~/.config/tend/`; activation runs `tend check-config`, where secret problems are warnings so a
+locked keychain cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and
+each rebuild restarts the daemon (`launchctl kickstart -k`).
 
-## Original handoff and prior art
+## Open
 
-- The thread's identified starting brief is `/Users/blaz/.config/nix-darwin/BACKLOG.md`, section **Disk hygiene tool (cobr rewrite)**. The assistant inferred this was the requested handoff; the user selected that work item but never confirmed the handoff identification, and no separate handoff file was found. Its Rust, flake installation, launchd and Nix-managed project/cache-rule direction survives, with backup scope and kondo reuse resolved above.
-- That backlog's operational motivation remains relevant: Chrome clone accumulation and stale builds exhausted disk space; `/Users/blaz/.config/nix-darwin/scripts/cache-maintain.py` is the existing stopgap to replace eventually, not something this repository has replaced. Candidate rule areas include globs, age/size limits, command-based cache pruning, open-file checks, low-disk behavior, simulator artifacts, logs and temporary files; exact policies remain undesigned.
-- `/Users/blaz/Programming_local/Projects/restic-enhanced` is an earlier uncommitted Rust prototype with layered `.gitignore`/`.resticignore` handling; leave it untouched and consult it only as prior art. The thread confirmed it produced existing OneDrive restic snapshots, so this is not a claim that no backups exist.
-- `/Users/blaz/Programming_local/Python/Projects/code_backuper` (cobr) is the separate zip-based predecessor; its git-aware skipping can lose local history and is not the backup-selection model for tend.
+- Restore drill: monthly, restoring random latest-snapshot files to temporary storage and
+  comparing only files unchanged in the live tree. Sample selection and the comparison are
+  undesigned.
+- Command actions (a tool's own cache pruning) are undesigned; they must not bypass the engine's
+  guards.
+- Credential recovery: keep an offline copy of the restic password; tend has no way to tell
+  whether one exists.
+- The fuller proposal on branch `design/proposal` (`docs/proposed-design.md`) is unsettled; its
+  section 17 lists defects to avoid, among them `damaged` clearing on a payload-blind check,
+  retention of vanished roots and `tend init` password handling.
+- Later: restore conveniences, a desktop UI over the findings, server scheduling and secrets, and a
+  package name for publishing (crates.io `tend` is taken).
+
+## Prior art
+
+- `~/.config/nix-darwin/BACKLOG.md`, "Disk hygiene tool (cobr rewrite)": the starting brief. Chrome
+  clones and stale builds exhausted disk space; `~/.config/nix-darwin/scripts/cache-maintain.py` is
+  the stopgap tend should eventually replace.
+- `~/Programming_local/Projects/restic-enhanced`: earlier uncommitted Rust prototype with layered
+  ignore handling; it produced the existing OneDrive snapshots. Read only.
+- `~/Programming_local/Python/Projects/code_backuper` (cobr): the zip-based predecessor; its
+  git-aware skipping can lose local history.

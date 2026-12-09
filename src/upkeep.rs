@@ -1,4 +1,4 @@
-//! Repository upkeep for one destination, recorded in its state (D11, D21): forget after a
+//! Repository upkeep for one destination, recorded in its state: forget after a
 //! complete backup, weekly prune, the rotating check and `damaged`.
 //!
 //! Every function here needs the destination's lock: restic's `prune` and `check` take
@@ -13,7 +13,7 @@ use crate::schedule::{End, Task, after_attempt};
 use crate::state::{Attempt, Damaged, Lock, PairRecord, StateDir, TaskError, TaskRecord};
 
 /// Runs `restic forget` for a set after its complete backup and records it in the pair.
-/// Skipped (returns `None`) while the destination is damaged (D21).
+/// Skipped (returns `None`) while the destination is damaged.
 pub fn forget(
     config: &Config,
     locations: &Locations,
@@ -56,7 +56,7 @@ pub fn prune(
 
 /// Checks the cursor's bucket and records the verdict. A pass advances the cursor and clears
 /// `damaged`; found errors set `damaged` and keep the cursor, so the check that clears it
-/// re-reads the same data (D21). Returns the bucket read and the result.
+/// re-reads the same data. Returns the bucket read and the result.
 pub fn check(
     locations: &Locations,
     state: &StateDir,

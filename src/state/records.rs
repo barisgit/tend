@@ -111,14 +111,14 @@ pub struct TaskError {
     pub cause: String,
 }
 
-/// Destination-wide upkeep: prune, the rotating check and damage (D11, D21).
+/// Destination-wide upkeep: prune, the rotating check and damage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpkeepRecord {
     pub destination: String,
     pub prune: TaskRecord,
     pub check: TaskRecord,
     pub cursor: CheckCursor,
-    /// Set by a failed check; forget and prune stop until a check passes (D21).
+    /// Set by a failed check; forget and prune stop until a check passes.
     pub damaged: Option<Damaged>,
 }
 

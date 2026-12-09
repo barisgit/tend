@@ -1,4 +1,4 @@
-//! Repository upkeep: `forget`, `prune` and the rotating `check` (D11).
+//! Repository upkeep: `forget`, `prune` and the rotating `check`.
 
 use anyhow::Context as _;
 use serde::Deserialize;
@@ -31,7 +31,7 @@ pub enum TaskResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckResult {
     Passed,
-    /// restic found errors in the repository: the destination is damaged (D21).
+    /// restic found errors in the repository: the destination is damaged.
     Damaged {
         cause: String,
     },

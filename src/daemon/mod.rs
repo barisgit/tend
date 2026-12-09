@@ -1,6 +1,6 @@
-//! `tend daemon`: the resident scheduler launchd keeps alive (D19).
+//! `tend daemon`: the resident scheduler launchd keeps alive.
 //!
-//! Each pass re-reads config.star and state, decides per destination what is due (D9: by the
+//! Each pass re-reads config.star and state, decides per destination what is due (by the
 //! age of each destination's last success) and starts one worker process per destination
 //! with due work, so destinations never wait for each other and a stuck upload never stalls
 //! scheduling. A cleanup worker runs hourly and at once on low disk, beside the destinations'

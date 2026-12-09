@@ -1,8 +1,8 @@
-//! `config.star`: machine, destinations, backup sets and cleanup rules (D10).
+//! `config.star`: machine, destinations, backup sets and cleanup rules.
 //!
 //! `load` evaluates the file and returns a validated [`Config`] or every error found.
-//! `check` adds the environment warnings `tend check-config` reports (D17: secret problems
-//! are warnings).
+//! `check` adds the environment warnings `tend check-config` reports; root, secret and repository
+//! problems are warnings.
 
 mod builtins;
 mod check;
@@ -32,14 +32,14 @@ pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
 /// canonical.
 #[derive(Debug)]
 pub struct Config {
-    /// Identity passed to restic as `--host` (D12), never the OS hostname.
+    /// Identity passed to restic as `--host`, never the OS hostname.
     pub machine: String,
     pub destinations: Vec<Destination>,
     pub sets: Vec<BackupSet>,
     pub rules: Vec<Rule>,
 }
 
-/// One restic repository, how to unlock it, its backup interval and retention (D13, D11).
+/// One restic repository, how to unlock it, its backup interval and retention.
 #[derive(Debug, Clone)]
 pub struct Destination {
     pub name: String,
@@ -51,7 +51,7 @@ pub struct Destination {
     pub keep: Keep,
 }
 
-/// A secret reference, never the secret itself (D10).
+/// A secret reference, never the secret itself.
 #[derive(Debug, Clone)]
 pub enum Password {
     Keychain { service: String },
@@ -89,17 +89,17 @@ impl fmt::Debug for Rule {
     }
 }
 
-/// One artifact-table row (D16).
+/// One artifact-table row.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Artifact {
     pub name: String,
     pub dirs: Vec<String>,
     pub markers: Vec<String>,
-    /// Files the build tool writes inside the candidate; one must be present (D14).
+    /// Files the build tool writes inside the candidate; one must be present.
     pub signatures: Vec<String>,
 }
 
-/// A rule's consent to unattended deletion (D20).
+/// A rule's consent to unattended deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -281,7 +281,9 @@ impl<'a> Validator<'a> {
             monthly,
         };
         if problem.is_none() && keep.is_empty() {
-            problem = Some("keeps nothing; set at least one of within, daily, weekly, monthly (D11 rejects zero retention)".to_owned());
+            problem = Some(
+                "keeps nothing; set at least one of within, daily, weekly, monthly".to_owned(),
+            );
         }
         if let Some(problem) = problem {
             self.errors.push(Diagnostic::error(
@@ -362,7 +364,7 @@ impl<'a> Validator<'a> {
         let problem = if row.dirs.is_empty() {
             Some("needs at least one directory name in `dirs`")
         } else if row.signatures.is_empty() {
-            Some("needs a tool-written signature file in `signatures` (D14)")
+            Some("needs a tool-written signature file in `signatures`")
         } else if names.into_iter().any(|n| n.is_empty() || n.contains('/')) {
             Some("names in dirs, markers and signatures must be single path components")
         } else {

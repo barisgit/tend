@@ -1,4 +1,4 @@
-//! Cleanup (D6, D14, D20): rules find candidates, the engine decides and acts.
+//! Cleanup: rules find candidates, the engine decides and acts.
 //!
 //! A rule's scan finds artifact-table candidates, its optional Starlark `evaluate` (run in a
 //! limited child process, [`evaluate`]) narrows them to findings, and the engine gives each
@@ -37,9 +37,9 @@ use scan::Candidate;
 pub enum Verdict {
     /// Every check passes: a delete-mode rule would remove it.
     WouldDelete,
-    /// A backup holds it: only suggested in v1 (D14).
+    /// A backup holds it: only suggested in v1.
     SuggestCovered,
-    /// No tool-written signature inside: only suggested (D14).
+    /// No tool-written signature inside: only suggested.
     SuggestNoSignature,
     Blocked {
         guard: Guard,

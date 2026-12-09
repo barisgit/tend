@@ -1,11 +1,10 @@
-# Agent Contract
+# tend
 
 ## Orientation
 
 tend is a personal macOS tool for restic backups, cleanup of rebuildable clutter and repository
-upkeep. Settled decisions live in [`docs/design.md`](docs/design.md) (D1-D35); read it before
-changing behavior. The fuller proposal on branch `design/proposal` (`docs/proposed-design.md`)
-is provisional guidance only; its section 17 lists defects to avoid.
+upkeep. [`docs/design.md`](docs/design.md) holds how it works and why; read it before changing
+behavior.
 
 ## Commands
 
@@ -35,24 +34,14 @@ is provisional guidance only; its section 17 lists defects to avoid.
 
 ## Rust conventions
 
-- Edition 2024, latest stable toolchain, one binary crate. `unsafe_code` is denied; the one
-  expectation is in `src/config/store.rs`, where starlark's `ProvidesStaticType` derive emits an
-  unsafe impl.
-- Clippy checks pedantic lints, function length (80 lines) and cognitive complexity (15) with
-  warnings denied. Suppress only with a rule-specific `#[expect(lint, reason = "...")]`; `#[allow]`
-  fails the gate. `scripts/check-quality-baseline.sh` holds file length at 600 lines and caps
-  length/complexity expectations at the count in `quality-baseline.tsv` (zero); the baseline may
-  only shrink.
+- Suppress a lint only with a rule-specific `#[expect(lint, reason = "...")]`; `#[allow]` fails
+  the gate. Length/complexity expectations in `quality-baseline.tsv` may only shrink.
 - Modules: a folder is one concept with parts; a file is one cohesive responsibility named by
   domain concept, never `utils`, `helpers` or `types`. `mod.rs` holds module docs, `mod`
   declarations, re-exports and the module's small interface.
-- Errors: `anyhow` with context at command level; typed enums where a caller branches
-  (restic outcomes, diagnostics, verdicts).
-- Tests sit at contracts: module interfaces (walk, exclude file, config, restic outcome) and the
-  CLI. `tests/cli/` drives the binary against a real restic repository. No tests that mirror the
-  implementation.
-- Every dependency in `Cargo.toml` names the need it serves. `starlark` is pinned exactly: its API
-  is unstable.
+- Errors: `anyhow` with context at command level; typed enums where a caller branches.
+- Tests sit at contracts: module interfaces and the CLI. No tests that mirror the implementation.
+- Every dependency in `Cargo.toml` names the need it serves.
 
 ## Limits
 

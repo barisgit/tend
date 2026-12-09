@@ -1,7 +1,7 @@
 //! Evaluates `config.star` with tend's builtins into raw declarations.
 //!
 //! Rules get no filesystem, process or network access: the globals hold only pure Starlark
-//! extensions and tend's declaration builtins (D6). Paths stay unexpanded strings here;
+//! extensions and tend's declaration builtins. Paths stay unexpanded strings here;
 //! `config::load` resolves and validates them.
 
 use std::time::{Duration, Instant};

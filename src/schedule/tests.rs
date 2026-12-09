@@ -229,7 +229,7 @@ fn repeated_failures_damage_and_overdue_need_the_user() {
     );
     let later = plan(&dest, &[fine], &damaged, t0() + HOUR * 24 * 8);
     assert_eq!(later.backups, ["code"], "backups continue while damaged");
-    assert!(!later.prune, "prune stops while damaged (D21)");
+    assert!(!later.prune, "prune stops while damaged");
     assert!(later.check, "the check that can clear it still runs");
 }
 

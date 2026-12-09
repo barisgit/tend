@@ -127,7 +127,7 @@ fn exclude_lines_and_gitignore_never_reach_inside_a_kept_dot_git() {
     let dir = tempfile::tempdir().unwrap();
     let root = fixture(dir.path());
     let report = walk(&root, &["objects/", "*"]);
-    // `*` drops every top-level entry except .git, which no line can exclude (D5).
+    // `*` drops every top-level entry except .git, which no line can exclude.
     assert!(
         report
             .excluded

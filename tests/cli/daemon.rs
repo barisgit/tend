@@ -76,7 +76,7 @@ fn settled(sandbox: &Sandbox, status: &Value) -> bool {
         && sandbox.read("notifications").contains("overdue")
 }
 
-/// D21 end to end: losing a data pack marks the destination damaged and pauses forget; the
+/// Damage end to end: losing a data pack marks the destination damaged and pauses forget; the
 /// repair the alert names (index repair, a backup that stores the data again) and a passing
 /// check clear it.
 #[test]

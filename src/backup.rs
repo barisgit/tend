@@ -1,5 +1,5 @@
 //! One backup of a set to one destination: a fresh walk, the exact exclude file, one
-//! `restic backup` (D13, D15), the record, then `restic forget` after a complete run (D11).
+//! `restic backup`, the record, then `restic forget` after a complete run.
 //!
 //! Each destination walks afresh because its backup may start long after another
 //! destination's: a walk made before a six-hour upload would miss what changed meanwhile.

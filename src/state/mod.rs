@@ -10,7 +10,7 @@
 //!
 //! Every destination's backups and upkeep run under its one lock, so restic's exclusive
 //! `prune` and `check` never overlap a backup there, while destinations never wait for each
-//! other (D9). Every write is temp file, fsync, rename; readers take no lock.
+//! other. Every write is temp file, fsync, rename; readers take no lock.
 
 mod records;
 

@@ -1,4 +1,4 @@
-//! The fixed power gate (D17: power only, not configurable): no new scheduled work on battery
+//! The fixed power gate (power only, not configurable): no new scheduled work on battery
 //! below [`MIN_BATTERY_PERCENT`]. Work already running continues.
 
 /// Below this charge on battery, scheduled work waits for the charger.

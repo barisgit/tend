@@ -23,7 +23,7 @@ pub struct Candidate {
     /// The directory holding the row's markers.
     pub project: PathBuf,
     pub artifact: String,
-    /// The tool-written signature found inside, if any (D14).
+    /// The tool-written signature found inside, if any.
     pub signature: Option<String>,
     pub measure: Measure,
 }

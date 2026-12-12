@@ -88,6 +88,8 @@ impl<'a> Restic<'a> {
         let status = self
             .command()
             .arg("init")
+            // restic's notes are diagnostics; tend's stdout carries only its own result.
+            .stdout(std::io::stderr())
             .status()
             .context("cannot run restic")?;
         if !status.success() {

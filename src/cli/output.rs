@@ -67,6 +67,11 @@ pub fn paint(style: Style, text: impl Display) -> String {
     styled(STDOUT_COLOR.load(Ordering::Relaxed), style, text)
 }
 
+/// [`paint`] for text written to stderr, coloured by stderr's own setting.
+pub fn paint_err(style: Style, text: impl Display) -> String {
+    styled(STDERR_COLOR.load(Ordering::Relaxed), style, text)
+}
+
 fn styled(color: bool, style: Style, text: impl Display) -> String {
     if color {
         format!("{style}{text}{style:#}")

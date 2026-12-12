@@ -306,7 +306,7 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
         output::bytes(walk.excluded_bytes())
     );
     for error in &walk.errors {
-        eprintln!("  {}: {error}", paint(WARN, "warning"));
+        eprintln!("  {}: {error}", output::paint_err(WARN, "warning"));
     }
     let attempt = &result.attempt;
     let seconds = (attempt.finished.as_millisecond() - attempt.started.as_millisecond()) / 1000;

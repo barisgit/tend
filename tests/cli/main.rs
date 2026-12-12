@@ -215,11 +215,14 @@ fn clean_text_lists_what_acts_and_folds_suggestions_into_one_line() {
     cargo_project(&work.join("tracked"), true);
     git(&work.join("tracked"), &["init", "-q"]);
     git(&work.join("tracked"), &["add", "-f", "target/debug/app"]);
-    for name in ["small", "large"] {
+    for name in ["a-small", "z-large"] {
         cargo_project(&work.join(name), false);
     }
-    write(&work.join("large/target/debug/more"), &"x".repeat(100_000));
-    for name in ["idle", "tracked", "small", "large"] {
+    write(
+        &work.join("z-large/target/debug/more"),
+        &"x".repeat(100_000),
+    );
+    for name in ["idle", "tracked", "a-small", "z-large"] {
         backdate(&work.join(name).join("target"));
     }
     sandbox.config(&format!(
@@ -237,7 +240,7 @@ fn clean_text_lists_what_acts_and_folds_suggestions_into_one_line() {
     let compact = text(&["clean", "--dry-run"]);
     assert!(compact.contains(&target("idle")), "{compact}");
     assert!(compact.contains(&target("tracked")), "{compact}");
-    assert!(!compact.contains(&target("small")), "{compact}");
+    assert!(!compact.contains(&target("a-small")), "{compact}");
     let folded: Vec<&str> = compact
         .lines()
         .filter(|l| l.starts_with("suggest:no-signature"))
@@ -245,12 +248,12 @@ fn clean_text_lists_what_acts_and_folds_suggestions_into_one_line() {
     assert_eq!(folded.len(), 1, "{compact}");
     assert!(folded[0].contains(" 2 "), "{compact}");
     assert!(
-        folded[0].ends_with(&format!("largest {}", target("large"))),
+        folded[0].ends_with(&format!("largest {}", target("z-large"))),
         "{compact}"
     );
 
     let all = text(&["clean", "--dry-run", "--all"]);
-    for name in ["idle", "tracked", "small", "large"] {
+    for name in ["idle", "tracked", "a-small", "z-large"] {
         assert!(all.contains(&target(name)), "{name}: {all}");
     }
     let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);

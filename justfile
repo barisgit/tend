@@ -36,3 +36,9 @@ fmt:
 # Build and run tend with arguments, e.g. `just run status`
 run *args:
     cargo run --quiet -- {{args}}
+
+# Build release, replace ~/.local/bin/tend and restart the daemon if it is loaded (your machine only)
+install:
+    cargo build --locked --release
+    install -m 755 target/release/tend ~/.local/bin/tend
+    if launchctl print gui/$(id -u)/tend.daemon >/dev/null 2>&1; then launchctl kickstart -k gui/$(id -u)/tend.daemon && echo "daemon restarted"; fi

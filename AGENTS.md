@@ -15,6 +15,7 @@ behavior.
 | `just lint` | The pre-commit gate: formatting, Clippy, quality baseline |
 | `just test` | All tests, including the end-to-end test against a real restic repository |
 | `just run <args>` | Runs `tend` from source |
+| `just install` | Yours, not an agent's: builds release, replaces `~/.local/bin/tend`, restarts a loaded daemon |
 
 ## Layout
 

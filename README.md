@@ -133,11 +133,10 @@ macOS grants Full Disk Access per binary path, so the binary lives at a fixed pa
 replace it there.
 
 ```sh
-cargo build --release
-install -m 755 target/release/tend ~/.local/bin/tend   # then grant it Full Disk Access
+just install                                           # then grant ~/.local/bin/tend Full Disk Access
 tend agent print > ~/Library/LaunchAgents/tend.daemon.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/tend.daemon.plist
-launchctl kickstart -k gui/$(id -u)/tend.daemon        # after each rebuild
+just install                                           # after each change: rebuild, replace, restart
 tail -f ~/Library/Logs/tend.log
 launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
 ```

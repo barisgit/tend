@@ -187,5 +187,5 @@ pub(super) fn read_ignore_file(base: &Path, path: &Path) -> Result<Gitignore, St
 }
 
 fn source(from: Option<&Path>) -> PathBuf {
-    from.map(Path::to_path_buf).unwrap_or_default()
+    from.map_or_default(Path::to_path_buf)
 }

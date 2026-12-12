@@ -258,14 +258,12 @@ impl Quarantine {
 
     /// Entries in the quarantine directory, by name.
     pub fn entries(&self) -> Vec<String> {
-        fs::read_dir(&self.dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        fs::read_dir(&self.dir).map_or_default(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
     }
 
     /// Intents whose last event is the intent itself or a partial removal.

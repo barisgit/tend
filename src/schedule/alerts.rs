@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use super::due;
 use crate::config::{Config, Destination};
+use crate::restic::Outcome;
 use crate::state::{PairRecord, StateDir, TaskRecord, UpkeepRecord};
 
 /// An alert is delivered again after this long while its condition lasts.
@@ -168,6 +169,12 @@ fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> 
         alerts.push(alert);
     }
     if let Some(age) = due::overdue(pair, destination.every, now) {
+        // A complete last attempt explains nothing (the daemon was not running); say only why
+        // the last attempt fell short.
+        let last = match &pair.last_attempt {
+            Some(a) if a.outcome == Outcome::Complete => String::new(),
+            _ => format!(" Last attempt: {cause}."),
+        };
         let since = if pair.last_complete.is_some() {
             format!("for {}h", age.as_hours())
         } else {
@@ -177,7 +184,7 @@ fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> 
             AlertKind::Overdue,
             &scope,
             format!(
-                "No complete backup of {} to {} {since}. Last attempt: {cause}. See: tend status",
+                "No complete backup of {} to {} {since}.{last} See: tend status",
                 pair.set, pair.destination
             ),
         ));

@@ -227,6 +227,16 @@ fn repeated_failures_damage_and_overdue_need_the_user() {
         "{}",
         alert.message
     );
+    let idle = &alerts(
+        &[records(&dest, std::slice::from_ref(&fine), &upkeep)],
+        t0() + HOUR * 49,
+    )[0];
+    assert_eq!(idle.kind, AlertKind::Overdue);
+    assert!(
+        !idle.message.contains("Last attempt"),
+        "a complete last attempt explains nothing: {}",
+        idle.message
+    );
     let later = plan(&dest, &[fine], &damaged, t0() + HOUR * 24 * 8);
     assert_eq!(later.backups, ["code"], "backups continue while damaged");
     assert!(!later.prune, "prune stops while damaged");

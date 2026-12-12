@@ -7,20 +7,34 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, bail};
+use serde::Serialize;
 
-use super::output;
+use super::output::{self, BAD, GOOD, WARN, paint};
 use crate::backup::{self, Activity, Control, PairResult};
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
 use crate::restic::{Outcome, Repository, Restic, TaskResult};
-use crate::state::{LockError, StateDir};
+use crate::state::{Attempt, LockError, StateDir};
 
 /// Exit code when a destination was skipped because another tend process held it.
 pub const BUSY: u8 = 75;
 /// Problems printed per incomplete attempt; the rest are counted.
 const PROBLEMS_SHOWN: usize = 5;
 
-pub fn init(config: &Config, locations: &Locations, name: &str) -> anyhow::Result<ExitCode> {
+#[derive(Serialize)]
+struct Initialised<'a> {
+    destination: &'a str,
+    repository: &'a std::path::Path,
+    /// False when the repository already existed.
+    created: bool,
+}
+
+pub fn init(
+    config: &Config,
+    locations: &Locations,
+    name: &str,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
     let destination = config
         .destination(name)
         .with_context(|| format!("no destination named {name}"))?;
@@ -31,13 +45,122 @@ pub fn init(config: &Config, locations: &Locations, name: &str) -> anyhow::Resul
             destination.repo
         );
     };
-    if path.join("config").exists() {
-        println!("{name}: already initialised at {}", path.display());
-        return Ok(ExitCode::SUCCESS);
+    let created = !path.join("config").exists();
+    if created {
+        Restic::new(destination, locations).init()?;
     }
-    Restic::new(destination, locations).init()?;
-    println!("{name}: initialised {}", path.display());
+    if json {
+        let data = Initialised {
+            destination: name,
+            repository: &path,
+            created,
+        };
+        output::print_json("init", true, &[], data);
+    } else if created {
+        println!("{name}: {} {}", paint(GOOD, "initialised"), path.display());
+    } else {
+        println!("{name}: already initialised at {}", path.display());
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `tend backup --json`: what each (set, destination) did, and what was skipped.
+#[derive(Serialize, Default)]
+struct Report<'a> {
+    results: Vec<PairReport<'a>>,
+    skipped: Vec<Skipped<'a>>,
+}
+
+#[derive(Serialize)]
+struct PairReport<'a> {
+    set: &'a str,
+    destination: &'a str,
+    walk: WalkSummary,
+    attempt: Attempt,
+    /// `None` when forget did not run because the backup was not complete.
+    forget: Option<ForgetReport>,
+}
+
+#[derive(Serialize)]
+struct WalkSummary {
+    entries: u64,
+    seconds: f64,
+    repositories: usize,
+    excluded_count: usize,
+    excluded_bytes: u64,
+    errors: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ForgetReport {
+    /// `done`, `failed`, `interrupted`, or `paused` while the destination is damaged.
+    result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Skipped<'a> {
+    set: &'a str,
+    destination: &'a str,
+    reason: String,
+}
+
+impl<'a> Report<'a> {
+    /// Records a skipped pair and says so on stderr.
+    fn skip(&mut self, set: &'a str, destination: &'a str, reason: String) {
+        eprintln!("{set} -> {destination}: skipped, {reason}");
+        self.skipped.push(Skipped {
+            set,
+            destination,
+            reason,
+        });
+    }
+}
+
+impl<'a> PairReport<'a> {
+    fn new(set: &'a str, destination: &'a str, result: PairResult) -> Self {
+        let walk = &result.walk;
+        let forget = match result.forget {
+            Some(TaskResult::Done { removed }) => Some(ForgetReport {
+                result: "done",
+                removed: Some(removed),
+                cause: None,
+            }),
+            Some(TaskResult::Failed { cause, .. }) => Some(ForgetReport {
+                result: "failed",
+                removed: None,
+                cause: Some(cause),
+            }),
+            Some(TaskResult::Interrupted) => Some(ForgetReport {
+                result: "interrupted",
+                removed: None,
+                cause: None,
+            }),
+            None if result.attempt.outcome == Outcome::Complete => Some(ForgetReport {
+                result: "paused",
+                removed: None,
+                cause: None,
+            }),
+            None => None,
+        };
+        Self {
+            set,
+            destination,
+            walk: WalkSummary {
+                entries: walk.entries,
+                seconds: walk.duration.as_secs_f64(),
+                repositories: walk.repositories,
+                excluded_count: walk.excluded.len(),
+                excluded_bytes: walk.excluded_bytes(),
+                errors: walk.errors.clone(),
+            },
+            attempt: result.attempt,
+            forget,
+        }
+    }
 }
 
 pub fn run(
@@ -46,6 +169,7 @@ pub fn run(
     state: &StateDir,
     set: Option<&str>,
     dest: Option<&str>,
+    json: bool,
 ) -> anyhow::Result<ExitCode> {
     let sets = select_sets(config, set)?;
     if let Some(dest) = dest
@@ -59,8 +183,8 @@ pub fn run(
     let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&caught))
         .context("cannot install the Ctrl-C handler")?;
     let mut worst = Outcome::Complete;
-    let mut ran = false;
     let mut busy = false;
+    let mut report = Report::default();
     'sets: for set in sets {
         let destinations: Vec<&Destination> = set
             .to
@@ -69,19 +193,16 @@ pub fn run(
             .filter_map(|name| config.destination(name))
             .collect();
         if destinations.is_empty() {
-            eprintln!(
-                "{}: skipped, it does not back up to {}",
-                set.name,
-                dest.unwrap_or("?")
-            );
+            let dest = dest.unwrap_or("?");
+            report.skip(&set.name, dest, format!("it does not back up to {dest}"));
             continue;
         }
         for destination in destinations {
             let lock = match state.lock_destination(&destination.name) {
                 Ok(lock) => lock,
                 Err(error @ LockError::Busy(_)) => {
-                    eprintln!("{} -> {}: skipped, {error}", set.name, destination.name);
                     busy = true;
+                    report.skip(&set.name, &destination.name, error.to_string());
                     continue;
                 }
                 Err(LockError::Io(e)) => return Err(e),
@@ -98,17 +219,29 @@ pub fn run(
                 on_activity: &mut progress,
             };
             let result = backup::run(config, locations, state, &lock, set, destination, control)?;
-            print_result(set, &destination.name, &result);
-            ran = true;
+            if std::io::stderr().is_terminal() {
+                // Clears the progress line.
+                eprint!("\r\x1b[K");
+            }
+            if !json {
+                print_result(set, &destination.name, &result);
+            }
             worst = worse(worst, result.attempt.outcome);
+            report
+                .results
+                .push(PairReport::new(&set.name, &destination.name, result));
             if worst == Outcome::Interrupted {
                 break 'sets;
             }
         }
     }
     signal_hook::low_level::unregister(signal);
-    if !ran && !busy {
+    if report.results.is_empty() && !busy {
         bail!("nothing was backed up: no selected set backs up to the selected destination");
+    }
+    if json {
+        let ok = worst == Outcome::Complete && !busy;
+        output::print_json("backup", ok, &[], &report);
     }
     Ok(match worst {
         Outcome::Complete if busy => ExitCode::from(BUSY),
@@ -162,9 +295,6 @@ fn progress_printer(dest: &str) -> impl FnMut(Activity) {
 }
 
 fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
-    if std::io::stderr().is_terminal() {
-        eprint!("\r\x1b[K");
-    }
     let walk = &result.walk;
     println!(
         "{}: walked {} entries in {:.1}s ({} repositories); excluded {} paths, {}",
@@ -176,14 +306,19 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
         output::bytes(walk.excluded_bytes())
     );
     for error in &walk.errors {
-        eprintln!("  warning: {error}");
+        eprintln!("  {}: {error}", paint(WARN, "warning"));
     }
     let attempt = &result.attempt;
     let seconds = (attempt.finished.as_millisecond() - attempt.started.as_millisecond()) / 1000;
+    let style = match attempt.outcome {
+        Outcome::Complete => GOOD,
+        Outcome::Incomplete | Outcome::Interrupted => WARN,
+        Outcome::Failed => BAD,
+    };
     let mut line = format!(
         "{} -> {destination}: {}",
         set.name,
-        attempt.outcome.as_str()
+        paint(style, attempt.outcome.as_str())
     );
     if let Some(summary) = &attempt.summary {
         let _ = write!(
@@ -218,7 +353,9 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
         Some(TaskResult::Done { removed }) => {
             println!("  forget: removed {removed} snapshot(s) beyond the retention policy");
         }
-        Some(TaskResult::Failed { cause, .. }) => println!("  forget failed: {cause}"),
+        Some(TaskResult::Failed { cause, .. }) => {
+            println!("  forget {}: {cause}", paint(BAD, "failed"));
+        }
         Some(TaskResult::Interrupted) => println!("  forget interrupted"),
         None if attempt.outcome == Outcome::Complete => {
             println!("  forget: paused while {destination} is damaged (tend status)");

@@ -1,5 +1,12 @@
-//! Human tables, sizes and ages, and the `--json` envelope shared by every command.
+//! Human tables, sizes, ages and colours, and the `--json` envelope shared by every command.
+//!
+//! Colour only repeats what the words say. [`paint`] adds it only when stdout takes it: a
+//! terminal without `NO_COLOR`, or `--color always`.
 
+use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anstyle::{AnsiColor, Style};
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -32,6 +39,56 @@ pub fn print_json(command: &str, ok: bool, diagnostics: &[Diagnostic], data: imp
     }
 }
 
+/// Done and healthy: ok, removed, passed.
+pub const GOOD: Style = AnsiColor::Green.on_default();
+/// Needs a look or acts next: overdue, would-delete, incomplete.
+pub const WARN: Style = AnsiColor::Yellow.on_default();
+/// Failing, damaged, blocked.
+pub const BAD: Style = AnsiColor::Red.on_default();
+/// Secondary: suggestions and hints.
+pub const MUTED: Style = Style::new().dimmed();
+pub const HEADING: Style = Style::new().bold();
+
+static STDOUT_COLOR: AtomicBool = AtomicBool::new(false);
+static STDERR_COLOR: AtomicBool = AtomicBool::new(false);
+
+/// Decides colour for stdout, stderr and clap's help from `--color` and the environment.
+pub fn set_color(choice: anstream::ColorChoice) {
+    choice.write_global();
+    let takes = |choice| choice != anstream::ColorChoice::Never;
+    let stdout = anstream::AutoStream::choice(&std::io::stdout());
+    let stderr = anstream::AutoStream::choice(&std::io::stderr());
+    STDOUT_COLOR.store(takes(stdout), Ordering::Relaxed);
+    STDERR_COLOR.store(takes(stderr), Ordering::Relaxed);
+}
+
+/// `text` in `style` for stdout; plain when stdout takes no colour.
+pub fn paint(style: Style, text: impl Display) -> String {
+    styled(STDOUT_COLOR.load(Ordering::Relaxed), style, text)
+}
+
+fn styled(color: bool, style: Style, text: impl Display) -> String {
+    if color {
+        format!("{style}{text}{style:#}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// `error: <message>` on stderr.
+pub fn error(message: impl Display) {
+    let color = STDERR_COLOR.load(Ordering::Relaxed);
+    eprintln!("{}: {message}", styled(color, BAD.bold(), "error"));
+}
+
+/// Terminal columns `text` takes, without escape codes.
+fn width(text: &str) -> usize {
+    anstream::adapter::strip_str(text)
+        .to_string()
+        .chars()
+        .count()
+}
+
 /// Binary-prefixed size: `512 B`, `1.5 KiB`, `3.2 GiB`.
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -60,7 +117,8 @@ pub fn age(at: Timestamp, now: Timestamp) -> String {
     }
 }
 
-/// A left-aligned text table; columns listed in `right` are right-aligned.
+/// A left-aligned text table with a bold header; columns listed in `right` are right-aligned.
+/// Cells may be painted.
 pub struct Table {
     headers: Vec<&'static str>,
     right: Vec<usize>,
@@ -81,12 +139,12 @@ impl Table {
     }
 
     pub fn render(&self) -> String {
-        let header: Vec<String> = self.headers.iter().map(|h| (*h).to_owned()).collect();
+        let header: Vec<String> = self.headers.iter().map(|h| paint(HEADING, h)).collect();
         let widths: Vec<usize> = (0..self.headers.len())
             .map(|i| {
                 std::iter::once(&header)
                     .chain(&self.rows)
-                    .map(|r| r.get(i).map_or(0, |c| c.chars().count()))
+                    .map(|r| r.get(i).map_or(0, |c| width(c)))
                     .max()
                     .unwrap_or(0)
             })
@@ -97,10 +155,11 @@ impl Table {
                 .iter()
                 .enumerate()
                 .map(|(i, cell)| {
+                    let pad = " ".repeat(widths[i] - width(cell));
                     if self.right.contains(&i) {
-                        format!("{cell:>width$}", width = widths[i])
+                        format!("{pad}{cell}")
                     } else {
-                        format!("{cell:<width$}", width = widths[i])
+                        format!("{cell}{pad}")
                     }
                 })
                 .collect();
@@ -120,5 +179,14 @@ mod tests {
         assert_eq!(bytes(512), "512 B");
         assert_eq!(bytes(1536), "1.5 KiB");
         assert_eq!(bytes(3 * 1024 * 1024 * 1024 + 200 * 1024 * 1024), "3.1 GiB");
+    }
+
+    #[test]
+    fn painted_cells_align_by_their_text() {
+        let mut table = Table::new(vec!["A", "B"], vec![]);
+        table.row(vec![styled(true, BAD, "red"), "x".to_owned()]);
+        table.row(vec!["plain".to_owned(), "y".to_owned()]);
+        let plain = anstream::adapter::strip_str(&table.render()).to_string();
+        assert_eq!(plain, "A      B\nred    x\nplain  y\n");
     }
 }

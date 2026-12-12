@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
-use super::output::{self, Table};
+use super::output::{self, BAD, GOOD, HEADING, Table, WARN, paint};
 use crate::config::Config;
 use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, Outcome};
@@ -125,9 +125,9 @@ pub fn run(
         print_destinations(&status, now);
         print_cleanup(status.cleanup.as_ref(), now);
         if !status.needs_you.is_empty() {
-            println!("\nneeds you:");
+            println!("\n{}", paint(HEADING, "needs you:"));
             for alert in &status.needs_you {
-                println!("  {}: {}", alert.kind.as_str(), alert.message);
+                println!("  {}: {}", paint(BAD, alert.kind.as_str()), alert.message);
             }
         }
         if excluded {
@@ -145,12 +145,19 @@ fn print_daemon(daemon: &DaemonStatus, now: Timestamp) {
         .map_or_else(|| "never".to_owned(), |at| output::age(at, now));
     if daemon.running {
         let pid = daemon.record.as_ref().map_or(0, |r| r.pid);
-        println!("daemon: running (pid {pid}), last pass {last}");
+        println!(
+            "daemon: {} (pid {pid}), last pass {last}",
+            paint(GOOD, "running")
+        );
     } else {
-        println!("daemon: not running, last pass {last}");
+        println!("daemon: {}, last pass {last}", paint(WARN, "not running"));
     }
     if let Some(blocked) = daemon.record.as_ref().and_then(|r| r.blocked.as_deref()) {
-        println!("  blocked: {}", blocked.lines().next().unwrap_or_default());
+        println!(
+            "  {}: {}",
+            paint(BAD, "blocked"),
+            blocked.lines().next().unwrap_or_default()
+        );
     }
 }
 
@@ -177,7 +184,7 @@ fn print_pairs(status: &Status, now: Timestamp) {
             .and_then(|s| s.walk.as_ref());
         let mut state = pair_state(record);
         if pair.overdue {
-            state.push_str(", overdue");
+            state.push_str(&paint(WARN, ", overdue"));
         }
         table.row(vec![
             record.set.clone(),
@@ -244,11 +251,10 @@ fn print_destinations(status: &Status, now: Timestamp) {
             dest.name.clone(),
             interval(SignedDuration::from_secs(dest.every_seconds)),
             if upkeep.damaged.is_some() {
-                "damaged"
+                paint(BAD, "damaged")
             } else {
-                "ok"
-            }
-            .to_owned(),
+                paint(GOOD, "ok")
+            },
             task_age(&upkeep.prune, now),
             next(dest.next_prune, dest.prune_hold, now),
             check,
@@ -275,7 +281,8 @@ fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
     );
     for (rule, failure) in &record.rule_failures {
         println!(
-            "  rule {rule} failed ({} pass(es) in a row): {}",
+            "  rule {rule} {} ({} pass(es) in a row): {}",
+            paint(BAD, "failed"),
             failure.passes,
             failure.error.lines().next().unwrap_or_default()
         );
@@ -288,22 +295,22 @@ fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
     }
 }
 
-/// `ok`, `incomplete`, `interrupted`, `failed: <kind> (n)` or `never run`.
+/// `ok`, `incomplete`, `interrupted`, `failed: <kind> (n)` or `never run`, painted.
 fn pair_state(record: &PairRecord) -> String {
     let Some(attempt) = &record.last_attempt else {
-        return "never run".to_owned();
+        return paint(WARN, "never run");
     };
     match attempt.outcome {
-        Outcome::Complete => "ok".to_owned(),
+        Outcome::Complete => paint(GOOD, "ok"),
         Outcome::Failed => {
             let kind = attempt.failure.map_or("error", |f| f.as_str());
             if record.retry.failures > 0 {
-                format!("failed: {kind} ({}x)", record.retry.failures)
+                paint(BAD, format!("failed: {kind} ({}x)", record.retry.failures))
             } else {
-                format!("waiting: {kind}")
+                paint(WARN, format!("waiting: {kind}"))
             }
         }
-        outcome => outcome.as_str().to_owned(),
+        outcome => paint(WARN, outcome.as_str()),
     }
 }
 
@@ -347,7 +354,7 @@ fn print_excluded(status: &Status, locations: &Locations) {
         let Some(walk) = &set.walk else { continue };
         println!(
             "\n{}: largest of {} excluded paths ({}), walked {}",
-            set.name,
+            paint(HEADING, &set.name),
             walk.excluded_count,
             output::bytes(walk.excluded_bytes),
             output::age(walk.walked_at, Timestamp::now())
@@ -366,7 +373,7 @@ fn print_excluded(status: &Status, locations: &Locations) {
         }
         print!("{}", table.render());
         for error in &walk.errors {
-            println!("  warning: {error}");
+            println!("  {}: {error}", paint(WARN, "warning"));
         }
         if !walk.unnameable.is_empty() {
             println!(

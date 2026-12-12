@@ -3,20 +3,41 @@
 use std::process::ExitCode;
 
 use anyhow::Context as _;
+use serde::Serialize;
 
 use super::backup::BUSY;
+use super::output::{self, BAD, GOOD, WARN, paint};
 use crate::config::Config;
 use crate::locations::Locations;
-use crate::restic::{CHECK_BUCKETS, CheckResult};
+use crate::restic::{CHECK_BUCKETS, CheckResult, Failure};
 use crate::schedule;
-use crate::state::{LockError, StateDir};
+use crate::state::{CheckCursor, LockError, StateDir};
 use crate::upkeep;
+
+#[derive(Serialize)]
+struct Data<'a> {
+    destination: &'a str,
+    /// The data bucket this check read, 1..=20.
+    bucket: u32,
+    /// `passed`, `damaged`, `failed` (could not run) or `interrupted`.
+    result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'a str>,
+    /// What the next check reads.
+    next: CheckCursor,
+    /// The repair commands, for `damaged`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repair: Option<String>,
+}
 
 pub fn run(
     config: &Config,
     locations: &Locations,
     state: &StateDir,
     name: &str,
+    json: bool,
 ) -> anyhow::Result<ExitCode> {
     let destination = config
         .destination(name)
@@ -31,30 +52,60 @@ pub fn run(
     };
     let (bucket, result) = upkeep::check(locations, state, &lock, destination, &mut || {})?;
     let cursor = state.upkeep(name)?.cursor;
-    let next = format!(
-        "next: bucket {}/{CHECK_BUCKETS}, cycle {}",
-        cursor.bucket, cursor.cycle
-    );
-    Ok(match result {
-        CheckResult::Passed => {
-            println!(
-                "{name}: check passed (structure and bucket {bucket}/{CHECK_BUCKETS}); {next}"
-            );
-            ExitCode::SUCCESS
-        }
+    let mut data = Data {
+        destination: name,
+        bucket,
+        result: "passed",
+        failure: None,
+        cause: None,
+        next: cursor,
+        repair: None,
+    };
+    let code = match &result {
+        CheckResult::Passed => ExitCode::SUCCESS,
         CheckResult::Damaged { cause } => {
-            println!("{name}: damaged: {cause}");
-            println!("  forget and prune are paused");
-            println!("  {}", schedule::repair_steps(destination));
+            data.result = "damaged";
+            data.cause = Some(cause);
+            data.repair = Some(schedule::repair_steps(destination));
             ExitCode::FAILURE
         }
-        CheckResult::Failed { cause, .. } => {
-            println!("{name}: check could not run: {cause}");
+        CheckResult::Failed { failure, cause } => {
+            data.result = "failed";
+            data.failure = Some(*failure);
+            data.cause = Some(cause);
             ExitCode::FAILURE
         }
         CheckResult::Interrupted => {
-            println!("{name}: check interrupted");
+            data.result = "interrupted";
             ExitCode::from(130)
         }
-    })
+    };
+    if json {
+        output::print_json("check", result == CheckResult::Passed, &[], &data);
+    } else {
+        print(&data, &result);
+    }
+    Ok(code)
+}
+
+fn print(data: &Data, result: &CheckResult) {
+    let name = data.destination;
+    match result {
+        CheckResult::Passed => println!(
+            "{name}: check {} (structure and bucket {}/{CHECK_BUCKETS}); next: bucket {}/{CHECK_BUCKETS}, cycle {}",
+            paint(GOOD, "passed"),
+            data.bucket,
+            data.next.bucket,
+            data.next.cycle
+        ),
+        CheckResult::Damaged { cause } => {
+            println!("{name}: {}: {cause}", paint(BAD, "damaged"));
+            println!("  forget and prune are paused");
+            println!("  {}", data.repair.as_deref().unwrap_or_default());
+        }
+        CheckResult::Failed { cause, .. } => {
+            println!("{name}: check {}: {cause}", paint(BAD, "could not run"));
+        }
+        CheckResult::Interrupted => println!("{name}: check {}", paint(WARN, "interrupted")),
+    }
 }

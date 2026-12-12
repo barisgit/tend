@@ -16,9 +16,11 @@ would-delete findings, by hand or hourly from the daemon. Design and its reasons
 | `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
-| `tend clean [--dry-run] [--rule NAME]` | Plans cleanup (every candidate with the engine's verdict and size), then removes the would-delete findings of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
+| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
 
-Every command takes `--config PATH`; `check-config`, `status` and `clean` take `--json`.
+Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
+`NO_COLOR`); every command that reports a result takes `--json`, which prints only the envelope
+on stdout. `tend` alone prints the help.
 
 ## Try it
 

@@ -9,6 +9,10 @@ publish = false
 [dependencies]
 # CLI parsing and help generated from one definition per command.
 clap = { version = "4.6", features = ["derive"] }
+# Colour in human output and help: styles, and streams that drop them for pipes, NO_COLOR and
+# `--color never` (both already come with clap).
+anstyle = "1"
+anstream = "1"
 # Error context at command level.
 anyhow = "1"
 # config.star and cleanup rules; pinned exactly because its API is unstable.

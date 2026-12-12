@@ -13,50 +13,94 @@ mod daemon;
 pub(crate) mod output;
 mod status;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use anstyle::AnsiColor;
+use clap::builder::Styles;
+use clap::{ColorChoice, CommandFactory as _, Parser, Subcommand};
 
 use crate::config::{self, Config};
 use crate::locations::Locations;
 use crate::state::StateDir;
 
+/// Help in cargo's colours.
+const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Green.on_default().bold())
+    .usage(AnsiColor::Green.on_default().bold())
+    .literal(AnsiColor::Cyan.on_default().bold())
+    .placeholder(AnsiColor::Cyan.on_default())
+    .error(AnsiColor::Red.on_default().bold())
+    .valid(AnsiColor::Cyan.on_default().bold())
+    .invalid(AnsiColor::Yellow.on_default().bold());
+
 /// Back up, inspect and clean the roots described in config.star.
 #[derive(Parser)]
 #[command(
     version,
-    after_help = "Config: ~/.config/tend/config.star (see examples/config.star). \
-                  State: ~/.local/state/tend/.\nRun `tend <command> --help` for examples."
+    styles = HELP_STYLES,
+    after_help = "Examples:\n  tend status\n  tend backup\n  tend clean --dry-run\n  tend status --json\n\n\
+                  Config: ~/.config/tend/config.star (see examples/config.star). \
+                  State: ~/.local/state/tend/.\nRun `tend <command> --help` for details and examples."
 )]
 pub struct Cli {
     /// Config file to use instead of ~/.config/tend/config.star.
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
+    /// Colour human output and help; auto colours a terminal unless `NO_COLOR` is set.
+    #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
+    color: ColorChoice,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+}
+
+impl Cli {
+    /// Parses the command line. Help and usage errors print while clap parses, before the
+    /// parsed `--color` exists, so it is read from the raw arguments first.
+    pub fn parse_args() -> Self {
+        let args: Vec<OsString> = std::env::args_os().collect();
+        if let Some(choice) = raw_color(&args) {
+            apply_color(choice);
+        }
+        Self::parse_from(args)
+    }
+}
+
+/// The last `--color WHEN` or `--color=WHEN` before `--`.
+fn raw_color(args: &[OsString]) -> Option<ColorChoice> {
+    let mut found = None;
+    let mut args = args.iter().take_while(|a| *a != "--");
+    while let Some(arg) = args.next() {
+        let value = if arg == "--color" {
+            args.next().and_then(|v| v.to_str())
+        } else {
+            arg.to_str().and_then(|a| a.strip_prefix("--color="))
+        };
+        if let Some(choice) =
+            value.and_then(|v| <ColorChoice as clap::ValueEnum>::from_str(v, false).ok())
+        {
+            found = Some(choice);
+        }
+    }
+    found
+}
+
+fn apply_color(choice: ColorChoice) {
+    output::set_color(match choice {
+        ColorChoice::Auto => anstream::ColorChoice::Auto,
+        ColorChoice::Always => anstream::ColorChoice::Always,
+        ColorChoice::Never => anstream::ColorChoice::Never,
+    });
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Validate config.star: types, references, roots; secrets and repositories as warnings.
-    #[command(
-        after_help = "Examples:\n  tend check-config\n  tend check-config --config examples/config.star --json"
-    )]
-    CheckConfig {
-        /// Print the JSON envelope instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Create the restic repository of a local-path destination.
-    #[command(after_help = "Examples:\n  tend init scratch")]
-    Init {
-        /// Destination name from config.star.
-        destination: String,
-    },
     /// Back up one set (or every set) in the foreground, once per destination.
     #[command(
-        after_help = "Examples:\n  tend backup\n  tend backup code\n  tend backup code --dest scratch"
+        after_help = "Examples:\n  tend backup\n  tend backup code\n  tend backup code --dest scratch --json\n\n\
+                      Exit: 0 complete, 1 failed, 3 a snapshot was written but is incomplete, \
+                      75 another tend process holds a destination, 130 interrupted."
     )]
     Backup {
         /// Backup set name; every set when omitted.
@@ -64,8 +108,14 @@ enum Command {
         /// Only this destination.
         #[arg(long, value_name = "NAME")]
         dest: Option<String>,
+        /// Print the JSON envelope instead of text; progress stays on stderr.
+        #[arg(long)]
+        json: bool,
     },
-    /// Show each (set, destination) and destination: state, ages, next due, what needs you.
+    /// Show backups, upkeep and cleanup: state, ages, next due, what needs you.
+    ///
+    /// One row per (set, destination) and per destination; ages are computed now, so a stopped
+    /// daemon still shows growing ages.
     #[command(
         after_help = "Examples:\n  tend status\n  tend status --excluded\n  tend status --json"
     )]
@@ -77,15 +127,68 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Check a destination now: structure plus the next of 20 data buckets; sets or clears
-    /// `damaged`. The daemon runs this weekly; run it after repairing a damaged repository.
-    #[command(after_help = "Examples:\n  tend check scratch")]
+    /// Clean once in the foreground; `--dry-run` only plans.
+    ///
+    /// Delete-mode rules' `would-delete` findings go through the quarantine and are removed;
+    /// everything else is listed with the engine's verdict. Suggest-only findings are folded into
+    /// one line per verdict unless `--all` is given.
+    #[command(
+        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --all\n  tend clean --dry-run --rule artifacts --json\n  tend clean\n\n\
+                      Exit: 0 done, 1 a rule failed or a removal was incomplete, 75 another tend process is cleaning."
+    )]
+    Clean {
+        /// Plan only: show the findings and verdicts; delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Only this rule.
+        #[arg(long, value_name = "NAME")]
+        rule: Option<String>,
+        /// List every finding, including suggest-only ones.
+        #[arg(long)]
+        all: bool,
+        /// Print the JSON envelope instead of text; it always lists every finding.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a destination now and set or clear `damaged`.
+    ///
+    /// Checks the structure plus the next of 20 data buckets. The daemon runs this weekly; run it
+    /// after repairing a damaged repository.
+    #[command(
+        after_help = "Examples:\n  tend check scratch\n  tend check scratch --json\n\n\
+                      Exit: 0 passed, 1 damaged or the check could not run, 75 busy, 130 interrupted."
+    )]
     Check {
         /// Destination name from config.star.
         destination: String,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
     },
-    /// Run the scheduler in the foreground until SIGTERM or Ctrl-C: backups when due, forget,
-    /// weekly prune and check, alerts. launchd runs it through `tend agent print`.
+    /// Create the restic repository of a local-path destination.
+    #[command(after_help = "Examples:\n  tend init scratch\n  tend init scratch --json")]
+    Init {
+        /// Destination name from config.star.
+        destination: String,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate config.star; secret and repository problems are warnings.
+    ///
+    /// Checks types, references and roots.
+    #[command(
+        after_help = "Examples:\n  tend check-config\n  tend check-config --config examples/config.star --json"
+    )]
+    CheckConfig {
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the scheduler in the foreground until SIGTERM or Ctrl-C.
+    ///
+    /// Backups when due, forget, weekly prune and check, alerts. launchd runs it through
+    /// `tend agent print`.
     #[command(
         after_help = "Examples:\n  tend daemon\n  tend daemon --config /tmp/tend-try/config.star"
     )]
@@ -97,6 +200,9 @@ enum Command {
         #[arg(long, hide = true, value_name = "SECONDS", default_value_t = crate::daemon::DEFAULT_STALL.as_secs())]
         stall: u64,
     },
+    /// The `LaunchAgent` that keeps `tend daemon` running.
+    #[command(subcommand)]
+    Agent(AgentCommand),
     /// Internal: one destination's due work, started by the daemon.
     #[command(hide = true)]
     Worker { destination: String },
@@ -105,26 +211,6 @@ enum Command {
     CleanWorker {
         #[arg(long, value_enum)]
         trigger: crate::schedule::CleanTrigger,
-    },
-    /// The `LaunchAgent` that keeps `tend daemon` running.
-    #[command(subcommand)]
-    Agent(AgentCommand),
-    /// Clean once in the foreground: delete-mode rules' `would-delete` findings go through the
-    /// quarantine and are removed; everything else is listed with the engine's verdict.
-    /// `--dry-run` only plans.
-    #[command(
-        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --rule artifacts --json\n  tend clean\n  tend clean --rule artifacts --json\n\nExit: 0 done, 1 a rule failed or a removal was incomplete, 75 another tend process is cleaning."
-    )]
-    Clean {
-        /// Plan only: show every finding and verdict; delete nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Only this rule.
-        #[arg(long, value_name = "NAME")]
-        rule: Option<String>,
-        /// Print the JSON envelope instead of text.
-        #[arg(long)]
-        json: bool,
     },
     /// Internal: one rule's evaluate function in a limited child process.
     #[command(hide = true)]
@@ -150,26 +236,40 @@ enum AgentCommand {
 
 /// Runs the parsed command and returns the process exit code.
 pub fn run(cli: Cli) -> ExitCode {
+    apply_color(cli.color);
+    let Some(command) = cli.command else {
+        // No command is a question, not a mistake: answer with the help.
+        let _ = Cli::command().print_help();
+        return ExitCode::SUCCESS;
+    };
     let locations = match Locations::from_env(cli.config) {
         Ok(locations) => locations,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            output::error(format_args!("{e:#}"));
             return ExitCode::FAILURE;
         }
     };
     let state = StateDir::new(locations.state_dir.clone());
-    let result = match cli.command {
+    let result = match command {
         Command::CheckConfig { json } => Ok(check_config::run(&locations, json)),
-        Command::Init { destination } => {
-            load(&locations).and_then(|c| backup::init(&c, &locations, &destination))
+        Command::Init { destination, json } => {
+            load(&locations).and_then(|c| backup::init(&c, &locations, &destination, json))
         }
-        Command::Backup { set, dest } => load(&locations)
-            .and_then(|c| backup::run(&c, &locations, &state, set.as_deref(), dest.as_deref())),
+        Command::Backup { set, dest, json } => load(&locations).and_then(|c| {
+            backup::run(
+                &c,
+                &locations,
+                &state,
+                set.as_deref(),
+                dest.as_deref(),
+                json,
+            )
+        }),
         Command::Status { excluded, json } => {
             load(&locations).and_then(|c| status::run(&c, &locations, &state, excluded, json))
         }
-        Command::Check { destination } => {
-            load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination))
+        Command::Check { destination, json } => {
+            load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination, json))
         }
         Command::Daemon { poll, stall } => daemon::run(&locations, &state, poll, stall),
         Command::Worker { destination } => {
@@ -182,9 +282,12 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Clean {
             rule,
             dry_run,
+            all,
             json,
-        } => load(&locations)
-            .and_then(|c| clean::run(&c, &locations, &state, rule.as_deref(), dry_run, json)),
+        } => load(&locations).and_then(|c| {
+            let flags = clean::Flags { dry_run, all, json };
+            clean::run(&c, &locations, &state, rule.as_deref(), flags)
+        }),
         Command::RuleEval { rule } => {
             load_with(config::load_contained, &locations).and_then(|c| clean::serve_rule(&c, &rule))
         }
@@ -193,7 +296,7 @@ pub fn run(cli: Cli) -> ExitCode {
         }
     };
     result.unwrap_or_else(|e| {
-        eprintln!("error: {e:#}");
+        output::error(format_args!("{e:#}"));
         ExitCode::FAILURE
     })
 }

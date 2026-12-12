@@ -72,6 +72,35 @@ fn backup_keeps_exactly_what_the_ignore_files_and_git_say() {
 }
 
 #[test]
+fn init_backup_and_check_report_their_results_as_json() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("data");
+    write(&root.join("file.txt"), "data");
+    sandbox.config(&format!(
+        "backup_set(name = \"data\", roots = [\"{}\"], to = [dest])\n",
+        root.display()
+    ));
+    let init = sandbox.tend_json(&["init", "dest", "--json"]);
+    assert_eq!(init["data"]["created"], true, "{init:#}");
+    let again = sandbox.tend_json(&["init", "dest", "--json"]);
+    assert_eq!(again["data"]["created"], false, "{again:#}");
+
+    let backup = sandbox.tend(&["backup", "--json"]);
+    assert_eq!(backup.status.code(), Some(0), "{}", describe(&backup));
+    let report: Value = serde_json::from_slice(&backup.stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report:#}");
+    let result = &report["data"]["results"][0];
+    assert_eq!(result["set"], "data");
+    assert_eq!(result["attempt"]["outcome"], "complete", "{report:#}");
+    assert_eq!(result["forget"]["result"], "done", "{report:#}");
+
+    let check = sandbox.tend_json(&["check", "dest", "--json"]);
+    assert_eq!(check["ok"], true, "{check:#}");
+    assert_eq!(check["data"]["result"], "passed", "{check:#}");
+    assert_eq!(check["data"]["bucket"], 1, "{check:#}");
+}
+
+#[test]
 fn an_unreadable_file_makes_the_backup_incomplete() {
     let sandbox = Sandbox::new();
     let root = sandbox.path("data");
@@ -176,6 +205,107 @@ fn clean_dry_run_gives_each_candidate_the_engine_verdict() {
         work.join("idle/target/debug/app").exists(),
         "a dry run deleted"
     );
+}
+
+#[test]
+fn clean_text_lists_what_acts_and_folds_suggestions_into_one_line() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    cargo_project(&work.join("idle"), true);
+    cargo_project(&work.join("tracked"), true);
+    git(&work.join("tracked"), &["init", "-q"]);
+    git(&work.join("tracked"), &["add", "-f", "target/debug/app"]);
+    for name in ["small", "large"] {
+        cargo_project(&work.join(name), false);
+    }
+    write(&work.join("large/target/debug/more"), &"x".repeat(100_000));
+    for name in ["idle", "tracked", "small", "large"] {
+        backdate(&work.join(name).join("target"));
+    }
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         rule(name = \"art\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        work.display()
+    ));
+    let text = |args: &[&str]| {
+        let output = sandbox.tend(args);
+        assert!(output.status.success(), "{}", describe(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let target = |name: &str| work.join(name).join("target").display().to_string();
+
+    let compact = text(&["clean", "--dry-run"]);
+    assert!(compact.contains(&target("idle")), "{compact}");
+    assert!(compact.contains(&target("tracked")), "{compact}");
+    assert!(!compact.contains(&target("small")), "{compact}");
+    let folded: Vec<&str> = compact
+        .lines()
+        .filter(|l| l.starts_with("suggest:no-signature"))
+        .collect();
+    assert_eq!(folded.len(), 1, "{compact}");
+    assert!(folded[0].contains(" 2 "), "{compact}");
+    assert!(
+        folded[0].ends_with(&format!("largest {}", target("large"))),
+        "{compact}"
+    );
+
+    let all = text(&["clean", "--dry-run", "--all"]);
+    for name in ["idle", "tracked", "small", "large"] {
+        assert!(all.contains(&target(name)), "{name}: {all}");
+    }
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(
+        plan["data"]["findings"].as_array().unwrap().len(),
+        4,
+        "{plan:#}"
+    );
+}
+
+#[test]
+fn colour_only_reaches_a_terminal_that_takes_it_and_never_json() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    cargo_project(&work.join("p"), true);
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         rule(name = \"art\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        work.display()
+    ));
+    // CLICOLOR_FORCE stands in for a terminal under `--color auto`; NO_COLOR still wins.
+    let escapes = |args: &[&str], env: &[(&str, &str)]| {
+        let mut command = sandbox.command(args);
+        command.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
+        command.envs(env.iter().copied());
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+        String::from_utf8_lossy(&output.stdout).contains('\x1b')
+    };
+    let force = ("CLICOLOR_FORCE", "1");
+    for args in [&["clean", "--dry-run"][..], &["--help"]] {
+        assert!(!escapes(args, &[]), "{args:?} coloured into a pipe");
+        assert!(escapes(args, &[force]), "{args:?} uncoloured on a terminal");
+        assert!(
+            !escapes(args, &[force, ("NO_COLOR", "1")]),
+            "{args:?} under NO_COLOR"
+        );
+        let never = [&["--color", "never"][..], args].concat();
+        assert!(!escapes(&never, &[force]), "{never:?}");
+        let always = [&["--color=always"][..], args].concat();
+        assert!(escapes(&always, &[]), "{always:?}");
+    }
+    assert!(!escapes(
+        &["clean", "--dry-run", "--json", "--color", "always"],
+        &[]
+    ));
+}
+
+#[test]
+fn tend_without_a_command_prints_help_and_succeeds() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.tend(&[]);
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("Usage: tend"), "{help}");
 }
 
 /// macOS git converts argv pathspecs to NFC (`core.precomposeunicode`), so a decomposed (NFD)

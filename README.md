@@ -17,7 +17,7 @@ from the daemon. Design and its reasons:
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
-| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules and runs the due `mode = "delete"` commands; `--rule` plans that rule alone, without commands; `--dry-run` stops after the plan. Exit 1 when a rule failed, a removal did not finish or a command failed, 75 when another cleanup runs |
+| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules and runs the due `mode = "delete"` commands; `--rule` plans that rule alone, without commands; `--dry-run` stops after the plan. Exit 1 when a rule failed, a removal did not finish or a command or its `due` failed, 75 when another cleanup runs |
 
 Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
 `NO_COLOR`); every command that reports a result takes `--json`, which prints only the envelope

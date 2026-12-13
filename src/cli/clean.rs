@@ -144,8 +144,7 @@ pub fn run(
     })
 }
 
-/// `tend rule-eval <rule>`: reads the request on stdin, prints the findings as JSON.
-/// The child's side of a command's `due`: answers `true` or `false` on stdout.
+/// `tend due-eval <command>`: reads the request on stdin, prints `true` or `false`.
 pub fn serve_due(config: &Config, command: &str) -> anyhow::Result<ExitCode> {
     let due = clean::serve_due(config, command, std::io::stdin().lock())?;
     let mut stdout = std::io::stdout().lock();
@@ -154,6 +153,7 @@ pub fn serve_due(config: &Config, command: &str) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `tend rule-eval <rule>`: reads the request on stdin, prints the findings as JSON.
 pub fn serve_rule(config: &Config, rule: &str) -> anyhow::Result<ExitCode> {
     let selected = clean::serve_rule(config, rule, std::io::stdin().lock())?;
     let mut stdout = std::io::stdout().lock();
@@ -346,7 +346,7 @@ fn print_runs(runs: &[Run]) {
             RunVerdict::NotDue => MUTED,
             RunVerdict::Blocked | RunVerdict::Unknown | RunVerdict::Error => BAD,
         };
-        let detail = match (run.next_due, &run.detail) {
+        let detail = match (run.not_before, &run.detail) {
             (Some(at), Some(detail)) => {
                 format!("{detail}, {}", super::status::until(Some(at), now))
             }

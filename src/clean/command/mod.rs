@@ -34,7 +34,7 @@ pub struct Run {
     pub verdict: RunVerdict,
     /// Until when failures hold a `not-due` command back.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_due: Option<Timestamp>,
+    pub not_before: Option<Timestamp>,
     /// What blocked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -108,7 +108,7 @@ pub(super) fn plan(
                 mode: command.mode,
                 argv: command.resolved_argv(),
                 verdict: RunVerdict::WouldRun,
-                next_due: None,
+                not_before: None,
                 detail: None,
             };
             let history = match &histories {
@@ -121,7 +121,7 @@ pub(super) fn plan(
             };
             if let Some(until) = history.backoff(now) {
                 run.verdict = RunVerdict::NotDue;
-                run.next_due = Some(until);
+                run.not_before = Some(until);
                 run.detail = Some(format!(
                     "backing off after {} failure(s)",
                     history.retry.failures

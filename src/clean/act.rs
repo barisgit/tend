@@ -123,20 +123,29 @@ pub fn run(
     let previous = state.read_clean()?;
     let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
     record.commands = command::records(config, locations, &report.plan.runs);
-    // A pass limited to one rule says nothing about the others' failures.
-    if only_rule.is_some()
-        && let Some(previous) = previous
-    {
-        for (rule, failure) in previous.rule_failures {
-            if Some(rule.as_str()) != only_rule {
-                record.rule_failures.entry(rule).or_insert(failure);
-            }
-        }
+    if let Some(previous) = previous.filter(|_| only_rule.is_some()) {
+        carry_over(&mut record, previous, only_rule);
     }
     state.write_clean(&lock, &record)?;
     // A stop asked for after the last run, now that the pass is recorded.
     command::stop_if_asked();
     Ok(report)
+}
+
+/// A pass limited to one rule says nothing about the other rules' failures, nor about the
+/// commands' `due`: keep what the last pass recorded.
+fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only_rule: Option<&str>) {
+    for (rule, failure) in previous.rule_failures {
+        if Some(rule.as_str()) != only_rule {
+            record.rule_failures.entry(rule).or_insert(failure);
+        }
+    }
+    for (name, command) in &mut record.commands {
+        command.due_error = previous
+            .commands
+            .get(name)
+            .and_then(|c| c.due_error.clone());
+    }
 }
 
 /// The checks repeated at action time on fresh facts: G1 on a fresh measure, coverage

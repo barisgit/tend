@@ -475,8 +475,9 @@ fn a_failing_command_backs_off_and_an_interrupted_one_does_not() {
     assert_eq!(history.last_error.as_deref(), Some("timed out"));
     let last = history.last_run.unwrap();
     assert!(last.low_disk && !last.ok);
-    history.record(t0() + HOUR * 2, false, RunEnd::Interrupted, None);
-    assert_eq!(history.backoff(t0() + HOUR * 2), None);
+    // Interrupted while backing off: retried at the next pass.
+    history.record(t0() + HOUR, false, RunEnd::Interrupted, None);
+    assert_eq!(history.backoff(t0() + HOUR), None);
     assert_eq!(
         history.retry.failures, 2,
         "an interrupted run leaves the count"

@@ -392,12 +392,14 @@ impl<'a> Validator<'a> {
                 };
                 let first = self.locations.expand(first);
                 problems.extend(command::invalid(&first));
-                let timeout = match decl.timeout.as_deref().map(parse_duration) {
+                let timeout = match decl.timeout.as_deref() {
                     None => DEFAULT_TIMEOUT,
-                    Some(parsed) => parsed.and_then(|d| d.try_into().ok()).unwrap_or_else(|| {
-                        problems.push(format!("timeout = {:?} is not a duration", decl.timeout));
-                        DEFAULT_TIMEOUT
-                    }),
+                    Some(text) => parse_duration(text)
+                        .and_then(|d| d.try_into().ok())
+                        .unwrap_or_else(|| {
+                            problems.push(format!("timeout = {text:?} is not a duration"));
+                            DEFAULT_TIMEOUT
+                        }),
                 };
                 if decl
                     .unless_running

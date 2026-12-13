@@ -161,7 +161,6 @@ pub(super) fn run_due(
     locations: &Locations,
     quarantine: &mut Quarantine,
     runs: &mut [Run],
-    low_disk: bool,
     progress: &mut dyn FnMut(),
 ) -> Vec<Ran> {
     let mut ran = Vec::new();
@@ -179,9 +178,11 @@ pub(super) fn run_due(
             run.detail = Some(format!("at action time: {why}"));
             continue;
         }
+        // Measured now: removals and earlier commands may have ended low disk since the plan.
+        let before = disk::free_bytes(&locations.home);
         ran.push(
-            match quarantine.command_start(&run.command, &run.argv, low_disk) {
-                Ok(id) => execute(declared, id, locations, quarantine, progress),
+            match quarantine.command_start(&run.command, &run.argv, disk::is_low(before)) {
+                Ok(id) => execute(declared, id, before, locations, quarantine, progress),
                 Err(e) => Ran {
                     id: None,
                     command: declared.name.clone(),
@@ -202,11 +203,11 @@ pub(super) fn run_due(
 fn execute(
     declared: &DeclaredCommand,
     id: String,
+    before: Option<u64>,
     locations: &Locations,
     quarantine: &Quarantine,
     progress: &mut dyn FnMut(),
 ) -> Ran {
-    let before = disk::free_bytes(&locations.home);
     let outcome = runner::execute(declared, &locations.home, progress);
     let after = disk::free_bytes(&locations.home);
     let freed_about = before

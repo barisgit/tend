@@ -104,14 +104,7 @@ pub fn run(
             actions.push(quarantine.finish(m, &open));
         }
     }
-    let ran = command::run_due(
-        config,
-        locations,
-        &mut quarantine,
-        &mut plan.runs,
-        plan.low_disk,
-        progress,
-    );
+    let ran = command::run_due(config, locations, &mut quarantine, &mut plan.runs, progress);
     let report = Report {
         free_after: disk::free_bytes(&locations.home),
         plan,

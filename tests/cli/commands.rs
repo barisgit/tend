@@ -162,12 +162,12 @@ fn std_every_is_due_after_its_period_after_a_failure_and_once_per_low_disk_episo
         );
     }
 
-    // A real pass records the run, so the next plan sees it.
+    // A real pass records the run, so the next plan sees it. A name may start with a dash.
     sandbox.config(
         "load(\"std.star\", \"std_every\")\n\
-         command(name = \"weekly\", argv = [\"/bin/echo\"], due = std_every(\"7d\"), mode = \"delete\")\n",
+         command(name = \"-weekly\", argv = [\"/bin/echo\"], due = std_every(\"7d\"), mode = \"delete\")\n",
     );
-    ledger(&sandbox, "weekly", &[(8 * 24 * 60, "done")]);
+    ledger(&sandbox, "-weekly", &[(8 * 24 * 60, "done")]);
     let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
     assert_eq!(plan["data"]["runs"][0]["verdict"], "would-run", "{plan:#}");
     let pass = sandbox.tend_json(&["clean", "--json"]);

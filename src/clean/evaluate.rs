@@ -83,6 +83,7 @@ pub fn evaluate(
         OsStr::new("--config"),
         config_file.as_os_str(),
         OsStr::new("rule-eval"),
+        OsStr::new("--"),
         OsStr::new(rule),
     ];
     let answer = contained::run(&args, request).map_err(|why| anyhow!("the rule was {why}"))?;
@@ -105,6 +106,7 @@ pub fn due(
         OsStr::new("--config"),
         config_file.as_os_str(),
         OsStr::new("due-eval"),
+        OsStr::new("--"),
         OsStr::new(command),
     ];
     let answer = contained::run(&args, request).map_err(|why| anyhow!("due was {why}"))?;

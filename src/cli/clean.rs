@@ -1,6 +1,6 @@
-//! `tend clean`: the findings table and verdict counts; without `--dry-run`, also what it
-//! removed. Suggest-only findings fold into their verdict's count unless `--all` is given. The
-//! internal `tend rule-eval` serves one rule's `evaluate` to its parent.
+//! `tend clean`: the findings table, verdict counts and command runs; without `--dry-run`,
+//! also what it removed and ran. Suggest-only findings fold into their verdict's count unless
+//! `--all` is given. The internal `tend rule-eval` serves one rule's `evaluate` to its parent.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,7 +12,10 @@ use serde::Serialize;
 
 use super::backup::{self, BUSY};
 use super::output::{self, BAD, GOOD, MUTED, Table, WARN, paint};
-use crate::clean::{self, Action, ActionResult, Busy, Finding, Plan, RuleError, Verdict};
+use crate::clean::{
+    self, Action, ActionResult, Busy, Finding, Plan, Ran, RuleError, Run, RunResult, RunVerdict,
+    Verdict,
+};
 use crate::config::{Config, Mode};
 use crate::disk;
 use crate::locations::Locations;
@@ -23,6 +26,8 @@ struct Data<'a> {
     dry_run: bool,
     low_disk: bool,
     findings: &'a [Finding],
+    /// Commands the rules asked for, with the argv and verdict.
+    runs: &'a [Run],
     totals: BTreeMap<&'static str, Total>,
     rule_errors: &'a [RuleError],
     walk_errors: &'a [String],
@@ -32,6 +37,8 @@ struct Data<'a> {
     recovered: &'a [Action],
     /// Allocated bytes removed, "up to": clones and hard links share blocks.
     freed_bytes: u64,
+    /// Commands a real pass ran; empty for a dry run.
+    ran: &'a [Ran],
     /// Why the pass did not run: another tend process is cleaning. Absent when it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped: Option<String>,
@@ -65,12 +72,13 @@ pub fn run(
     {
         anyhow::bail!("no rule named {name}");
     }
-    let (mut plan, recovered, actions) = if dry_run {
+    let (mut plan, recovered, actions, ran) = if dry_run {
         let free = disk::free_bytes(&locations.home);
-        (clean::plan(config, locations, rule, free), vec![], vec![])
+        let plan = clean::plan(config, locations, rule, free);
+        (plan, vec![], vec![], vec![])
     } else {
         match clean::run(config, locations, state, rule, "manual", &mut || {}) {
-            Ok(report) => (report.plan, report.recovered, report.actions),
+            Ok(report) => (report.plan, report.recovered, report.actions, report.ran),
             Err(e) if e.is::<Busy>() => {
                 eprintln!("tend clean: {e}; try again when it ends");
                 if json {
@@ -78,12 +86,14 @@ pub fn run(
                         dry_run,
                         low_disk: false,
                         findings: &[],
+                        runs: &[],
                         totals: BTreeMap::new(),
                         rule_errors: &[],
                         walk_errors: &[],
                         actions: &[],
                         recovered: &[],
                         freed_bytes: 0,
+                        ran: &[],
                         skipped: Some(e.to_string()),
                     };
                     output::print_json("clean", false, &[backup::busy(e.to_string())], data);
@@ -109,21 +119,24 @@ pub fn run(
             dry_run,
             low_disk: plan.low_disk,
             findings: &plan.findings,
+            runs: &plan.runs,
             totals: totals(&plan),
             rule_errors: &plan.rule_errors,
             walk_errors: &plan.walk_errors,
             freed_bytes: actions.iter().chain(&recovered).map(|a| a.freed).sum(),
             actions: &actions,
             recovered: &recovered,
+            ran: &ran,
             skipped: None,
         };
         output::print_json("clean", ok, &[], data);
     } else {
         print_plan(config, &plan, locations, all);
+        print_runs(&plan.runs);
         if dry_run {
-            println!("Dry run: nothing was deleted.");
+            println!("Dry run: nothing was deleted or run.");
         } else {
-            print_actions(&recovered, &actions, state, locations);
+            print_actions(&recovered, &actions, &ran, state, locations);
         }
         print_problems(&plan);
     }
@@ -263,12 +276,16 @@ fn result_style(result: ActionResult) -> Style {
 fn print_actions(
     recovered: &[Action],
     actions: &[Action],
+    ran: &[Ran],
     state: &StateDir,
     locations: &Locations,
 ) {
+    print_ran(ran);
     let all: Vec<&Action> = recovered.iter().chain(actions).collect();
     if all.is_empty() {
-        println!("Nothing to delete: no rule in mode = \"delete\" has a would-delete finding.");
+        if ran.is_empty() {
+            println!("Nothing to delete: no rule in mode = \"delete\" has a would-delete finding.");
+        }
         return;
     }
     let mut table = Table::new(
@@ -296,6 +313,63 @@ fn print_actions(
         output::bytes(freed),
         short(&state.ledger_file(), locations)
     );
+}
+
+/// The commands the rules asked for, with the argv that runs (or would).
+fn print_runs(runs: &[Run]) {
+    if runs.is_empty() {
+        return;
+    }
+    let mut table = Table::new(vec!["COMMAND", "RULE", "VERDICT", "ARGV", "DETAIL"], vec![]);
+    for run in runs {
+        let style = match run.verdict {
+            RunVerdict::WouldRun => WARN,
+            RunVerdict::Blocked => BAD,
+        };
+        table.row(vec![
+            run.command.clone(),
+            run.rule.clone(),
+            paint(style, run.verdict.label()),
+            run.argv.join(" "),
+            run.detail.clone().unwrap_or_default(),
+        ]);
+    }
+    println!();
+    print!("{}", table.render());
+}
+
+fn print_ran(ran: &[Ran]) {
+    if ran.is_empty() {
+        return;
+    }
+    let mut table = Table::new(
+        vec!["COMMAND", "FREED (ABOUT)", "RESULT", "LEDGER ID", "DETAIL"],
+        vec![1],
+    );
+    for run in ran {
+        let style = match run.result {
+            RunResult::Done => GOOD,
+            RunResult::Failed | RunResult::TimedOut | RunResult::Interrupted => BAD,
+        };
+        table.row(vec![
+            run.command.clone(),
+            freed_about(run.freed_about),
+            paint(style, run.result.label()),
+            run.id.clone(),
+            run.detail.clone().unwrap_or_default(),
+        ]);
+    }
+    println!();
+    print!("{}", table.render());
+}
+
+/// The change in free space around a run, or `?` when free space could not be read.
+pub fn freed_about(freed: Option<i64>) -> String {
+    match freed {
+        None => "?".to_owned(),
+        Some(n) if n < 0 => format!("-{}", output::bytes(n.unsigned_abs())),
+        Some(n) => output::bytes(n.unsigned_abs()),
+    }
 }
 
 fn print_problems(plan: &Plan) {

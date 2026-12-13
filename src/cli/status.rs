@@ -295,6 +295,13 @@ fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
         output::bytes(record.suggested_bytes),
         record.refused,
     );
+    if record.commands_ran > 0 {
+        println!(
+            "  ran {} command(s), free space changed by about {}",
+            record.commands_ran,
+            super::clean::freed_about(record.commands_freed_about)
+        );
+    }
     for (rule, failure) in &record.rule_failures {
         println!(
             "  rule {rule} {} ({} pass(es) in a row): {}",

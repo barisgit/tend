@@ -105,6 +105,15 @@ pub fn clean_worker(
             action.path.display()
         );
     }
+    for run in &report.ran {
+        let _ = write!(
+            line,
+            "; ran {}: {}, freed about {}",
+            run.command,
+            run.result.label(),
+            super::clean::freed_about(run.freed_about)
+        );
+    }
     for error in &report.plan.rule_errors {
         let _ = write!(line, "; rule {} failed: {}", error.rule, error.error);
     }

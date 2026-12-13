@@ -49,3 +49,19 @@ rule(
     scan = artifacts(roots = ["~/Programming_local"], table = std_artifacts + [stm32]),
     evaluate = std_idle,
 )
+
+# A tool's own store is pruned by the tool. The argv is fixed here; argv[0] must resolve on
+# tend's PATH (the daemon's is restic's directory plus system directories: write an absolute
+# path for tools elsewhere). Uncomment with pnpm installed: under low disk only, never while
+# pnpm runs.
+# pnpm_prune = command("pnpm-store-prune", argv = ["pnpm", "store", "prune"])
+#
+# def prune_when_low(entries, ctx):
+#     return [run(pnpm_prune)] if ctx.low_disk else []
+#
+# rule(
+#     name = "pnpm-store",
+#     scan = nothing(),
+#     evaluate = prune_when_low,
+#     unless_running = ["pnpm"],
+# )

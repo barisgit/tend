@@ -38,12 +38,18 @@ pub struct Ctx {
     pub free_bytes: u64,
 }
 
-/// A rule's answer: one of its entries, and why.
+/// One item of a rule's answer: `run(name)`, or `finding(entry)` for one of its entries.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Selected {
-    pub path: String,
-    #[serde(default)]
-    pub why: Option<String>,
+#[serde(untagged)]
+pub enum Selected {
+    Run {
+        run: String,
+    },
+    Finding {
+        path: String,
+        #[serde(default)]
+        why: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,9 +115,10 @@ pub fn serve(config: &Config, rule: &str, input: impl Read) -> anyhow::Result<Ve
         |result| {
             let json = result
                 .to_json_value()
-                .context("evaluate must return a list of findings")?;
-            serde_json::from_value(json)
-                .map_err(|e| anyhow!("evaluate must return a list of findings: {e}"))
+                .context("evaluate must return a list of finding() and run() values")?;
+            serde_json::from_value(json).map_err(|e| {
+                anyhow!("evaluate must return a list of finding() and run() values: {e}")
+            })
         },
     )
 }

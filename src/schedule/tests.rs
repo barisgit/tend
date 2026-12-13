@@ -385,6 +385,8 @@ fn cleaned(at: Timestamp, low_disk: bool) -> crate::state::CleanRecord {
         suggested_bytes: 0,
         refused: 0,
         rule_failures: BTreeMap::new(),
+        commands_ran: 0,
+        commands_freed_about: None,
         quarantine: Vec::new(),
     }
 }

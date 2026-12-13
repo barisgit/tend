@@ -275,6 +275,13 @@ pub struct CleanRecord {
     pub refused: usize,
     /// Rules that failed in this pass, by name.
     pub rule_failures: BTreeMap<String, RuleFailure>,
+    /// Declared commands that ran to completion.
+    #[serde(default)]
+    pub commands_ran: usize,
+    /// Change in free bytes around every run, finished or not: approximate; `None` when free
+    /// space could not be read around one of them.
+    #[serde(default)]
+    pub commands_freed_about: Option<i64>,
     /// Entries left in the quarantine after the pass.
     pub quarantine: Vec<String>,
 }

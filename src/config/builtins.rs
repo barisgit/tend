@@ -1,4 +1,5 @@
-//! tend's Starlark builtins: declarations for config.star and `finding()` for rules.
+//! tend's Starlark builtins: declarations for config.star, and `finding()` and `run()` for
+//! rules.
 //!
 //! Declarations are recorded in the evaluator's [`Store`]; tables and password references are
 //! plain structs, parsed back through JSON.
@@ -17,7 +18,9 @@ use starlark::values::list::UnpackList;
 use starlark::values::none::NoneType;
 use starlark::values::structs::AllocStruct;
 
-use super::eval::{DestinationDecl, KeepDecl, PendingRule, SetDecl, function_slot, into_anyhow};
+use super::eval::{
+    CommandDecl, DestinationDecl, KeepDecl, PendingRule, SetDecl, function_slot, into_anyhow,
+};
 use super::store::Store;
 use super::{Artifact, Password};
 
@@ -170,12 +173,45 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
         ])))
     }
 
-    /// Declares a cleanup rule. `evaluate(entries, ctx)` may filter entries into findings.
+    /// Selector for a rule that only runs commands: no entries.
+    fn nothing<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        let heap = eval.heap();
+        let empty: Vec<String> = Vec::new();
+        Ok(heap.alloc(AllocStruct([
+            ("roots", heap.alloc(empty.clone())),
+            ("table", heap.alloc(empty)),
+        ])))
+    }
+
+    /// Declares a command a rule may run with `run(name)`; returns its name. The argv is fixed
+    /// here: no shell, no placeholders. `timeout` defaults to 10 minutes.
+    fn command(
+        #[starlark(require = pos)] name: &str,
+        #[starlark(require = named)] argv: UnpackList<String>,
+        #[starlark(require = named)] timeout: Option<&str>,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<String> {
+        store(eval, "command")?
+            .commands
+            .borrow_mut()
+            .push(CommandDecl {
+                name: name.to_owned(),
+                argv: argv.items,
+                timeout: timeout.map(str::to_owned),
+            });
+        Ok(name.to_owned())
+    }
+
+    /// Declares a cleanup rule. `evaluate(entries, ctx)` may filter entries into findings and
+    /// ask for declared commands. Nothing acts while a process named in `unless_running` runs.
     fn rule<'v>(
         #[starlark(require = named)] name: &str,
         #[starlark(require = named)] scan: Value<'v>,
         #[starlark(require = named, default = "suggest")] mode: &str,
         #[starlark(require = named)] evaluate: Option<Value<'v>>,
+        #[starlark(require = named, default = UnpackList::default())] unless_running: UnpackList<
+            String,
+        >,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         let scan: ScanJson = parse_json(scan, "scan")?;
@@ -189,6 +225,7 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
             roots: scan.roots,
             table: scan.table,
             mode: mode.to_owned(),
+            unless_running: unless_running.items,
             has_evaluate: evaluate.is_some(),
         });
         Ok(NoneType)
@@ -211,5 +248,14 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
                 )
             })?;
         Ok(heap.alloc(AllocStruct([("path", path), ("why", heap.alloc(why))])))
+    }
+
+    /// Asks the engine to run the declared command `name`; the rule cannot supply its argv.
+    fn run<'v>(
+        #[starlark(require = pos)] name: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let heap = eval.heap();
+        Ok(heap.alloc(AllocStruct([("run", heap.alloc(name))])))
     }
 }

@@ -33,6 +33,7 @@ pub(super) struct Declarations {
     pub machine: Option<String>,
     pub destinations: Vec<DestinationDecl>,
     pub sets: Vec<SetDecl>,
+    pub commands: Vec<CommandDecl>,
     pub rules: Vec<RuleDecl>,
 }
 
@@ -60,11 +61,19 @@ pub(super) struct SetDecl {
     pub to: Vec<String>,
 }
 
+/// `command(...)` as written; validation resolves `argv[0]`.
+pub(super) struct CommandDecl {
+    pub name: String,
+    pub argv: Vec<String>,
+    pub timeout: Option<String>,
+}
+
 pub(super) struct RuleDecl {
     pub name: String,
     pub roots: Vec<String>,
     pub table: Vec<Artifact>,
     pub mode: String,
+    pub unless_running: Vec<String>,
     pub evaluate: Option<RuleFunction>,
 }
 
@@ -81,6 +90,7 @@ pub(super) struct PendingRule {
     pub roots: Vec<String>,
     pub table: Vec<Artifact>,
     pub mode: String,
+    pub unless_running: Vec<String>,
     pub has_evaluate: bool,
 }
 
@@ -122,6 +132,7 @@ pub(super) fn evaluate(file_name: &str, source: String) -> anyhow::Result<Declar
         machine,
         destinations: store.destinations.into_inner(),
         sets: store.sets.into_inner(),
+        commands: store.commands.into_inner(),
         rules,
     })
 }
@@ -199,6 +210,7 @@ fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDe
         roots: rule.roots,
         table: rule.table,
         mode: rule.mode,
+        unless_running: rule.unless_running,
         evaluate,
     }
 }

@@ -7,7 +7,11 @@
 //! `{"at", "id", "event": "intent", "rule", "path"}`, then one of `removed` (`freed`),
 //! `restored` (`why`) or `failed` (`why`, nothing was moved), with `partial` (`freed`,
 //! `errors`) when entries could not be removed and the rest stays for the next start.
-//! Quarantine entries are named by their ledger id.
+//! Quarantine entries are named by their ledger id. A declared command's run is
+//! `{"event": "command-start", "rule", "command", "argv"}`, then `command-end` (`result`:
+//! `done`, `failed` or `timed-out`; `exit`; `freed_about`, the change in free bytes; `detail`,
+//! its last output line or why it failed).
+//! Commands leave nothing to recover.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -27,6 +31,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
+use super::command::RunResult;
 use super::guards::OpenFiles;
 
 /// Errors kept per removal; the rest are counted.
@@ -44,11 +49,34 @@ struct Line {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 enum Event {
-    Intent { rule: String, path: PathBuf },
-    Removed { freed: u64 },
-    Partial { freed: u64, errors: Vec<String> },
-    Restored { why: String },
-    Failed { why: String },
+    Intent {
+        rule: String,
+        path: PathBuf,
+    },
+    Removed {
+        freed: u64,
+    },
+    Partial {
+        freed: u64,
+        errors: Vec<String>,
+    },
+    Restored {
+        why: String,
+    },
+    Failed {
+        why: String,
+    },
+    CommandStart {
+        rule: String,
+        command: String,
+        argv: Vec<String>,
+    },
+    CommandEnd {
+        result: RunResult,
+        exit: Option<i32>,
+        freed_about: Option<i64>,
+        detail: Option<String>,
+    },
 }
 
 /// What became of one quarantined candidate.
@@ -126,16 +154,55 @@ impl Quarantine {
         })
     }
 
-    /// Writes the intent, then renames `path` into the quarantine. `Err` means nothing moved
-    /// (and the ledger says so when the intent was written).
-    pub fn move_in(&mut self, rule: &str, path: &Path) -> Result<Moved, String> {
+    /// Records that a declared command starts; returns its ledger id.
+    pub fn command_start(
+        &mut self,
+        rule: &str,
+        command: &str,
+        argv: &[String],
+    ) -> anyhow::Result<String> {
+        let id = self.next_id();
+        let event = Event::CommandStart {
+            rule: rule.to_owned(),
+            command: command.to_owned(),
+            argv: argv.to_vec(),
+        };
+        self.append(&id, event)?;
+        Ok(id)
+    }
+
+    /// Records how the command started as `id` ended.
+    pub fn command_end(
+        &self,
+        id: &str,
+        result: RunResult,
+        exit: Option<i32>,
+        freed_about: Option<i64>,
+        detail: Option<String>,
+    ) -> anyhow::Result<()> {
+        let event = Event::CommandEnd {
+            result,
+            exit,
+            freed_about,
+            detail,
+        };
+        self.append(id, event)
+    }
+
+    fn next_id(&mut self) -> String {
         self.next += 1;
-        let id = format!(
+        format!(
             "{}-{}-{}",
             Timestamp::now().as_millisecond(),
             std::process::id(),
             self.next
-        );
+        )
+    }
+
+    /// Writes the intent, then renames `path` into the quarantine. `Err` means nothing moved
+    /// (and the ledger says so when the intent was written).
+    pub fn move_in(&mut self, rule: &str, path: &Path) -> Result<Moved, String> {
+        let id = self.next_id();
         let intent = Event::Intent {
             rule: rule.to_owned(),
             path: path.to_path_buf(),
@@ -292,6 +359,7 @@ impl Quarantine {
                 Event::Removed { .. } | Event::Restored { .. } | Event::Failed { .. } => {
                     entry.1 = false;
                 }
+                Event::CommandStart { .. } | Event::CommandEnd { .. } => {}
             }
         }
         Ok(state

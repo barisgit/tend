@@ -1,6 +1,7 @@
 //! A real cleanup pass: recover the quarantine, plan, recheck each delete-mode `would-delete`
 //! finding, rename the survivors into the quarantine, take a fresh `lsof`, rename back what is
-//! now open, remove the rest, and record the pass for status and alerts.
+//! now open, remove the rest, run delete-mode `would-run` commands whose `unless_running`
+//! still holds, and record the pass for status and alerts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,11 +9,13 @@ use std::fs;
 use std::time::SystemTime;
 
 use jiff::Timestamp;
+use serde::Serialize;
 
+use super::command::{self, RunResult, Running};
 use super::guards::{self, OpenFiles, Protected};
 use super::quarantine::{Action, ActionResult, Quarantine};
 use super::scan::{self, Candidate};
-use super::{Finding, Guard, Plan, Verdict, plan, protected};
+use super::{Finding, Guard, Plan, RuleError, RunVerdict, Verdict, plan, protected};
 use crate::config::{Config, Mode};
 use crate::disk;
 use crate::locations::Locations;
@@ -37,8 +40,26 @@ pub struct Report {
     /// Intents an interrupted pass left, resolved first.
     pub recovered: Vec<Action>,
     pub actions: Vec<Action>,
+    /// Commands that ran.
+    pub ran: Vec<Ran>,
     pub free_before: Option<u64>,
     pub free_after: Option<u64>,
+}
+
+/// One declared command a pass ran.
+#[derive(Debug, Clone, Serialize)]
+pub struct Ran {
+    /// Ledger id.
+    pub id: String,
+    pub rule: String,
+    pub command: String,
+    pub argv: Vec<String>,
+    pub result: RunResult,
+    pub exit: Option<i32>,
+    /// Change in free bytes around the run: approximate, anything else writing counts too.
+    pub freed_about: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// One real pass. `trigger` is recorded (`manual`, `hourly`, `low-disk`); `progress` is
@@ -63,6 +84,16 @@ pub fn run(
     let mut plan = plan(config, locations, only_rule, free_before);
     progress();
     let protected = protected(config, locations);
+    // `unless_running` again on fresh facts: a named process may have started since the plan.
+    let running = if plan
+        .findings
+        .iter()
+        .any(|f| f.verdict == Verdict::WouldDelete)
+    {
+        Running::snapshot()
+    } else {
+        Err("no process listing".to_owned())
+    };
     let mut moved = Vec::new();
     let mut actions = Vec::new();
     for finding in plan
@@ -71,7 +102,7 @@ pub fn run(
         .filter(|f| f.mode == Mode::Delete && f.verdict == Verdict::WouldDelete)
     {
         progress();
-        if let Some(verdict) = recheck(config, locations, &protected, finding) {
+        if let Some(verdict) = recheck(config, locations, &protected, &running, finding) {
             finding.detail = match &verdict {
                 Verdict::Blocked { detail, .. } => Some(format!("at action time: {detail}")),
                 _ => Some("at action time".to_owned()),
@@ -100,11 +131,13 @@ pub fn run(
             actions.push(quarantine.finish(m, &open));
         }
     }
+    let ran = run_commands(config, locations, &mut quarantine, &mut plan, progress);
     let report = Report {
         free_after: disk::free_bytes(&locations.home),
         plan,
         recovered,
         actions,
+        ran,
         free_before,
     };
     let previous = state.read_clean()?;
@@ -123,12 +156,104 @@ pub fn run(
     Ok(report)
 }
 
+/// Runs the delete-mode `would-run` commands, each after a fresh `unless_running` check.
+/// A run that does not finish is recorded as its rule's error.
+fn run_commands(
+    config: &Config,
+    locations: &Locations,
+    quarantine: &mut Quarantine,
+    plan: &mut Plan,
+    progress: &mut dyn FnMut(),
+) -> Vec<Ran> {
+    let mut ran = Vec::new();
+    let mut errors = Vec::new();
+    for run in plan
+        .runs
+        .iter_mut()
+        .filter(|r| r.mode == Mode::Delete && r.verdict == RunVerdict::WouldRun)
+    {
+        progress();
+        command::stop_if_asked();
+        let (Some(rule), Some(declared)) = (
+            config.rules.iter().find(|r| r.name == run.rule),
+            config.command(&run.command),
+        ) else {
+            continue;
+        };
+        let running = Running::snapshot();
+        if let Some(why) = command::blocked(&rule.unless_running, &running) {
+            run.verdict = RunVerdict::Blocked;
+            run.detail = Some(format!("at action time: {why}"));
+            continue;
+        }
+        let id = match quarantine.command_start(&run.rule, &run.command, &run.argv) {
+            Ok(id) => id,
+            Err(e) => {
+                errors.push(command_error(
+                    run,
+                    &format!("cannot write the ledger: {e:#}"),
+                ));
+                continue;
+            }
+        };
+        let before = disk::free_bytes(&locations.home);
+        let outcome = command::execute(declared, &locations.home, progress);
+        let after = disk::free_bytes(&locations.home);
+        let freed_about = before
+            .zip(after)
+            .map(|(b, a)| i64::try_from(i128::from(a) - i128::from(b)).unwrap_or_default());
+        let mut detail = outcome.detail;
+        let recorded = quarantine.command_end(
+            &id,
+            outcome.result,
+            outcome.exit,
+            freed_about,
+            detail.clone(),
+        );
+        if let Err(e) = &recorded {
+            detail = Some(format!("cannot write the ledger: {e:#}"));
+        }
+        // Told to stop: the run is recorded and its group killed, so stop now.
+        command::stop_if_asked();
+        if outcome.result != RunResult::Done || recorded.is_err() {
+            let why = detail.clone().unwrap_or_default();
+            errors.push(command_error(
+                run,
+                &format!("{}: {why}", outcome.result.label()),
+            ));
+        }
+        ran.push(Ran {
+            id,
+            rule: run.rule.clone(),
+            command: run.command.clone(),
+            argv: run.argv.clone(),
+            result: outcome.result,
+            exit: outcome.exit,
+            freed_about,
+            detail,
+        });
+    }
+    command::stop_if_asked();
+    plan.rule_errors.extend(errors);
+    ran
+}
+
+fn command_error(run: &super::Run, why: &str) -> RuleError {
+    RuleError {
+        rule: run.rule.clone(),
+        mode: run.mode,
+        error: format!("command {} {why}", run.command),
+    }
+}
+
 /// The checks repeated at action time on fresh facts: G1 on a fresh measure, coverage
-/// recomputed for this path (failing closed), the signature, G4. `Some` is the new verdict.
+/// recomputed for this path (failing closed), the signature, `unless_running`, G4. `Some` is
+/// the new verdict.
 fn recheck(
     config: &Config,
     locations: &Locations,
     protected: &Protected,
+    running: &Result<Running, String>,
     finding: &Finding,
 ) -> Option<Verdict> {
     let blocked = |guard, detail| Some(Verdict::Blocked { guard, detail });
@@ -153,6 +278,14 @@ fn recheck(
     let signatures: Vec<String> = finding.signature.iter().cloned().collect();
     if scan::signature(&finding.path, &signatures).is_none() {
         return Some(Verdict::SuggestNoSignature);
+    }
+    let names = config
+        .rules
+        .iter()
+        .find(|r| r.name == finding.rule)
+        .map_or(&[][..], |r| r.unless_running.as_slice());
+    if let Some(detail) = command::blocked(names, running) {
+        return blocked(Guard::G3, detail);
     }
     if let Err(detail) = guards::g4(&candidate, SystemTime::now()) {
         return blocked(Guard::G4, detail);
@@ -223,6 +356,12 @@ fn record(
             })
             .count(),
         rule_failures,
+        commands_ran: report
+            .ran
+            .iter()
+            .filter(|r| r.result == RunResult::Done)
+            .count(),
+        commands_freed_about: report.ran.iter().map(|r| r.freed_about).sum(),
         quarantine: quarantine.entries(),
     }
 }

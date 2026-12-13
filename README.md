@@ -16,7 +16,7 @@ would-delete findings, by hand or hourly from the daemon. Design and its reasons
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
-| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
+| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings and runs the would-run commands of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
 
 Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
 `NO_COLOR`); every command that reports a result takes `--json`, which prints only the envelope
@@ -63,7 +63,7 @@ Verdicts in the plan, in the order the engine decides them:
 | `blocked:G1` | A path invariant fails: tracked by git, holds a repository, a root, tend's own files, unreadable entries |
 | `suggest:covered` | A backup set includes it, so tend only suggests |
 | `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside |
-| `blocked:G3` | A process has a file open inside or works in the project |
+| `blocked:G3` | A process has a file open inside or works in the project, or a process the rule names in `unless_running` runs |
 | `blocked:G4` | Changed in the last 24 hours |
 | `would-delete` | Removed by `tend clean` when the rule is `mode = "delete"`; a suggest-mode rule only shows it |
 
@@ -93,6 +93,32 @@ backup set may contain the quarantine (`check-config` says `root-holds-quarantin
 is reported "up to": hard links elsewhere keep their data. A rule's `evaluate` runs in a child
 process stopped after 10 s of CPU time or 512 MiB; the config itself is first evaluated the same
 way. A rule that fails yields no findings and shows its error in the plan and `tend status`.
+
+### Commands
+
+Some clutter is a tool's own store, best pruned by the tool. Declare the command at top level,
+then let a rule ask for it:
+
+```python
+pnpm_prune = command("pnpm-store-prune", argv = ["pnpm", "store", "prune"])
+
+def prune_when_low(entries, ctx):
+    return [run(pnpm_prune)] if ctx.low_disk else []
+
+rule(name = "pnpm-store", scan = nothing(), evaluate = prune_when_low,
+     unless_running = ["pnpm"], mode = "delete")
+```
+
+`argv[0]` resolves to an absolute path on tend's `PATH` (`check-config` fails when it does not;
+the daemon's `PATH` is restic's directory plus system directories, so write an absolute path for
+tools elsewhere). The command runs with no shell, in `/`, with only `PATH` and `HOME`; anything it
+started is killed when it exits, and the whole command after `timeout` (default `"10m"`) or when
+tend is stopped. `tend clean --dry-run` and suggest-mode rules show `would-run` with the argv and
+never run it; a real pass runs it unless a process named in `unless_running` is alive (matched
+against each process's executable and argument basenames, so `node …/pnpm` counts as `pnpm`),
+writes `command-start` and `command-end` to the ledger, and reports freed space as the change in
+free bytes around the run, which is approximate. A run that fails or times out is its rule's
+error.
 
 ## The daemon
 

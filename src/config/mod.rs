@@ -1,4 +1,4 @@
-//! `config.star`: machine, destinations, backup sets and cleanup rules.
+//! `config.star`: machine, destinations, backup sets, cleanup rules and their commands.
 //!
 //! `load` evaluates the file and returns a validated [`Config`] or every error found.
 //! `check` adds the environment warnings `tend check-config` reports; root, secret and repository
@@ -6,6 +6,7 @@
 
 mod builtins;
 mod check;
+mod command;
 pub mod contained;
 mod eval;
 mod policy;
@@ -25,6 +26,7 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::locations::Locations;
 
 pub use check::check;
+pub use command::{DEFAULT_TIMEOUT, DeclaredCommand};
 pub(crate) use eval::{RuleFunction, call as call_rule};
 pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
 
@@ -36,6 +38,7 @@ pub struct Config {
     pub machine: String,
     pub destinations: Vec<Destination>,
     pub sets: Vec<BackupSet>,
+    pub commands: Vec<DeclaredCommand>,
     pub rules: Vec<Rule>,
 }
 
@@ -69,12 +72,15 @@ pub struct BackupSet {
     pub to: Vec<String>,
 }
 
-/// A cleanup rule: artifact-table candidates under `roots`, optionally filtered by `evaluate`.
+/// A cleanup rule: artifact-table candidates under `roots`, optionally filtered by `evaluate`,
+/// which may also ask for declared commands.
 pub struct Rule {
     pub name: String,
     pub roots: Vec<PathBuf>,
     pub table: Vec<Artifact>,
     pub mode: Mode,
+    /// Process names (executable or script basename) that block every action of the rule.
+    pub unless_running: Vec<String>,
     pub evaluate: Option<RuleFunction>,
 }
 
@@ -84,6 +90,7 @@ impl fmt::Debug for Rule {
             .field("name", &self.name)
             .field("roots", &self.roots)
             .field("mode", &self.mode)
+            .field("unless_running", &self.unless_running)
             .field("has_evaluate", &self.evaluate.is_some())
             .finish_non_exhaustive()
     }
@@ -114,6 +121,10 @@ impl Config {
 
     pub fn set(&self, name: &str) -> Option<&BackupSet> {
         self.sets.iter().find(|s| s.name == name)
+    }
+
+    pub fn command(&self, name: &str) -> Option<&DeclaredCommand> {
+        self.commands.iter().find(|c| c.name == name)
     }
 }
 
@@ -193,12 +204,14 @@ impl<'a> Validator<'a> {
         }
         let destinations = self.destinations(declarations.destinations);
         let sets = self.sets(declarations.sets, &destinations);
+        let commands = self.commands(declarations.commands);
         let rules = self.rules(declarations.rules);
         if self.errors.is_empty() {
             Ok(Config {
                 machine,
                 destinations,
                 sets,
+                commands,
                 rules,
             })
         } else {
@@ -348,13 +361,72 @@ impl<'a> Validator<'a> {
                 for row in &rule.table {
                     self.artifact(&rule.name, row);
                 }
+                if rule
+                    .unless_running
+                    .iter()
+                    .any(|n| n.is_empty() || n.contains('/'))
+                {
+                    self.errors.push(Diagnostic::error(
+                        Code::InvalidRule,
+                        format!(
+                            "rule {}: unless_running names processes, not paths: {:?}",
+                            rule.name, rule.unless_running
+                        ),
+                    ));
+                }
                 Rule {
                     roots: self.roots(&format!("rule {}", rule.name), &rule.roots),
                     name: rule.name,
                     table: rule.table,
                     mode,
+                    unless_running: rule.unless_running,
                     evaluate: rule.evaluate,
                 }
+            })
+            .collect()
+    }
+
+    fn commands(&mut self, decls: Vec<eval::CommandDecl>) -> Vec<DeclaredCommand> {
+        self.unique("command", decls.iter().map(|c| c.name.as_str()));
+        decls
+            .into_iter()
+            .filter_map(|decl| {
+                let Some(first) = decl.argv.first() else {
+                    self.errors.push(Diagnostic::error(
+                        Code::InvalidCommand,
+                        format!("command {}: argv is empty", decl.name),
+                    ));
+                    return None;
+                };
+                let first = self.locations.expand(first);
+                if let Some(why) = command::invalid(&first) {
+                    self.errors.push(Diagnostic::error(
+                        Code::InvalidCommand,
+                        format!("command {}: {why}", decl.name),
+                    ));
+                }
+                let program = command::resolve(&first);
+                let timeout = match decl.timeout.as_deref() {
+                    None => DEFAULT_TIMEOUT,
+                    Some(text) => parse_duration(text)
+                        .and_then(|d| d.try_into().ok())
+                        .unwrap_or_else(|| {
+                            self.errors.push(Diagnostic::error(
+                                Code::InvalidCommand,
+                                format!(
+                                    "command {}: timeout = {text:?} is not a duration",
+                                    decl.name
+                                ),
+                            ));
+                            DEFAULT_TIMEOUT
+                        }),
+                };
+                Some(DeclaredCommand {
+                    name: decl.name,
+                    argv: decl.argv,
+                    program,
+                    timeout,
+                })
             })
             .collect()
     }

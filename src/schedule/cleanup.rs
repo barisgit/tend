@@ -78,8 +78,8 @@ pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
                 AlertKind::RuleError,
                 rule,
                 format!(
-                    "Cleanup rule {rule} failed {} passes in a row, so tend deletes nothing \
-                     for it: {}. Run: tend clean --dry-run --rule {rule}",
+                    "Cleanup rule {rule} failed {} passes in a row, so its clutter is not \
+                     cleaned: {}. Run: tend clean --dry-run --rule {rule}",
                     failure.passes,
                     failure.error.lines().next().unwrap_or_default()
                 ),

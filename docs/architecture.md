@@ -119,8 +119,8 @@ root may hold it.
   once per low-disk episode (low now, and the last run was not). A failing `due` is that
   command's error, never a load error, so it cannot stop backups. The engine keeps what must not
   depend on config: a failed or timed-out run backs off like any task (15 min, 1 h, then 6 h)
-  whatever `due` says, and two such runs in a row of a delete-mode command raise
-  `command-error`; an interrupted run or one `unless_running` held back is not a failure.
+  whatever `due` says, and two such runs in a row of a delete-mode command, or two passes in a
+  row its `due` fails, raise `command-error`; an interrupted run or one `unless_running` held back is not a failure.
 - `argv[0]` resolves to an absolute path on tend's `PATH` when the config loads; one that does not
   resolve is a `check-config` error but only a failed run at run time, because the daemon's `PATH`
   (restic's directory plus system directories) may lack a tool the shell has, and that must not

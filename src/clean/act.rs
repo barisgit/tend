@@ -116,6 +116,7 @@ pub fn run(
     let previous = state.read_clean()?;
     let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
     record.commands = command::records(config, locations, &report.plan.runs);
+    count_due_failures(&mut record, previous.as_ref(), only_rule.is_some());
     if let Some(previous) = previous.filter(|_| only_rule.is_some()) {
         carry_over(&mut record, previous, only_rule);
     }
@@ -125,19 +126,28 @@ pub fn run(
     Ok(report)
 }
 
-/// A pass limited to one rule says nothing about the other rules' failures, nor about the
-/// commands' `due`: keep what the last pass recorded.
+/// Passes in a row each command's `due` failed. A pass limited to one rule evaluates no
+/// `due`, so it keeps what the last pass recorded.
+fn count_due_failures(record: &mut CleanRecord, previous: Option<&CleanRecord>, limited: bool) {
+    for (name, command) in &mut record.commands {
+        let before = previous.and_then(|p| p.commands.get(name));
+        let passes = before.map_or(0, |c| c.due_failures);
+        if limited {
+            command.due_error = before.and_then(|c| c.due_error.clone());
+            command.due_failures = passes;
+        } else if command.due_error.is_some() {
+            command.due_failures = passes + 1;
+        }
+    }
+}
+
+/// A pass limited to one rule says nothing about the other rules' failures: keep what the
+/// last pass recorded.
 fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only_rule: Option<&str>) {
     for (rule, failure) in previous.rule_failures {
         if Some(rule.as_str()) != only_rule {
             record.rule_failures.entry(rule).or_insert(failure);
         }
-    }
-    for (name, command) in &mut record.commands {
-        command.due_error = previous
-            .commands
-            .get(name)
-            .and_then(|c| c.due_error.clone());
     }
 }
 

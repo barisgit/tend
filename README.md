@@ -166,7 +166,7 @@ the same conditions under "needs you":
 | `overdue` | No complete backup for twice `every` |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
-| `command-error` | A `mode = "delete"` command failed or timed out two runs in a row; cleared by its next successful run |
+| `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |
 | `low-disk` | Free space is still below 20 GiB after a cleanup pass ran under low disk |
 
 Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`

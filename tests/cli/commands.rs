@@ -224,6 +224,44 @@ fn a_failing_due_is_the_commands_error_and_backoff_overrides_due() {
     assert_eq!(plan["data"]["runs"][0]["verdict"], "would-run", "{plan:#}");
 }
 
+/// A `due` failing two passes in a row needs the user, until it evaluates; a pass limited to
+/// one rule evaluates no `due` and changes nothing.
+#[test]
+fn a_delete_command_whose_due_fails_twice_alerts_until_it_evaluates() {
+    let sandbox = Sandbox::new();
+    let broken = "command(name = \"broken\", argv = [\"/bin/echo\"], due = lambda ctx: ctx.nope, mode = \"delete\")\n";
+    fs::create_dir_all(sandbox.path("work")).unwrap();
+    let rule = format!(
+        "rule(name = \"r\", scan = artifacts(roots = [\"{}\"], table = []))\n",
+        sandbox.path("work").display()
+    );
+    sandbox.config(&(broken.to_owned() + &rule));
+    let needs_you = |sandbox: &Sandbox| {
+        sandbox.tend_json(&["status", "--json"])["data"]["needs_you"].to_string()
+    };
+    sandbox.tend(&["clean", "--json"]);
+    assert!(!needs_you(&sandbox).contains("command-error"));
+    sandbox.tend(&["clean", "--rule", "r", "--json"]);
+    assert!(
+        !needs_you(&sandbox).contains("command-error"),
+        "a --rule pass counted"
+    );
+    sandbox.tend(&["clean", "--json"]);
+    let alerts = needs_you(&sandbox);
+    assert!(
+        alerts.contains("command-error") && alerts.contains("due failed"),
+        "{alerts}"
+    );
+
+    sandbox.config(&command(
+        "broken",
+        &["/bin/echo"],
+        ", unless_running = [\"tend-test-none\"]",
+    ));
+    sandbox.tend(&["clean", "--json"]);
+    assert!(!needs_you(&sandbox).contains("command-error"));
+}
+
 /// Two failed runs in a row need the user; an interrupted run between them does not reset the
 /// count, a successful one clears it.
 #[test]

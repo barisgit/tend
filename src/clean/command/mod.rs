@@ -255,6 +255,7 @@ pub(super) fn records(
                 error: history.last_error,
                 not_before: history.retry.not_before,
                 due_error,
+                due_failures: 0,
             };
             (command.name.clone(), record)
         })

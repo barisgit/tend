@@ -304,6 +304,9 @@ pub struct CommandRecord {
     /// Its `due` function failed in this pass, so it did not run.
     #[serde(default)]
     pub due_error: Option<String>,
+    /// Passes in a row its `due` failed.
+    #[serde(default)]
+    pub due_failures: u32,
 }
 
 /// One finished run of a declared command.

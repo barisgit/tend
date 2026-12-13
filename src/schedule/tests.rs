@@ -497,6 +497,7 @@ fn a_delete_command_failing_twice_needs_the_user() {
         error: Some("timed out".to_owned()),
         not_before: None,
         due_error: None,
+        due_failures: 0,
     };
     let mut last = cleaned(t0(), false);
     last.commands
@@ -510,4 +511,18 @@ fn a_delete_command_failing_twice_needs_the_user() {
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].kind, AlertKind::CommandError);
     assert!(alerts[0].message.contains("twice"), "{}", alerts[0].message);
+
+    let mut broken = command(crate::config::Mode::Delete, 0);
+    broken.due_error = Some("error: no attribute `nope`".to_owned());
+    broken.due_failures = 1;
+    last.commands.insert("broken".to_owned(), broken.clone());
+    assert_eq!(cleanup_alerts(Some(&last)).len(), 1);
+    broken.due_failures = 2;
+    last.commands.insert("broken".to_owned(), broken);
+    let alerts = cleanup_alerts(Some(&last));
+    assert_eq!(alerts.len(), 2);
+    assert!(
+        alerts.iter().any(|a| a.message.contains("due failed")),
+        "{alerts:?}"
+    );
 }

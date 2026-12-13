@@ -4,14 +4,14 @@
 
 tend is a personal macOS tool for restic backups, cleanup of rebuildable clutter and repository
 upkeep. [`docs/architecture.md`](docs/architecture.md) holds how it works and why; read it before changing
-behavior.
+behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `just setup` | Installs the pre-commit hook, checks for cargo, just, restic and git, fetches crates |
-| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests |
+| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests; GitHub Actions runs it on macOS for pull requests and main |
 | `just lint` | The pre-commit gate: formatting, Clippy, quality baseline |
 | `just test` | All tests, including the end-to-end test against a real restic repository |
 | `just run <args>` | Runs `tend` from source |

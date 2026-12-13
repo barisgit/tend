@@ -4,7 +4,13 @@ name = "tend-backup"
 description = "Personal macOS backups (restic), rebuildable-clutter cleanup and repository upkeep"
 version = "0.1.0"
 edition = "2024"
-publish = false
+license = "MIT"
+repository = "https://github.com/barisgit/tend"
+readme = "README.md"
+keywords = ["backup", "restic", "macos", "cleanup", "daemon"]
+categories = ["command-line-utilities", "filesystem"]
+# The crate carries what builds and documents tend; tests and dev tooling stay in the repository.
+include = ["/src", "/examples", "/README.md", "/LICENSE", "/docs/architecture.md"]
 
 [[bin]]
 name = "tend"

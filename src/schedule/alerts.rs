@@ -32,6 +32,8 @@ pub enum AlertKind {
     ConfigInvalid,
     /// A delete-mode cleanup rule failed in passes in a row.
     RuleError,
+    /// A delete-mode command failed or timed out in runs in a row.
+    CommandError,
     /// Free space stayed below the low-disk level after a cleanup pass.
     LowDisk,
 }
@@ -44,6 +46,7 @@ impl AlertKind {
             Self::Overdue => "overdue",
             Self::ConfigInvalid => "config-invalid",
             Self::RuleError => "rule-error",
+            Self::CommandError => "command-error",
             Self::LowDisk => "low-disk",
         }
     }

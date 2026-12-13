@@ -4,6 +4,8 @@
 #[cfg(test)]
 mod clean;
 #[cfg(test)]
+mod commands;
+#[cfg(test)]
 mod daemon;
 #[cfg(test)]
 mod drill;

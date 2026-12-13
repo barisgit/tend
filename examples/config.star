@@ -3,7 +3,7 @@
 #
 # Paths may start with ~/. Roots must exist. Nothing here is a product default.
 
-load("std.star", "std_artifacts", "std_idle")
+load("std.star", "std_artifacts", "std_every", "std_idle")
 
 # Passed to restic as --host, so a replacement Mac continues the same history.
 machine = "mbp"
@@ -49,3 +49,13 @@ rule(
     scan = artifacts(roots = ["~/Programming_local"], table = std_artifacts + [stm32]),
     evaluate = std_idle,
 )
+
+# A tool's own store is pruned by the tool: weekly, and once more whenever free space turns
+# low, never while the tool runs. due(ctx) is a function like evaluate; std_every is the
+# standard one. argv[0] must resolve on tend's PATH (the daemon's is restic's directory plus
+# system directories: write an absolute or ~/ path for tools elsewhere). Uncomment with the
+# tool installed.
+# command(name = "pnpm-store", argv = ["pnpm", "store", "prune"],
+#         due = std_every("7d", low_disk = True), unless_running = ["pnpm"], mode = "delete")
+# command(name = "uv-cache", argv = ["uv", "cache", "prune"],
+#         due = std_every("7d", low_disk = True), unless_running = ["uv"], mode = "delete")

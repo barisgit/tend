@@ -7,10 +7,10 @@
 use jiff::{SignedDuration, Timestamp};
 
 use super::alerts::{Alert, AlertKind};
-use crate::cli::output::bytes;
+use crate::cli::output::{bytes, headline};
 use crate::config::Mode;
 use crate::disk;
-use crate::state::CleanRecord;
+use crate::state::{CleanRecord, CommandRecord};
 
 /// Time between cleanup passes.
 const CLEAN_EVERY: SignedDuration = SignedDuration::from_hours(1);
@@ -19,6 +19,9 @@ const CLEAN_EVERY: SignedDuration = SignedDuration::from_hours(1);
 const LOW_DISK_GAP: SignedDuration = SignedDuration::from_mins(10);
 /// Passes in a row a delete-mode rule fails before it alerts.
 const RULE_FAILURES_TO_ALERT: u32 = 2;
+/// Runs in a row a delete-mode command fails or times out, or passes in a row its `due` fails,
+/// before it alerts.
+const COMMAND_FAILURES_TO_ALERT: u32 = 2;
 
 /// Why the daemon starts a cleanup pass; recorded in the cleanup record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -64,7 +67,9 @@ pub fn cleanup_due(
 }
 
 /// The cleanup conditions that need the user: a delete-mode rule that keeps failing (its
-/// findings are skipped, so its clutter grows), and free space still low after a pass.
+/// findings are skipped, so its clutter grows), a delete-mode command whose runs keep failing
+/// (until one succeeds) or whose `due` keeps failing (until it evaluates), and free space still
+/// low after a pass.
 pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
     let Some(record) = last else {
         return Vec::new();
@@ -86,6 +91,13 @@ pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
             )
         })
         .collect();
+    alerts.extend(
+        record
+            .commands
+            .iter()
+            .filter(|(_, c)| c.mode == Mode::Delete)
+            .filter_map(|(name, command)| command_alert(name, command)),
+    );
     if record.low_disk && disk::is_low(record.free_after) {
         alerts.push(Alert::new(
             AlertKind::LowDisk,
@@ -100,4 +112,26 @@ pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
         ));
     }
     alerts
+}
+
+/// A delete-mode command's `command-error`: its runs or its `due` failed twice in a row.
+fn command_alert(name: &str, command: &CommandRecord) -> Option<Alert> {
+    let first_line = |e: Option<&str>| headline(e.unwrap_or_default()).to_owned();
+    let message = if command.due_failures >= COMMAND_FAILURES_TO_ALERT {
+        format!(
+            "Cleanup command {name}'s due failed {} passes in a row, so it never runs: {}. \
+             Run: tend clean --dry-run",
+            command.due_failures,
+            first_line(command.due_error.as_deref())
+        )
+    } else if command.failures >= COMMAND_FAILURES_TO_ALERT {
+        format!(
+            "Cleanup command {name} failed {} runs in a row: {}. Run: tend status",
+            command.failures,
+            first_line(command.error.as_deref())
+        )
+    } else {
+        return None;
+    };
+    Some(Alert::new(AlertKind::CommandError, name, message))
 }

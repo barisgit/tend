@@ -5,6 +5,7 @@
 
 mod alerts;
 mod cleanup;
+mod commands;
 mod damage;
 mod due;
 mod power;
@@ -14,6 +15,7 @@ mod tests;
 
 pub use alerts::{Alert, DestinationRecords, alerts, repair_steps, to_deliver};
 pub use cleanup::{CleanTrigger, cleanup_alerts, cleanup_due};
+pub use commands::{CommandHistory, RunEnd};
 pub use damage::{found, passed};
 pub use due::{
     End, Hold, Plan, after_attempt, backup_next, check_next, drill_next, holds, overdue, plan,

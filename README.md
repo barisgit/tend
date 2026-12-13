@@ -4,7 +4,8 @@ tend is a personal macOS tool, with server support planned later, for restic bac
 
 Status: third slice. Foreground and scheduled backups, repository upkeep (forget, prune,
 rotating check, restore drill), alerts, status and cleanup work: rules in `mode = "delete"` remove their
-would-delete findings, by hand or hourly from the daemon. Design and its reasons:
+would-delete findings and due delete-mode commands prune tools' own stores, by hand or hourly
+from the daemon. Design and its reasons:
 [docs/architecture.md](docs/architecture.md).
 
 | Command | What it does |
@@ -12,11 +13,11 @@ would-delete findings, by hand or hourly from the daemon. Design and its reasons
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
-| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
+| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, next run and failures; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
-| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
+| `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules and runs the due `mode = "delete"` commands; `--rule` plans that rule alone, without commands; `--dry-run` stops after the plan. Exit 1 when a rule failed, a removal did not finish or a command or its `due` failed, 75 when another cleanup runs |
 
 Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
 `NO_COLOR`); every command that reports a result takes `--json`, which prints only the envelope
@@ -94,6 +95,42 @@ is reported "up to": hard links elsewhere keep their data. A rule's `evaluate` r
 process stopped after 10 s of CPU time or 512 MiB; the config itself is first evaluated the same
 way. A rule that fails yields no findings and shows its error in the plan and `tend status`.
 
+### Commands
+
+Some clutter is a tool's own store, best pruned by the tool. Declare the command at top level:
+
+```python
+load("std.star", "std_every")
+
+command(name = "pnpm-store", argv = ["pnpm", "store", "prune"],
+        due = std_every("7d", low_disk = True), unless_running = ["pnpm"], mode = "delete")
+```
+
+`due(ctx)` decides when it runs, evaluated each pass in a limited child process like a rule's
+`evaluate`. `ctx` holds what rules see (`now`, `home`, `low_disk`, `free_bytes`) and
+`last_run`: `None`, or `finished` (Unix seconds), `low_disk` (whether that run started under low
+disk) and `ok`. `std_every(period, low_disk = False)` is due when the command never ran, its last
+run failed, or `period` has passed since it ran, and with `low_disk = True` also once per
+low-disk episode; `seconds("7d")` converts a period for your own function. A `due` that fails
+is that command's error, shown in the plan and `tend status`; it does not stop the config
+loading. Whatever `due` says, a failed or timed-out run backs off (15 min, 1 h, then 6 h).
+`argv[0]` resolves to
+an absolute path on tend's `PATH` (`check-config` fails when it does not; the daemon's `PATH` is
+restic's directory plus system directories, so write an absolute or `~/` path for tools
+elsewhere). The command runs with no shell, in `/`, with only `PATH` and `HOME`; anything it
+started is killed when it exits, and the whole command after `timeout` (default `"10m"`) or when
+tend is stopped.
+
+| Verdict | Meaning |
+|---|---|
+| `not-due` | `due` returned `False`, or a failure holds it back |
+| `error` | `due` failed |
+| `blocked:G3` | A process named in `unless_running` runs, matched by executable and argument basenames (`node …/pnpm` counts as `pnpm`) |
+| `would-run` | Run by `tend clean` when `mode = "delete"`; `--dry-run` and suggest mode only show the argv |
+
+A run writes `command-start` and `command-end` to the ledger and reports freed space as the change
+in free bytes around it, which is approximate.
+
 ## The daemon
 
 `tend daemon` decides per (set, destination) what is due from the age of its last complete
@@ -129,6 +166,7 @@ the same conditions under "needs you":
 | `overdue` | No complete backup for twice `every` |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
+| `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |
 | `low-disk` | Free space is still below 20 GiB after a cleanup pass ran under low disk |
 
 Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`

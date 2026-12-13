@@ -252,7 +252,7 @@ impl Daemon<'_> {
                 return Vec::new();
             }
         };
-        let due = (!config.rules.is_empty() && !self.children.is_running(CLEANUP))
+        let due = (config.cleans() && !self.children.is_running(CLEANUP))
             .then(|| schedule::cleanup_due(last.as_ref(), self.cleanup_spawned, low_disk, now))
             .flatten();
         if let Some(trigger) = due

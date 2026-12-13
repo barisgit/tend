@@ -1,7 +1,9 @@
-//! Environment checks for `tend check-config`: restic, roots, secrets and repositories.
+//! Environment checks for `tend check-config`: restic, commands, roots, secrets and
+//! repositories.
 //!
 //! Root, secret and repository problems are warnings: a locked keychain or an unplugged
-//! disk must not fail a rebuild. These checks never read a secret and never touch the network.
+//! disk must not fail a rebuild. A command whose program does not resolve is an error. These
+//! checks never read a secret and never touch the network.
 
 use std::fs;
 use std::path::Path;
@@ -29,6 +31,17 @@ pub fn check(config: &Config, locations: &Locations) -> Vec<Diagnostic> {
             ),
         )),
         Ok(_) => {}
+    }
+    for command in &config.commands {
+        if let Err(why) = &command.program {
+            diagnostics.push(
+                Diagnostic::error(
+                    Code::CommandUnresolved,
+                    format!("command {}: {why}", command.name),
+                )
+                .hint("write argv[0] as an absolute path, or put the tool on PATH"),
+            );
+        }
     }
     let roots = config
         .sets

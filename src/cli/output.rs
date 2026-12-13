@@ -111,6 +111,16 @@ pub fn bytes(n: u64) -> String {
     format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit + 1])
 }
 
+/// The line of a multi-line error that says what failed: Starlark's `error:` line after its
+/// traceback, else the first.
+pub fn headline(error: &str) -> &str {
+    error
+        .lines()
+        .find(|l| l.starts_with("error:"))
+        .or_else(|| error.lines().next())
+        .unwrap_or_default()
+}
+
 /// Age of `at` relative to `now`: `40s ago`, `12m ago`, `5h ago`, `3d ago`.
 pub fn age(at: Timestamp, now: Timestamp) -> String {
     let secs = now.as_second().saturating_sub(at.as_second()).max(0);

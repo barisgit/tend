@@ -1,4 +1,4 @@
-//! `config.star`: machine, destinations, backup sets and cleanup rules.
+//! `config.star`: machine, destinations, backup sets, cleanup rules and commands.
 //!
 //! `load` evaluates the file and returns a validated [`Config`] or every error found.
 //! `check` adds the environment warnings `tend check-config` reports; root, secret and repository
@@ -6,6 +6,7 @@
 
 mod builtins;
 mod check;
+mod command;
 pub mod contained;
 mod eval;
 mod policy;
@@ -25,7 +26,8 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::locations::Locations;
 
 pub use check::check;
-pub(crate) use eval::{RuleFunction, call as call_rule};
+pub use command::{DEFAULT_TIMEOUT, DeclaredCommand};
+pub(crate) use eval::{ConfigFunction, call as call_function};
 pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
 
 /// A validated configuration: names are unique, references resolve, roots exist and are
@@ -37,6 +39,7 @@ pub struct Config {
     pub destinations: Vec<Destination>,
     pub sets: Vec<BackupSet>,
     pub rules: Vec<Rule>,
+    pub commands: Vec<DeclaredCommand>,
 }
 
 /// One restic repository, how to unlock it, its backup interval and retention.
@@ -75,7 +78,7 @@ pub struct Rule {
     pub roots: Vec<PathBuf>,
     pub table: Vec<Artifact>,
     pub mode: Mode,
-    pub evaluate: Option<RuleFunction>,
+    pub evaluate: Option<ConfigFunction>,
 }
 
 impl fmt::Debug for Rule {
@@ -99,12 +102,21 @@ pub struct Artifact {
     pub signatures: Vec<String>,
 }
 
-/// A rule's consent to unattended deletion.
+/// A rule's or command's consent to unattended deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Suggest,
     Delete,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Suggest => "suggest",
+            Self::Delete => "delete",
+        }
+    }
 }
 
 impl Config {
@@ -114,6 +126,11 @@ impl Config {
 
     pub fn set(&self, name: &str) -> Option<&BackupSet> {
         self.sets.iter().find(|s| s.name == name)
+    }
+
+    /// Whether cleanup has anything to do: a rule or a command.
+    pub fn cleans(&self) -> bool {
+        !self.rules.is_empty() || !self.commands.is_empty()
     }
 }
 
@@ -194,12 +211,14 @@ impl<'a> Validator<'a> {
         let destinations = self.destinations(declarations.destinations);
         let sets = self.sets(declarations.sets, &destinations);
         let rules = self.rules(declarations.rules);
+        let commands = self.commands(declarations.commands);
         if self.errors.is_empty() {
             Ok(Config {
                 machine,
                 destinations,
                 sets,
                 rules,
+                commands,
             })
         } else {
             Err(self.errors)
@@ -331,20 +350,7 @@ impl<'a> Validator<'a> {
         decls
             .into_iter()
             .map(|rule| {
-                let mode = match rule.mode.as_str() {
-                    "delete" => Mode::Delete,
-                    "suggest" => Mode::Suggest,
-                    other => {
-                        self.errors.push(Diagnostic::error(
-                            Code::InvalidMode,
-                            format!(
-                                "rule {}: mode must be \"suggest\" or \"delete\", got {other:?}",
-                                rule.name
-                            ),
-                        ));
-                        Mode::Suggest
-                    }
-                };
+                let mode = self.mode(&format!("rule {}", rule.name), &rule.mode);
                 for row in &rule.table {
                     self.artifact(&rule.name, row);
                 }
@@ -357,6 +363,75 @@ impl<'a> Validator<'a> {
                 }
             })
             .collect()
+    }
+
+    fn mode(&mut self, owner: &str, mode: &str) -> Mode {
+        match mode {
+            "delete" => Mode::Delete,
+            "suggest" => Mode::Suggest,
+            other => {
+                self.errors.push(Diagnostic::error(
+                    Code::InvalidMode,
+                    format!("{owner}: mode must be \"suggest\" or \"delete\", got {other:?}"),
+                ));
+                Mode::Suggest
+            }
+        }
+    }
+
+    fn commands(&mut self, decls: Vec<eval::CommandDecl>) -> Vec<DeclaredCommand> {
+        self.unique("command", decls.iter().map(|c| c.name.as_str()));
+        decls
+            .into_iter()
+            .filter_map(|decl| {
+                let owner = format!("command {}", decl.name);
+                let mut problems = Vec::new();
+                let Some(first) = decl.argv.first() else {
+                    self.command_error(&owner, "argv is empty");
+                    return None;
+                };
+                let first = self.locations.expand(first);
+                problems.extend(command::invalid(&first));
+                let timeout = match decl.timeout.as_deref() {
+                    None => DEFAULT_TIMEOUT,
+                    Some(text) => parse_duration(text)
+                        .and_then(|d| d.try_into().ok())
+                        .unwrap_or_else(|| {
+                            problems.push(format!("timeout = {text:?} is not a duration"));
+                            DEFAULT_TIMEOUT
+                        }),
+                };
+                if decl
+                    .unless_running
+                    .iter()
+                    .any(|n| n.is_empty() || n.contains('/'))
+                {
+                    problems.push(format!(
+                        "unless_running names processes, not paths: {:?}",
+                        decl.unless_running
+                    ));
+                }
+                for problem in problems {
+                    self.command_error(&owner, &problem);
+                }
+                Some(DeclaredCommand {
+                    program: command::resolve(&first),
+                    mode: self.mode(&owner, &decl.mode),
+                    name: decl.name,
+                    argv: decl.argv,
+                    due: decl.due,
+                    unless_running: decl.unless_running,
+                    timeout,
+                })
+            })
+            .collect()
+    }
+
+    fn command_error(&mut self, owner: &str, problem: &str) {
+        self.errors.push(Diagnostic::error(
+            Code::InvalidCommand,
+            format!("{owner}: {problem}"),
+        ));
     }
 
     fn artifact(&mut self, rule: &str, row: &Artifact) {

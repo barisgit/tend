@@ -1,6 +1,7 @@
 //! A real cleanup pass: recover the quarantine, plan, recheck each delete-mode `would-delete`
 //! finding, rename the survivors into the quarantine, take a fresh `lsof`, rename back what is
-//! now open, remove the rest, and record the pass for status and alerts.
+//! now open, remove the rest, run the due delete-mode commands, and record the pass for status
+//! and alerts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,6 +10,7 @@ use std::time::SystemTime;
 
 use jiff::Timestamp;
 
+use super::command::{self, Ran, Run, RunResult, RunVerdict};
 use super::guards::{self, OpenFiles, Protected};
 use super::quarantine::{Action, ActionResult, Quarantine};
 use super::scan::{self, Candidate};
@@ -37,6 +39,8 @@ pub struct Report {
     /// Intents an interrupted pass left, resolved first.
     pub recovered: Vec<Action>,
     pub actions: Vec<Action>,
+    /// Commands that ran.
+    pub ran: Vec<Ran>,
     pub free_before: Option<u64>,
     pub free_after: Option<u64>,
 }
@@ -100,27 +104,56 @@ pub fn run(
             actions.push(quarantine.finish(m, &open));
         }
     }
+    let ran = command::run_due(config, locations, &mut quarantine, &mut plan.runs, progress);
     let report = Report {
         free_after: disk::free_bytes(&locations.home),
         plan,
         recovered,
         actions,
+        ran,
         free_before,
     };
     let previous = state.read_clean()?;
     let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
-    // A pass limited to one rule says nothing about the others' failures.
-    if only_rule.is_some()
-        && let Some(previous) = previous
-    {
-        for (rule, failure) in previous.rule_failures {
-            if Some(rule.as_str()) != only_rule {
-                record.rule_failures.entry(rule).or_insert(failure);
-            }
-        }
+    record.commands = command::records(config, locations, &report.plan.runs);
+    count_due_failures(&mut record, previous.as_ref(), &report.plan.runs);
+    if let Some(previous) = previous.filter(|_| only_rule.is_some()) {
+        carry_over(&mut record, previous, only_rule);
     }
     state.write_clean(&lock, &record)?;
+    // A stop asked for after the last run, now that the pass is recorded.
+    command::stop_if_asked();
     Ok(report)
+}
+
+/// Passes in a row each command's `due` failed. A pass that did not evaluate it (limited to
+/// one rule, failures holding it back, an unreadable ledger) keeps what the last pass recorded.
+fn count_due_failures(record: &mut CleanRecord, previous: Option<&CleanRecord>, runs: &[Run]) {
+    for (name, command) in &mut record.commands {
+        let before = previous.and_then(|p| p.commands.get(name));
+        let passes = before.map_or(0, |c| c.due_failures);
+        let evaluated = runs.iter().any(|r| {
+            r.command == *name
+                && r.verdict != RunVerdict::Unknown
+                && !(r.verdict == RunVerdict::NotDue && r.not_before.is_some())
+        });
+        if !evaluated {
+            command.due_error = before.and_then(|c| c.due_error.clone());
+            command.due_failures = passes;
+        } else if command.due_error.is_some() {
+            command.due_failures = passes + 1;
+        }
+    }
+}
+
+/// A pass limited to one rule says nothing about the other rules' failures: keep what the
+/// last pass recorded.
+fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only_rule: Option<&str>) {
+    for (rule, failure) in previous.rule_failures {
+        if Some(rule.as_str()) != only_rule {
+            record.rule_failures.entry(rule).or_insert(failure);
+        }
+    }
 }
 
 /// The checks repeated at action time on fresh facts: G1 on a fresh measure, coverage
@@ -223,6 +256,13 @@ fn record(
             })
             .count(),
         rule_failures,
+        commands_ran: report
+            .ran
+            .iter()
+            .filter(|r| r.result == RunResult::Done)
+            .count(),
+        commands_freed_about: report.ran.iter().map(|r| r.freed_about).sum(),
+        commands: BTreeMap::new(),
         quarantine: quarantine.entries(),
     }
 }

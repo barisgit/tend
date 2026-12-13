@@ -275,8 +275,48 @@ pub struct CleanRecord {
     pub refused: usize,
     /// Rules that failed in this pass, by name.
     pub rule_failures: BTreeMap<String, RuleFailure>,
+    /// Declared commands that ran to completion in this pass.
+    #[serde(default)]
+    pub commands_ran: usize,
+    /// Change in free bytes around this pass's runs, finished or not: approximate; `None` when
+    /// free space could not be read around one of them.
+    #[serde(default)]
+    pub commands_freed_about: Option<i64>,
+    /// Every declared command's schedule after the pass, by name.
+    #[serde(default)]
+    pub commands: BTreeMap<String, CommandRecord>,
     /// Entries left in the quarantine after the pass.
     pub quarantine: Vec<String>,
+}
+
+/// A declared command's state after a cleanup pass: its runs in the cleanup ledger and its
+/// `due` function's error.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandRecord {
+    pub mode: Mode,
+    pub last_run: Option<CommandRun>,
+    /// Failed or timed-out runs in a row; interrupted runs leave it as it was.
+    pub failures: u32,
+    /// Why the last run failed, while it keeps failing.
+    pub error: Option<String>,
+    /// Failures hold it back until then.
+    pub not_before: Option<Timestamp>,
+    /// Its `due` function failed in this pass, so it did not run.
+    #[serde(default)]
+    pub due_error: Option<String>,
+    /// Passes in a row its `due` failed.
+    #[serde(default)]
+    pub due_failures: u32,
+}
+
+/// One finished run of a declared command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRun {
+    pub finished: Timestamp,
+    /// Free space was below the low-disk level when it started.
+    pub low_disk: bool,
+    /// It exited 0 within its timeout.
+    pub ok: bool,
 }
 
 /// A rule's failure and how many passes in a row it has failed.

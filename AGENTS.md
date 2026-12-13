@@ -21,7 +21,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 
 | Module | Owns |
 |---|---|
-| `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table and `std_idle`), its limits and contained child processes, validation, environment checks |
+| `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table, `std_idle` and `std_every`), its limits and contained child processes, validation, environment checks |
 | `src/walk/` | The selection walk: layered ignore files, nested-repository rescue, exact exclude-file lines, coverage, the drill's file sample |
 | `src/restic/` | Running restic (backup, forget, prune, check, the drill's ls and restore), classifying outcomes and failure kinds, clearing provably dead local locks |
 | `src/state/` | The state directory: per-set walk, per-(set, destination) and per-destination records, the daemon record, locks, atomic writes |
@@ -30,7 +30,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | `src/drill.rs` | The restore drill: sample, list, one batched restore, byte comparison, verdict |
 | `src/upkeep.rs` | Forget, prune, the rotating check and the drill with their records, cursor and `damaged` |
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
-| `src/clean/` | Cleanup: candidate scan, rule evaluation in a contained child, engine guards and verdicts, the action-time recheck, quarantine, ledger and recovery |
+| `src/clean/` | Cleanup: candidate scan, rule `evaluate` and command `due` in a contained child, engine guards and verdicts, the action-time recheck, quarantine, ledger and recovery, declared commands and their runner |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
 | `tests/cli/` | The binary end to end against real git and restic repositories; `daemon.rs` replaces `pmset`, `osascript` and one destination's `restic` with scripts on PATH |
 

@@ -33,6 +33,7 @@ pub(super) struct Declarations {
     pub machine: Option<String>,
     pub destinations: Vec<DestinationDecl>,
     pub sets: Vec<SetDecl>,
+    pub commands: Vec<CommandDecl>,
     pub rules: Vec<RuleDecl>,
 }
 
@@ -60,19 +61,39 @@ pub(super) struct SetDecl {
     pub to: Vec<String>,
 }
 
+/// `command(...)` as written; validation resolves `argv[0]` and parses the timeout.
+pub(super) struct CommandDecl {
+    pub name: String,
+    pub argv: Vec<String>,
+    pub due: ConfigFunction,
+    pub unless_running: Vec<String>,
+    pub mode: String,
+    pub timeout: Option<String>,
+}
+
 pub(super) struct RuleDecl {
     pub name: String,
     pub roots: Vec<String>,
     pub table: Vec<Artifact>,
     pub mode: String,
-    pub evaluate: Option<RuleFunction>,
+    pub evaluate: Option<ConfigFunction>,
 }
 
-/// A rule's frozen `evaluate` function: the config module and the slot holding it.
+/// A frozen config function (a rule's `evaluate`, a command's `due`): the config module and
+/// the slot holding it.
 #[derive(Clone)]
-pub struct RuleFunction {
+pub struct ConfigFunction {
     module: FrozenModule,
     slot: String,
+}
+
+/// A command declaration before its `due` function is frozen.
+pub(super) struct PendingCommand {
+    pub name: String,
+    pub argv: Vec<String>,
+    pub unless_running: Vec<String>,
+    pub mode: String,
+    pub timeout: Option<String>,
 }
 
 /// A rule declaration before its `evaluate` function is frozen.
@@ -122,20 +143,26 @@ pub(super) fn evaluate(file_name: &str, source: String) -> anyhow::Result<Declar
         machine,
         destinations: store.destinations.into_inner(),
         sets: store.sets.into_inner(),
+        commands: store
+            .commands
+            .into_inner()
+            .into_iter()
+            .enumerate()
+            .map(|(index, command)| finish_command(&module, index, command))
+            .collect(),
         rules,
     })
 }
 
-/// Calls a frozen `evaluate(entries, ctx)` function on a fresh heap, within the tick, heap
-/// and time limits.
+/// Calls a frozen config function on a fresh heap, within the tick, heap and time limits.
 ///
 /// `build` allocates the arguments; `read` converts the result before the heap is dropped.
 /// The limits are checked between statements, so one builtin call (`sorted(range(10**9))`)
 /// can still run long or allocate outside the heap limit: callers that must stay bounded run
 /// this in a child process (`clean::evaluate`).
 pub(crate) fn call<T>(
-    function: &RuleFunction,
-    build: impl for<'v> FnOnce(&Module<'v>) -> (Value<'v>, Value<'v>),
+    function: &ConfigFunction,
+    build: impl for<'v> FnOnce(&Module<'v>) -> Vec<Value<'v>>,
     read: impl for<'v> FnOnce(Value<'v>) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     Module::with_temp_heap(|module| {
@@ -148,9 +175,9 @@ pub(crate) fn call<T>(
         let callee = eval
             .eval_module(lookup, &Globals::new())
             .map_err(into_anyhow)?;
-        let (entries, ctx) = build(&module);
+        let args = build(&module);
         let result = eval
-            .eval_function(callee, &[entries, ctx], &[])
+            .eval_function(callee, &args, &[])
             .map_err(|e| limited(e, deadline))?;
         read(result)
     })
@@ -190,7 +217,7 @@ fn limited(error: starlark::Error, deadline: Duration) -> anyhow::Error {
 }
 
 fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDecl {
-    let evaluate = rule.has_evaluate.then(|| RuleFunction {
+    let evaluate = rule.has_evaluate.then(|| ConfigFunction {
         module: module.clone(),
         slot: function_slot(index),
     });
@@ -201,6 +228,25 @@ fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDe
         mode: rule.mode,
         evaluate,
     }
+}
+
+fn finish_command(module: &FrozenModule, index: usize, command: PendingCommand) -> CommandDecl {
+    CommandDecl {
+        name: command.name,
+        argv: command.argv,
+        due: ConfigFunction {
+            module: module.clone(),
+            slot: due_slot(index),
+        },
+        unless_running: command.unless_running,
+        mode: command.mode,
+        timeout: command.timeout,
+    }
+}
+
+/// Module variable holding command `index`'s due function; see [`function_slot`].
+pub(super) fn due_slot(index: usize) -> String {
+    format!("tend_command{index}")
 }
 
 /// Module variable holding rule `index`'s evaluate function. It must be a valid identifier

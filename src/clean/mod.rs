@@ -1,13 +1,15 @@
-//! Cleanup: rules find candidates, the engine decides and acts.
+//! Cleanup: rules find candidates, declared commands come due, the engine decides and acts.
 //!
 //! A rule's scan finds artifact-table candidates, its optional Starlark `evaluate` (run in a
 //! limited child process, [`evaluate`]) narrows them to findings, and the engine gives each
 //! finding a verdict: G1 path invariants, coverage from the same walk as backup (a covered
 //! path is only suggested), the tool-written signature, G3 busy and G4 idle. [`plan`] stops
 //! there (`--dry-run`); [`run`] then deletes the `would-delete` findings of rules in
-//! `mode = "delete"` through the quarantine ([`quarantine`]), rechecking each first.
+//! `mode = "delete"` through the quarantine ([`quarantine`]), rechecking each first. Rules
+//! only find paths; declared commands are scheduled on their own ([`command`]).
 
 mod act;
+mod command;
 mod evaluate;
 mod guards;
 mod quarantine;
@@ -27,7 +29,8 @@ use crate::restic::Repository;
 use crate::walk::{self, Coverage};
 
 pub use act::{Busy, run};
-pub use evaluate::serve as serve_rule;
+pub use command::{Ran, Run, RunResult, RunVerdict};
+pub use evaluate::{serve as serve_rule, serve_due};
 use guards::{OpenFiles, Protected};
 pub use quarantine::{Action, ActionResult};
 use scan::Candidate;
@@ -101,6 +104,8 @@ pub struct Finding {
 /// A cleanup plan: every finding with its verdict.
 pub struct Plan {
     pub findings: Vec<Finding>,
+    /// Every declared command; none when the plan is limited to one rule.
+    pub runs: Vec<Run>,
     /// Rules whose `evaluate` failed or exceeded its limits; they contribute no findings.
     pub rule_errors: Vec<RuleError>,
     /// Walk problems: the affected paths were treated as covered.
@@ -125,14 +130,6 @@ pub fn plan(
     only_rule: Option<&str>,
     free: Option<u64>,
 ) -> Plan {
-    let reports: Vec<_> = config
-        .sets
-        .iter()
-        .map(|set| walk::walk(set, &locations.state_dir))
-        .collect();
-    let coverage = Coverage::new(&reports);
-    let protected = protected(config, locations);
-    let open = OpenFiles::snapshot();
     let now = SystemTime::now();
     let ctx = evaluate::Ctx {
         now: now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
@@ -142,17 +139,47 @@ pub fn plan(
     };
     let mut plan = Plan {
         findings: Vec::new(),
+        runs: if only_rule.is_none() {
+            command::plan(config, locations, &ctx, jiff::Timestamp::now())
+        } else {
+            Vec::new()
+        },
         rule_errors: Vec::new(),
-        walk_errors: reports.into_iter().flat_map(|r| r.errors).collect(),
+        walk_errors: Vec::new(),
         low_disk: ctx.low_disk,
     };
-    for rule in config
+    let rules: Vec<&Rule> = config
         .rules
         .iter()
         .filter(|r| only_rule.is_none_or(|name| r.name == name))
-    {
+        .collect();
+    if !rules.is_empty() {
+        plan_rules(config, locations, &rules, &ctx, now, &mut plan);
+    }
+    plan
+}
+
+/// Adds `rules`' findings to `plan`, after the walk that decides coverage.
+fn plan_rules(
+    config: &Config,
+    locations: &Locations,
+    rules: &[&Rule],
+    ctx: &evaluate::Ctx,
+    now: SystemTime,
+    plan: &mut Plan,
+) {
+    let reports: Vec<_> = config
+        .sets
+        .iter()
+        .map(|set| walk::walk(set, &locations.state_dir))
+        .collect();
+    let coverage = Coverage::new(&reports);
+    plan.walk_errors = reports.into_iter().flat_map(|r| r.errors).collect();
+    let protected = protected(config, locations);
+    let open = OpenFiles::snapshot();
+    for rule in rules {
         let candidates = scan::scan(&rule.roots, &rule.table);
-        match select(rule, candidates, locations, &ctx, now) {
+        match select(rule, candidates, locations, ctx, now) {
             Ok(selected) => plan
                 .findings
                 .extend(selected.into_iter().map(|(candidate, why)| {
@@ -167,7 +194,6 @@ pub fn plan(
             }),
         }
     }
-    plan
 }
 
 /// What G1 protects for `config`: home, every root, the quarantine and tend's own files.

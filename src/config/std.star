@@ -1,6 +1,6 @@
-# tend's standard artifact table, embedded in the binary.
+# tend's standard library, embedded in the binary: the artifact table, std_idle and std_every.
 #
-# Load it from config.star with `load("std.star", "std_artifacts")`.
+# Load from config.star with `load("std.star", "std_artifacts", "std_every")`.
 # A row finds a candidate directory named one of `dirs` whose parent holds every file in
 # `markers`. The candidate is claimed regenerable only when one of `signatures`, a file the
 # build tool itself writes, lies inside it. CACHEDIR.TAG must carry the cachedir header.
@@ -39,3 +39,20 @@ std_artifacts = [
 def std_idle(entries, ctx):
     days = 3 if ctx.low_disk else 14
     return [finding(e, why = "idle %d d" % e.idle_days) for e in entries if e.idle_days >= days]
+
+# The standard cadence, for `command(due = std_every("7d"))`: due when the command never ran,
+# when its last run failed (the engine still backs off after failures: 15 min, 1 h, then 6 h),
+# or once `period` has passed since its last run. With low_disk = True also once per low-disk
+# episode: when free space is below 20 GiB and the last run was not.
+def std_every(period, low_disk = False):
+    wait = seconds(period)
+
+    def due(ctx):
+        last = ctx.last_run
+        if last == None or not last.ok:
+            return True
+        if ctx.now - last.finished >= wait:
+            return True
+        return low_disk and ctx.low_disk and not last.low_disk
+
+    return due

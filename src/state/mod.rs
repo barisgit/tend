@@ -5,6 +5,7 @@
 //! | `sets/<set>.json` | a walk of that set (`sets/<set>.lock`, waited for) |
 //! | `dests/<dest>/sets/<set>.json`, `.exclude` | work on that destination (`dests/<dest>/lock`) |
 //! | `dests/<dest>/upkeep.json` | work on that destination (`dests/<dest>/lock`) |
+//! | `dests/<dest>/drill/` (scratch, removed after each drill) | the restore drill (`dests/<dest>/lock`) |
 //! | `daemon.json` | the daemon (`daemon.lock`) |
 //! | `clean/last.json`, `clean/ledger.jsonl`, `clean/quarantine/` (`Locations::quarantine_dir`) | a real cleanup pass (`clean/lock`) |
 //!
@@ -23,8 +24,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use records::{
-    Attempt, CheckCursor, CleanRecord, DaemonRecord, Damaged, PairRecord, Retry, RuleFailure,
-    SetRecord, SnapshotRef, TaskError, TaskRecord, UpkeepRecord, WorkerPid,
+    Attempt, CheckCursor, CleanRecord, DaemonRecord, Damaged, DrillRecord, DrillVerdict,
+    PairRecord, Retry, RuleFailure, SetDrill, SetRecord, SnapshotRef, TaskError, TaskRecord,
+    UpkeepRecord, Verifier, WorkerPid,
 };
 
 /// The state directory.
@@ -67,6 +69,12 @@ impl StateDir {
         self.dest_dir(destination)
             .join("sets")
             .join(format!("{set}.exclude"))
+    }
+
+    /// The restore drill's scratch directory for a destination. Under the state directory,
+    /// which every walk excludes and no backup root may hold (`root-holds-quarantine`).
+    pub fn drill_dir(&self, destination: &str) -> PathBuf {
+        self.dest_dir(destination).join("drill")
     }
 
     /// Locks a set's walk record, waiting for another walk of it to finish.

@@ -3,7 +3,7 @@
 tend is a personal macOS tool, with server support planned later, for restic backups, cleanup of rebuildable clutter, and scheduled repository upkeep.
 
 Status: third slice. Foreground and scheduled backups, repository upkeep (forget, prune,
-rotating check), alerts, status and cleanup work: rules in `mode = "delete"` remove their
+rotating check, restore drill), alerts, status and cleanup work: rules in `mode = "delete"` remove their
 would-delete findings, by hand or hourly from the daemon. Design and its reasons:
 [docs/architecture.md](docs/architecture.md).
 
@@ -12,8 +12,8 @@ would-delete findings, by hand or hourly from the daemon. Design and its reasons
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
-| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, `damaged`; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
-| `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged`, 75 busy |
+| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
+| `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
 | `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules; `--dry-run` stops after the plan. Exit 1 when a rule failed or a removal did not finish, 75 when another cleanup runs |
@@ -95,13 +95,14 @@ and never wait for each other.
 | Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest |
 | Prune | Weekly, once every set going to the destination has a snapshot |
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
+| Drill | Weekly, after the check: per set, 30 random backed-up files unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
 | Cleanup | Hourly, and early (at most every 10 min) when free space drops below 20 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 14 to 3 idle days (G4's 24 h stays) and the power hold does not apply |
 | Hold | On battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume
 drops below 20 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
-for prune and check) stands still for 30 minutes is killed and recorded as `hung`; a slow
+for prune, check and drill) stands still for 30 minutes is killed and recorded as `hung`; a slow
 upload keeps moving and is never killed. A check that loses the network mid-read is a network
 failure, not damage. Workers a daemon killed outright left running are stopped by the next
 daemon at start.
@@ -111,7 +112,7 @@ the same conditions under "needs you":
 
 | Alert | Raised when |
 |---|---|
-| `damaged` | A check found errors. Forget and prune pause; backups continue. Repair: `restic repair index`, `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
+| `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index`, `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
 | `failing` | Two or more failures in a row of a backup, forget, prune or check, other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |

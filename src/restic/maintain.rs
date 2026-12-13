@@ -11,7 +11,7 @@ pub const CHECK_BUCKETS: u32 = 20;
 /// Progress lines per second for prune and check. Piped and with `--json`, both are silent
 /// until they finish, which the daemon's watchdog could not tell from a hang; with this set
 /// they print a progress line every few seconds (restic 0.19.1).
-const PROGRESS_FPS: &str = "0.2";
+pub(super) const PROGRESS_FPS: &str = "0.2";
 
 /// How a forget or prune ended.
 #[derive(Debug, Clone, PartialEq, Eq)]

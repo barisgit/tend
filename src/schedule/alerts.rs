@@ -22,7 +22,7 @@ const FAILURES_TO_ALERT: u32 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlertKind {
-    /// A check found repository damage.
+    /// A check or restore drill found repository damage.
     Damaged,
     /// A task failed repeatedly for a reason other than network or locks.
     Failing,
@@ -137,6 +137,7 @@ pub fn alerts(destinations: &[DestinationRecords], now: Timestamp) -> Vec<Alert>
         for (task, record) in [
             ("prune", &records.upkeep.prune),
             ("check", &records.upkeep.check),
+            ("drill", &records.upkeep.drill),
         ] {
             if let Some(alert) = failing(&format!("{task} {dest}"), record) {
                 alerts.push(alert);

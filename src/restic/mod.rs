@@ -1,4 +1,5 @@
-//! Runs restic for one destination: `init`, `backup`, `forget`, `prune` and `check`.
+//! Runs restic for one destination: `init`, `backup`, `forget`, `prune`, `check`, and the
+//! restore drill's `ls` and `restore`.
 //!
 //! restic owns the repository; tend passes the repository, the password reference (Keychain
 //! via `--password-command`, or a password file), the machine as `--host` and the set's
@@ -6,6 +7,7 @@
 //! dead locks of this Mac's own restic processes, then runs once more.
 
 mod backup;
+mod drill;
 mod locks;
 mod maintain;
 mod outcome;
@@ -24,6 +26,7 @@ use crate::config::{Destination, Password};
 use crate::locations::Locations;
 
 pub use backup::{BackupRequest, BackupRun, Progress, Summary};
+pub use drill::{Halt, SnapshotFile};
 pub use maintain::{CHECK_BUCKETS, CheckResult, TaskResult};
 pub use outcome::{Classified, Failure, Outcome, Problem, classify, failure, is_network};
 

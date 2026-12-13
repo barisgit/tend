@@ -6,6 +6,8 @@ mod clean;
 #[cfg(test)]
 mod daemon;
 #[cfg(test)]
+mod drill;
+#[cfg(test)]
 mod fixture;
 
 use std::collections::BTreeSet;

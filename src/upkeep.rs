@@ -1,5 +1,5 @@
 //! Repository upkeep for one destination, recorded in its state: forget after a
-//! complete backup, weekly prune, the rotating check and `damaged`.
+//! complete backup, weekly prune, the rotating check, the restore drill and `damaged`.
 //!
 //! Every function here needs the destination's lock: restic's `prune` and `check` take
 //! exclusive repository locks, so they never overlap a backup of the same destination.
@@ -7,10 +7,13 @@
 use jiff::Timestamp;
 
 use crate::config::{Config, Destination};
+use crate::drill;
 use crate::locations::Locations;
-use crate::restic::{CheckResult, Failure, Outcome, Restic, TaskResult};
-use crate::schedule::{End, Task, after_attempt};
-use crate::state::{Attempt, Damaged, Lock, PairRecord, StateDir, TaskError, TaskRecord};
+use crate::restic::{CheckResult, Failure, Halt, Outcome, Restic, TaskResult};
+use crate::schedule::{self, End, Task, after_attempt};
+use crate::state::{
+    Attempt, DrillVerdict, Lock, PairRecord, StateDir, TaskError, TaskRecord, Verifier,
+};
 
 /// Runs `restic forget` for a set after its complete backup and records it in the pair.
 /// Skipped (returns `None`) while the destination is damaged.
@@ -54,9 +57,10 @@ pub fn prune(
     Ok(result)
 }
 
-/// Checks the cursor's bucket and records the verdict. A pass advances the cursor and clears
-/// `damaged`; found errors set `damaged` and keep the cursor, so the check that clears it
-/// re-reads the same data. Returns the bucket read and the result.
+/// Checks the cursor's bucket and records the verdict. A pass advances the cursor and
+/// withdraws the check's own finding from `damaged`; found errors set `damaged` and keep the
+/// cursor, so the check that clears it re-reads the same data. Returns the bucket read and
+/// the result.
 pub fn check(
     locations: &Locations,
     state: &StateDir,
@@ -79,7 +83,7 @@ pub fn check(
     match &result {
         CheckResult::Passed => {
             succeed(task, now);
-            upkeep.damaged = None;
+            schedule::passed(&mut upkeep.damaged, Verifier::Check);
             let cursor = &mut upkeep.cursor;
             if cursor.bucket >= crate::restic::CHECK_BUCKETS {
                 cursor.bucket = 1;
@@ -91,17 +95,69 @@ pub fn check(
         CheckResult::Damaged { cause } => {
             // The check itself ran to a verdict; the repository is what failed.
             succeed(task, now);
-            let since = upkeep.damaged.as_ref().map_or(now, |d| d.since);
-            upkeep.damaged = Some(Damaged {
-                since,
-                cause: cause.clone(),
-            });
+            schedule::found(&mut upkeep.damaged, Verifier::Check, cause, now);
         }
         CheckResult::Failed { failure, cause } => fail(task, now, *failure, cause),
         CheckResult::Interrupted => after_attempt(&mut task.retry, now, End::Interrupted),
     }
     state.write_upkeep(lock, &upkeep)?;
     Ok((bucket, result))
+}
+
+/// Runs the restore drill and records it. A pass withdraws the drill's own finding from
+/// `damaged`, damage sets it; an inconclusive drill (nothing unchanged to compare) moves
+/// neither. Callers check that it is due.
+pub fn drill(
+    config: &Config,
+    locations: &Locations,
+    state: &StateDir,
+    lock: &Lock,
+    destination: &Destination,
+    on_activity: &mut dyn FnMut(),
+) -> anyhow::Result<drill::Outcome> {
+    let started = Timestamp::now();
+    let previous = state.upkeep(&destination.name)?.last_drill;
+    let outcome = drill::run(
+        config,
+        locations,
+        state,
+        destination,
+        previous.as_ref(),
+        on_activity,
+    )
+    .unwrap_or_else(|e| {
+        drill::Outcome::Halted(Halt::Failed {
+            failure: Failure::Other,
+            cause: format!("{e:#}"),
+        })
+    });
+    let mut upkeep = state.upkeep(&destination.name)?;
+    upkeep.drill.last_attempt = Some(started);
+    let now = Timestamp::now();
+    match &outcome {
+        drill::Outcome::Verdict(record) => {
+            // The drill ran to a verdict; a damaged one is the repository's failure.
+            succeed(&mut upkeep.drill, now);
+            match (record.verdict, &record.cause) {
+                (DrillVerdict::Passed, _) => {
+                    schedule::passed(&mut upkeep.damaged, Verifier::Drill);
+                }
+                (DrillVerdict::Damaged, Some(cause)) => {
+                    schedule::found(&mut upkeep.damaged, Verifier::Drill, cause, now);
+                }
+                _ => {}
+            }
+            upkeep.last_drill = Some(record.clone());
+        }
+        drill::Outcome::Halted(Halt::Failed { failure, cause }) => {
+            fail(&mut upkeep.drill, now, *failure, cause);
+        }
+        drill::Outcome::Halted(Halt::Interrupted) => {
+            after_attempt(&mut upkeep.drill.retry, now, End::Interrupted);
+        }
+    }
+    state.write_upkeep(lock, &upkeep)?;
+    Ok(outcome)
 }
 
 /// Records a task the daemon's watchdog killed: its worker could not record it. Counts as a
@@ -138,12 +194,12 @@ pub fn record_hung(
             }
             state.write_pair(lock, &pair)
         }
-        Task::Prune | Task::Check => {
+        Task::Prune | Task::Check | Task::Drill => {
             let mut upkeep = state.upkeep(destination)?;
-            let record = if *task == Task::Prune {
-                &mut upkeep.prune
-            } else {
-                &mut upkeep.check
+            let record = match task {
+                Task::Prune => &mut upkeep.prune,
+                Task::Check => &mut upkeep.check,
+                _ => &mut upkeep.drill,
             };
             record.last_attempt = Some(started);
             fail(record, now, Failure::Hung, cause);

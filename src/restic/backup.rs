@@ -142,7 +142,7 @@ struct ErrorMessage {
 }
 
 /// A path restic reports on stderr: a JSON error line or a plain "skipping" line.
-fn problem(line: &str) -> Option<Problem> {
+pub(super) fn problem(line: &str) -> Option<Problem> {
     if let Ok(error) = serde_json::from_str::<ErrorLine>(line)
         && error.message_type == "error"
     {

@@ -1,6 +1,6 @@
 //! The records stored in the state directory. Field names are a stable on-disk contract.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -117,15 +117,21 @@ pub struct TaskError {
     pub cause: String,
 }
 
-/// Destination-wide upkeep: prune, the rotating check and damage.
+/// Destination-wide upkeep: prune, the rotating check, the restore drill and damage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpkeepRecord {
     pub destination: String,
     pub prune: TaskRecord,
     pub check: TaskRecord,
     pub cursor: CheckCursor,
-    /// Set by a failed check; forget and prune stop until a check passes.
+    /// Set when a check or drill finds damage; forget and prune stop until each verifier
+    /// that found it passes again.
     pub damaged: Option<Damaged>,
+    #[serde(default)]
+    pub drill: TaskRecord,
+    /// The last drill that reached a verdict.
+    #[serde(default)]
+    pub last_drill: Option<DrillRecord>,
 }
 
 impl UpkeepRecord {
@@ -136,6 +142,8 @@ impl UpkeepRecord {
             check: TaskRecord::default(),
             cursor: CheckCursor::default(),
             damaged: None,
+            drill: TaskRecord::default(),
+            last_drill: None,
         }
     }
 }
@@ -161,7 +169,62 @@ impl Default for CheckCursor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Damaged {
     pub since: Timestamp,
+    /// The latest finding.
     pub cause: String,
+    /// Which verifiers found damage that has not passed since; `damaged` clears when this
+    /// empties, so a check, blind to file contents, cannot clear what a drill found.
+    #[serde(default = "found_by_check")]
+    pub found_by: BTreeSet<Verifier>,
+}
+
+/// Records written before the drill existed were marked by a check.
+fn found_by_check() -> BTreeSet<Verifier> {
+    BTreeSet::from([Verifier::Check])
+}
+
+/// What can find damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verifier {
+    Check,
+    Drill,
+}
+
+/// A restore drill that reached a verdict.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrillRecord {
+    pub at: Timestamp,
+    pub verdict: DrillVerdict,
+    /// The first file that did not come back intact, and why.
+    pub cause: Option<String>,
+    /// One entry per set that had a snapshot to drill.
+    pub sets: Vec<SetDrill>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrillVerdict {
+    /// Every unchanged sampled file came back byte for byte.
+    Passed,
+    /// Every sampled file changed since the snapshot or is gone: nothing was compared.
+    Inconclusive,
+    /// A file did not come back intact.
+    Damaged,
+}
+
+/// One set's part of a drill.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetDrill {
+    pub set: String,
+    /// The snapshot the sample was listed in; `None` when nothing was sampled.
+    pub snapshot: Option<String>,
+    /// Files sampled from the live tree; those not verified or damaged changed since the
+    /// snapshot or are not in it.
+    pub sampled: usize,
+    /// Restored and byte-identical to the unchanged live file.
+    pub verified: usize,
+    /// Files that did not come back intact; the next drill samples them again.
+    pub damaged: Vec<PathBuf>,
 }
 
 /// The daemon's own record: liveness, the last pass and which alerts it has sent.

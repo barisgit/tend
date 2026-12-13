@@ -9,7 +9,7 @@ use super::due::is_due;
 use super::*;
 use crate::config::{Destination, Keep, Password};
 use crate::restic::{Failure, Outcome};
-use crate::state::{Attempt, Damaged, PairRecord, SnapshotRef, UpkeepRecord};
+use crate::state::{Attempt, PairRecord, SnapshotRef, UpkeepRecord, Verifier};
 
 const HOUR: SignedDuration = SignedDuration::from_hours(1);
 
@@ -212,10 +212,12 @@ fn repeated_failures_damage_and_overdue_need_the_user() {
     );
 
     let mut damaged = UpkeepRecord::new("nas");
-    damaged.damaged = Some(Damaged {
-        since: t0(),
-        cause: "pack 1f: does not exist".to_owned(),
-    });
+    found(
+        &mut damaged.damaged,
+        Verifier::Check,
+        "pack 1f: does not exist",
+        t0(),
+    );
     let fine = backed_up(t0(), Outcome::Complete);
     let alert = &alerts(
         &[records(&dest, std::slice::from_ref(&fine), &damaged)],
@@ -274,16 +276,17 @@ fn upkeep_waits_for_healthy_backups_and_then_runs_weekly() {
     let first = plan(&dest, &[never], &upkeep, t0());
     assert_eq!(first.backups, ["code"]);
     assert!(
-        !first.prune && !first.check,
+        !first.prune && !first.check && !first.drill,
         "no upkeep before a backup exists"
     );
 
     let pair = backed_up(t0(), Outcome::Complete);
     let after = plan(&dest, std::slice::from_ref(&pair), &upkeep, t0());
-    assert!(after.backups.is_empty() && after.prune && after.check);
+    assert!(after.backups.is_empty() && after.prune && after.check && after.drill);
 
     upkeep.prune.last_complete = Some(t0());
     upkeep.check.last_complete = Some(t0());
+    upkeep.drill.last_complete = Some(t0());
     assert!(
         plan(
             &dest,
@@ -294,7 +297,7 @@ fn upkeep_waits_for_healthy_backups_and_then_runs_weekly() {
         .is_empty()
     );
     let week = plan(&dest, &[pair], &upkeep, t0() + HOUR * 24 * 7);
-    assert!(week.prune && week.check);
+    assert!(week.prune && week.check && week.drill);
 }
 
 #[test]
@@ -324,12 +327,47 @@ fn held_upkeep_names_what_it_waits_for() {
     let held = holds(std::slice::from_ref(&fine), &upkeep);
     assert_eq!((held.prune, held.check), (None, None));
 
-    upkeep.damaged = Some(Damaged {
-        since: t0(),
-        cause: "check found errors".to_owned(),
-    });
+    found(
+        &mut upkeep.damaged,
+        Verifier::Check,
+        "check found errors",
+        t0(),
+    );
     let held = holds(&[fine], &upkeep);
     assert_eq!((held.prune, held.check), (Some(Hold::Damaged), None));
+}
+
+/// Each verifier withdraws only its own finding: a check reads no file contents, so its pass
+/// cannot clear what a drill found, and a drill's 30 files cannot clear a check's finding.
+#[test]
+fn damage_clears_only_when_every_verifier_that_found_it_passes() {
+    let mut damaged = None;
+    found(
+        &mut damaged,
+        Verifier::Drill,
+        "blob.bin did not restore",
+        t0(),
+    );
+    found(
+        &mut damaged,
+        Verifier::Check,
+        "pack 1f: does not exist",
+        t0() + HOUR,
+    );
+    passed(&mut damaged, Verifier::Check);
+    let left = damaged.as_ref().expect("the drill's finding stands");
+    assert_eq!(left.since, t0());
+    passed(&mut damaged, Verifier::Drill);
+    assert!(damaged.is_none());
+
+    // Records written before the drill existed were marked by a check, which clears them.
+    let old: crate::state::Damaged =
+        serde_json::from_str(r#"{"since": "2026-12-01T00:00:00Z", "cause": "x"}"#).unwrap();
+    let mut damaged = Some(old);
+    passed(&mut damaged, Verifier::Drill);
+    assert!(damaged.is_some());
+    passed(&mut damaged, Verifier::Check);
+    assert!(damaged.is_none());
 }
 
 fn cleaned(at: Timestamp, low_disk: bool) -> crate::state::CleanRecord {

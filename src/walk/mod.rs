@@ -14,6 +14,7 @@ mod exclude_file;
 mod included;
 mod layers;
 mod repo;
+mod sample;
 mod walker;
 
 #[cfg(test)]
@@ -27,7 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::BackupSet;
 
+pub use exclude_file::line as exact_line;
 pub use included::Included;
+pub use sample::Accept;
 
 /// Why a path is excluded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,12 +122,26 @@ impl WalkReport {
 
 /// Walks every root of `set`, never selecting anything under `state_dir`.
 pub fn walk(set: &BackupSet, state_dir: &Path) -> WalkReport {
-    walker::walk(&set.roots, &set.exclude, state_dir, false)
+    walker::walk(&set.roots, &set.exclude, state_dir, false, None)
 }
 
 /// [`walk`], also measuring what is backed up: `included_bytes` and `included`.
 pub fn walk_measured(set: &BackupSet, state_dir: &Path) -> WalkReport {
-    walker::walk(&set.roots, &set.exclude, state_dir, true)
+    walker::walk(&set.roots, &set.exclude, state_dir, true, None)
+}
+
+/// Up to `count` regular files the set backs up, drawn uniformly at random from those
+/// `accept` admits. Files inside `.git` are not walked, so never drawn.
+pub fn sample(set: &BackupSet, state_dir: &Path, count: usize, accept: Accept) -> Vec<PathBuf> {
+    let mut sampler = sample::Sampler::new(count, accept);
+    walker::walk(
+        &set.roots,
+        &set.exclude,
+        state_dir,
+        false,
+        Some(&mut sampler),
+    );
+    sampler.into_chosen()
 }
 
 /// Whether some set backs up `dir` or anything under it now, deciding only the path from each

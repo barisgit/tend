@@ -101,6 +101,18 @@ impl Sandbox {
             .unwrap_or_else(|e| panic!("{e}: {}", describe(&output)))
     }
 
+    /// The largest pack file of the sandbox's repository: the data pack of an incompressible
+    /// file larger than everything else.
+    pub fn largest_pack(&self) -> PathBuf {
+        let data = self.path("repo/data");
+        fs::read_dir(&data)
+            .unwrap()
+            .flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .max_by_key(|path| fs::metadata(path).unwrap().len())
+            .expect("the backup wrote a pack")
+    }
+
     /// Every path in the latest snapshot.
     pub fn snapshot_paths(&self) -> BTreeSet<PathBuf> {
         let output = self.restic("repo", &["ls", "--json", "latest"]);
@@ -112,6 +124,30 @@ impl Sandbox {
             .filter_map(|node| node["path"].as_str().map(PathBuf::from))
             .collect()
     }
+}
+
+/// Runs tend, asserts it succeeded and returns its stdout.
+pub fn assert_success(sandbox: &Sandbox, args: &[&str]) -> String {
+    let output = sandbox.tend(args);
+    assert!(
+        output.status.success(),
+        "tend {args:?}: {}",
+        describe(&output)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Incompressible bytes, so their data pack is the largest file under `repo/data`.
+pub fn noise(len: usize) -> Vec<u8> {
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed.to_le_bytes()[0]
+        })
+        .collect()
 }
 
 pub fn describe(output: &Output) -> String {

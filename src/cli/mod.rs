@@ -154,13 +154,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Check a destination now and set or clear `damaged`.
+    /// Check a destination and run its restore drill now; set or clear `damaged`.
     ///
-    /// Checks the structure plus the next of 20 data buckets. The daemon runs this weekly; run it
-    /// after repairing a damaged repository.
+    /// Checks the structure plus the next of 20 data buckets, then restores a random sample of
+    /// each set's unchanged files and compares them byte for byte with the live files. The
+    /// daemon runs both weekly; run this after repairing a damaged repository.
     #[command(
         after_help = "Examples:\n  tend check scratch\n  tend check scratch --json\n\n\
-                      Exit: 0 passed, 1 damaged or the check could not run, 75 busy, 130 interrupted."
+                      Exit: 0 the check passed and the drill passed or was inconclusive, \
+                      1 damaged or either could not run, 75 busy, 130 interrupted."
     )]
     Check {
         /// Destination name from config.star.

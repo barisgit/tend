@@ -11,6 +11,8 @@ use crate::state::{PairRecord, Retry, TaskRecord, UpkeepRecord};
 pub const PRUNE_EVERY: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// Rotating check cadence; fixed.
 pub const CHECK_EVERY: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// Restore drill cadence; fixed, the same as the check's, so the drill follows it.
+pub const DRILL_EVERY: SignedDuration = CHECK_EVERY;
 /// Waits after the 1st, 2nd and 3rd-or-later consecutive real failure.
 const BACKOFF: [SignedDuration; 3] = [
     SignedDuration::from_mins(15),
@@ -100,6 +102,12 @@ pub fn check_next(upkeep: &UpkeepRecord) -> Option<Timestamp> {
     task_next(&upkeep.check, CHECK_EVERY)
 }
 
+/// The restore drill is weekly and runs after the check; [`holds`] holds it as it holds the
+/// check.
+pub fn drill_next(upkeep: &UpkeepRecord) -> Option<Timestamp> {
+    task_next(&upkeep.drill, DRILL_EVERY)
+}
+
 fn task_next(task: &TaskRecord, interval: SignedDuration) -> Option<Timestamp> {
     next_due(task.last_complete, interval, &task.retry)
 }
@@ -123,11 +131,12 @@ pub struct Plan {
     pub backups: Vec<String>,
     pub prune: bool,
     pub check: bool,
+    pub drill: bool,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.backups.is_empty() && !self.prune && !self.check
+        self.backups.is_empty() && !self.prune && !self.check && !self.drill
     }
 }
 
@@ -137,7 +146,7 @@ impl Plan {
 pub enum Hold {
     /// A backup here has never written a snapshot, or its last attempt wrote none.
     Backups,
-    /// A check found damage: prune pauses until the user repairs.
+    /// A check or drill found damage: prune pauses until the user repairs.
     Damaged,
 }
 
@@ -150,7 +159,8 @@ impl Hold {
     }
 }
 
-/// What holds a destination's prune and check; `None` lets them run when due.
+/// What holds a destination's prune and check (and the drill, held like the check); `None`
+/// lets them run when due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Holds {
     pub prune: Option<Hold>,
@@ -193,5 +203,6 @@ pub fn plan(
         backups,
         prune: held.prune.is_none() && is_due(prune_next(upkeep), now),
         check: held.check.is_none() && is_due(check_next(upkeep), now),
+        drill: held.check.is_none() && is_due(drill_next(upkeep), now),
     }
 }

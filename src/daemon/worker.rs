@@ -1,9 +1,9 @@
 //! The worker: one destination's due work in a child process of the daemon (`tend worker`).
 //!
 //! It takes the destination's lock, decides again what is due (state may have moved since the
-//! daemon looked), runs due backups with their forget, then prune and check when due. It
-//! reports each task and its progress counter on stdout for the daemon's watchdog and logs
-//! outcomes on stderr, which the daemon shares.
+//! daemon looked), runs due backups with their forget, then prune, check and the restore
+//! drill when due. It reports each task and its progress counter on stdout for the daemon's
+//! watchdog and logs outcomes on stderr, which the daemon shares.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -18,8 +18,9 @@ use super::{WorkerEvent, log};
 use crate::backup::{self, Activity, Control};
 use crate::cli::output::bytes;
 use crate::config::{Config, Destination};
+use crate::drill;
 use crate::locations::Locations;
-use crate::restic::{CheckResult, Outcome, TaskResult};
+use crate::restic::{CheckResult, Halt, Outcome, TaskResult};
 use crate::schedule::{self, Task};
 use crate::state::{Lock, StateDir};
 use crate::upkeep;
@@ -80,6 +81,17 @@ pub fn run(
             "{}: check bucket {bucket}/{} {verdict}",
             destination.name,
             crate::restic::CHECK_BUCKETS
+        ));
+    }
+    if plan.drill && !stop.load(Ordering::Relaxed) {
+        reporter.task(&Task::Drill);
+        let outcome = upkeep::drill(config, locations, state, lock, destination, &mut || {
+            reporter.tick();
+        })?;
+        log(&format!(
+            "{}: drill {}",
+            destination.name,
+            drill_verdict(&outcome)
         ));
     }
     Ok(())
@@ -175,6 +187,14 @@ impl Work<'_> {
         }
         log(&line);
         Ok(())
+    }
+}
+
+fn drill_verdict(outcome: &drill::Outcome) -> String {
+    match outcome {
+        drill::Outcome::Verdict(record) => drill::summary(record),
+        drill::Outcome::Halted(Halt::Failed { cause, .. }) => format!("failed: {cause}"),
+        drill::Outcome::Halted(Halt::Interrupted) => "interrupted".to_owned(),
     }
 }
 

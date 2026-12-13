@@ -1,9 +1,11 @@
 //! Scheduling decisions as pure functions of state records, config and an injected `now`:
-//! what is due per destination and when cleanup runs, how failures back off,
+//! what is due per destination and when cleanup runs, how failures back off, how verdicts
+//! move `damaged`,
 //! which conditions need the user, and the fixed power gate. The daemon and `tend status` share them.
 
 mod alerts;
 mod cleanup;
+mod damage;
 mod due;
 mod power;
 
@@ -12,8 +14,10 @@ mod tests;
 
 pub use alerts::{Alert, DestinationRecords, alerts, repair_steps, to_deliver};
 pub use cleanup::{CleanTrigger, cleanup_alerts, cleanup_due};
+pub use damage::{found, passed};
 pub use due::{
-    End, Hold, Plan, after_attempt, backup_next, check_next, holds, overdue, plan, prune_next,
+    End, Hold, Plan, after_attempt, backup_next, check_next, drill_next, holds, overdue, plan,
+    prune_next,
 };
 pub use power::Power;
 
@@ -29,6 +33,7 @@ pub enum Task {
     Forget(String),
     Prune,
     Check,
+    Drill,
 }
 
 impl fmt::Display for Task {
@@ -38,6 +43,7 @@ impl fmt::Display for Task {
             Self::Forget(set) => write!(f, "forget {set}"),
             Self::Prune => f.write_str("prune"),
             Self::Check => f.write_str("check"),
+            Self::Drill => f.write_str("drill"),
         }
     }
 }

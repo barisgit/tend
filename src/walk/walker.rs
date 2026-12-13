@@ -18,6 +18,7 @@ use ignore::gitignore::Gitignore;
 
 use super::layers::{self, Decision, Layers};
 use super::repo::{self, Repo};
+use super::sample::Sampler;
 use super::{Excluded, Reason, WalkReport, exclude_file, included};
 
 pub(super) fn walk(
@@ -25,6 +26,7 @@ pub(super) fn walk(
     exclude: &[String],
     state_dir: &Path,
     measure: bool,
+    mut sampler: Option<&mut Sampler>,
 ) -> WalkReport {
     let start = Instant::now();
     let mut folders = Vec::new();
@@ -47,6 +49,7 @@ pub(super) fn walk(
             tracked: HashSet::new(),
             measure,
             folders: Vec::new(),
+            sampler: sampler.as_deref_mut(),
             report: &mut report,
         };
         walker.add_enclosing_tracked(root);
@@ -90,6 +93,7 @@ fn chain_covers(root: &Path, exclude: &[String], state_dir: &Path, target: &Path
         tracked: HashSet::new(),
         measure: false,
         folders: Vec::new(),
+        sampler: None,
         report: &mut report,
     };
     walker.add_enclosing_tracked(root);
@@ -134,6 +138,8 @@ struct Walker<'a> {
     measure: bool,
     /// Every visited directory and `.git` with the allocated bytes backed up below it.
     folders: Vec<(PathBuf, u64)>,
+    /// Offered every kept file outside `.git`, when sampling.
+    sampler: Option<&'a mut Sampler>,
     report: &'a mut WalkReport,
 }
 
@@ -286,7 +292,7 @@ impl Walker<'_> {
                 visit.kept = true;
             }
             Decision::Keep => {
-                visit.kept_bytes += self.kept_size(&path, false);
+                visit.kept_bytes += self.kept_file(&path);
                 visit.kept = true;
             }
             Decision::DropForBackup(reason) => {
@@ -307,7 +313,7 @@ impl Walker<'_> {
                 }
             }
             Decision::DropForGit(_) if self.tracked.contains(&path) => {
-                visit.kept_bytes += self.kept_size(&path, false);
+                visit.kept_bytes += self.kept_file(&path);
                 visit.kept = true;
             }
             Decision::DropForGit(reason) => {
@@ -341,6 +347,14 @@ impl Walker<'_> {
                 ));
             })
             .ok()
+    }
+
+    /// A kept file outside `.git`: offered to the sampler, measured when measuring.
+    fn kept_file(&mut self, path: &Path) -> u64 {
+        if let Some(sampler) = self.sampler.as_deref_mut() {
+            sampler.offer(path);
+        }
+        self.kept_size(path, false)
     }
 
     /// Allocated bytes of a kept path, or 0 when not measuring.

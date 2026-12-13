@@ -13,7 +13,8 @@ use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, Outcome};
 use crate::schedule::{self, Alert, DestinationRecords, Hold};
 use crate::state::{
-    CleanRecord, DaemonRecord, PairRecord, SetRecord, StateDir, TaskRecord, UpkeepRecord,
+    CleanRecord, DaemonRecord, DrillVerdict, PairRecord, SetRecord, StateDir, TaskRecord,
+    UpkeepRecord,
 };
 
 /// Largest excluded paths listed per set by `--excluded`, and folders by `--included`.
@@ -62,7 +63,9 @@ struct DestinationStatus {
     /// `None`: due now, unless held.
     next_prune: Option<Timestamp>,
     next_check: Option<Timestamp>,
+    next_drill: Option<Timestamp>,
     /// What keeps the task from running whatever `next_*` says; `None` when nothing does.
+    /// The drill is held as the check is.
     prune_hold: Option<Hold>,
     check_hold: Option<Hold>,
 }
@@ -112,6 +115,7 @@ pub fn run(
             every_seconds: every.as_secs(),
             next_prune: schedule::prune_next(&r.upkeep),
             next_check: schedule::check_next(&r.upkeep),
+            next_drill: schedule::drill_next(&r.upkeep),
             prune_hold: held.prune,
             check_hold: held.check,
             upkeep: r.upkeep,
@@ -246,6 +250,7 @@ fn print_destinations(status: &Status, now: Timestamp) {
             "NEXT PRUNE",
             "CHECK",
             "NEXT CHECK",
+            "DRILL",
         ],
         vec![],
     );
@@ -269,6 +274,7 @@ fn print_destinations(status: &Status, now: Timestamp) {
             next(dest.next_prune, dest.prune_hold, now),
             check,
             next(dest.next_check, dest.check_hold, now),
+            drill_state(upkeep, now),
         ]);
     }
     println!();
@@ -302,6 +308,25 @@ fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
             "  {} item(s) left in the quarantine; the next pass retries them",
             record.quarantine.len()
         );
+    }
+}
+
+/// The last drill's verdict and age, `failed <age>` when the last attempt could not run, or
+/// `never`.
+fn drill_state(upkeep: &UpkeepRecord, now: Timestamp) -> String {
+    let Some(last) = &upkeep.last_drill else {
+        return task_age(&upkeep.drill, now);
+    };
+    if upkeep.drill.error.is_some() {
+        return task_age(&upkeep.drill, now);
+    }
+    let verified: usize = last.sets.iter().map(|s| s.verified).sum();
+    let sampled: usize = last.sets.iter().map(|s| s.sampled).sum();
+    let age = output::age(last.at, now);
+    match last.verdict {
+        DrillVerdict::Passed => format!("{} {age}, {verified}/{sampled}", paint(GOOD, "passed")),
+        DrillVerdict::Inconclusive => format!("{} {age}", paint(WARN, "inconclusive")),
+        DrillVerdict::Damaged => format!("{} {age}", paint(BAD, "damaged")),
     }
 }
 

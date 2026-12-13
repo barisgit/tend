@@ -3,7 +3,7 @@
 tend is one Rust tool for restic backups, cleanup of rebuildable clutter and repository upkeep,
 on macOS first with server support later. Backup and cleanup share one picture of which files
 matter: discovery, ignore rules, configuration and backup state. Backup comes first: data loss is
-the primary concern. The README lists what works today; the restore drill is not built yet.
+the primary concern. The README lists what works today.
 
 ## Backup
 
@@ -48,20 +48,37 @@ the primary concern. The README lists what works today; the restore drill is not
   with other machines sharing the repository.
 - tend clears only provably dead restic locks of its own Mac, never foreign ones.
 - On repository damage tend alerts, stops forget and prune for that destination and keeps backing
-  up; repair is the user's, and `damaged` clears only after a passing check (`tend check <dest>`
-  runs one at once). Observed on restic 0.19.1: after a data pack is lost a plain backup uploads
+  up; repair is the user's. `damaged` records which verifier found it (check, drill) and clears
+  only when each of them passes again (`tend check <dest>` runs both at once): a check reads no
+  file contents, so it cannot clear what a drill found, and 30 files cannot clear a check's
+  finding. Observed on restic 0.19.1: after a data pack is lost a plain backup uploads
   0 B and check still fails, because the index still lists the lost blobs; only
   `restic repair index` then a backup re-uploads them. So the alert names the repair commands; tend does not run
   `repair index` itself.
+- The restore drill proves files come back byte for byte, which the check's rotating 1/20 of
+  pack data does not. Weekly after the check, per (set, destination): tend's own walk of the
+  live tree draws 30 files (uniform reservoir sample of kept regular files up to 64 MiB whose
+  ctime predates the pair's last snapshot), `restic ls` of exactly those paths reads what the
+  latest snapshot recorded, files whose size, mtime and ctime still match go to one
+  `restic restore --include-file --verify` in `dests/<dest>/drill/`, and each restored file
+  is compared byte for byte with the live one. Listing only the sampled paths avoids the
+  whole-snapshot listing (17 s, 223 MB for 432k files). Changed or missing files are skipped;
+  when nothing is left to compare the drill is inconclusive: shown, not alerted, not a pass.
+  A restic error naming a sampled file, a file not restored or one that differs marks
+  `damaged`; network, lock and password errors back off like any task. Files that failed are
+  drawn again by the next drill, so damage is re-tested where it was found, as the check
+  re-reads its bucket. `.git` contents are not walked, so never drawn.
 - The `low-disk` alert fires only when a low-disk cleanup pass could not free enough space.
 - `tend status` shows `damaged` ahead of "waits for backups".
 
 ### State
 
-Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, sets/<set>.json,
+Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, drill/, sets/<set>.json,
 sets/<set>.exclude}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, and `clean/` (quarantine
 and ledger). One lock per destination, so its upkeep never overlaps its backup and destinations
-never wait on each other.
+never wait on each other. `drill/` is the drill's scratch restore, removed after each drill and
+by the next one when a drill was killed; every walk excludes the state directory and no backup
+root may hold it.
 
 ## Cleanup
 
@@ -98,9 +115,6 @@ each rebuild restarts the daemon (`launchctl kickstart -k`).
 
 ## Open
 
-- Restore drill: monthly, restoring random latest-snapshot files to temporary storage and
-  comparing only files unchanged in the live tree. Sample selection and the comparison are
-  undesigned.
 - Command actions (a tool's own cache pruning) are undesigned; they must not bypass the engine's
   guards.
 - Credential recovery: keep an offline copy of the restic password; tend has no way to tell

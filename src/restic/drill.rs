@@ -1,0 +1,184 @@
+//! The restore drill's restic commands: `ls` of sampled paths in a set's latest snapshot, and
+//! one batched `restore --verify` of the files worth comparing.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context as _;
+use jiff::Timestamp;
+use serde::Deserialize;
+
+use super::{Failure, Problem, Restic, Stream, Tail, failure, is_network, plain, run_streaming};
+use super::{backup::problem, maintain::PROGRESS_FPS};
+
+/// Why a drill command gave no answer about the data: retried like any task, never damage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Halt {
+    Failed { failure: Failure, cause: String },
+    Interrupted,
+}
+
+/// A set's latest snapshot and what it recorded for the sampled paths it holds.
+#[derive(Debug)]
+pub struct Listing {
+    pub snapshot: String,
+    pub files: Vec<SnapshotFile>,
+}
+
+/// A regular file as the snapshot recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SnapshotFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime: Timestamp,
+    pub ctime: Timestamp,
+}
+
+/// restic's `ls --json` lines: the snapshot, then one node per listed path.
+#[derive(Deserialize)]
+#[serde(tag = "struct_type", rename_all = "snake_case")]
+enum LsLine {
+    Snapshot {
+        id: String,
+    },
+    Node {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(flatten)]
+        file: Option<SnapshotFile>,
+    },
+}
+
+impl Restic<'_> {
+    /// Lists `paths` in the latest snapshot of `set` from `machine`. Only the subtrees leading
+    /// to them are read, never the whole snapshot; paths it does not hold are left out.
+    pub fn list(
+        &self,
+        machine: &str,
+        set: &str,
+        paths: &[PathBuf],
+        on_activity: &mut dyn FnMut(),
+    ) -> anyhow::Result<Result<Listing, Halt>> {
+        let mut args: Vec<OsString> = ["ls", "--json", "--host", machine, "--tag"]
+            .map(OsString::from)
+            .into();
+        args.push(format!("set:{set}").into());
+        args.push("latest".into());
+        args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
+        let run = self.run_drill(&args, false, on_activity)?;
+        if let Some(halt) = halted(run.exit, &run.tail) {
+            return Ok(Err(halt));
+        }
+        let mut snapshot = None;
+        let mut files = Vec::new();
+        for line in run.stdout.lines() {
+            match serde_json::from_str::<LsLine>(line) {
+                Ok(LsLine::Snapshot { id }) => snapshot = Some(id),
+                Ok(LsLine::Node {
+                    kind,
+                    file: Some(file),
+                }) if kind == "file" => files.push(file),
+                _ => {}
+            }
+        }
+        let snapshot = snapshot.context("restic ls printed no snapshot")?;
+        Ok(Ok(Listing { snapshot, files }))
+    }
+
+    /// Restores the paths `include_file` names from `snapshot` into `target`, verifying what
+    /// it wrote. Returns the files restic could not restore or verify: damage, unless the
+    /// cause is the network or the local disk.
+    pub fn restore(
+        &self,
+        snapshot: &str,
+        include_file: &Path,
+        target: &Path,
+        on_activity: &mut dyn FnMut(),
+    ) -> anyhow::Result<Result<Vec<Problem>, Halt>> {
+        let mut args: Vec<OsString> = ["restore", "--json", "--verify", "--target"]
+            .map(OsString::from)
+            .into();
+        args.push(target.as_os_str().to_owned());
+        args.push("--include-file".into());
+        args.push(include_file.as_os_str().to_owned());
+        // The drill compares contents; extended attributes are not part of that.
+        args.extend(["--exclude-xattr", "*", snapshot].map(OsString::from));
+        let run = self.run_drill(&args, true, on_activity)?;
+        let damage: Vec<Problem> = run
+            .problems
+            .into_iter()
+            .filter(|p| !is_network(&p.message) && !is_local(&p.message))
+            .collect();
+        if !damage.is_empty() || run.exit == Some(0) {
+            return Ok(Ok(damage));
+        }
+        Ok(Err(halted(run.exit, &run.tail).unwrap_or_else(|| {
+            let (failure, cause) = failure(run.exit, &run.tail.0);
+            Halt::Failed { failure, cause }
+        })))
+    }
+
+    /// Runs a drill command; per-file errors are kept apart from the plain error tail.
+    fn run_drill(
+        &self,
+        args: &[OsString],
+        progress: bool,
+        on_activity: &mut dyn FnMut(),
+    ) -> anyhow::Result<DrillRun> {
+        self.retry_dead_locks(
+            || {
+                let mut command = self.command();
+                command.args(args);
+                if progress {
+                    command.env("RESTIC_PROGRESS_FPS", PROGRESS_FPS);
+                }
+                let mut run = DrillRun::default();
+                run.exit = run_streaming(command, &mut |stream, line| {
+                    on_activity();
+                    match stream {
+                        Stream::Stdout => {
+                            run.stdout.push_str(line);
+                            run.stdout.push('\n');
+                        }
+                        Stream::Stderr => {
+                            if let Some(problem) = problem(line).filter(|p| !p.path.is_empty()) {
+                                run.problems.push(problem);
+                            } else if let Some(text) = plain(line) {
+                                run.tail.push(&text);
+                            }
+                        }
+                    }
+                })
+                .with_context(|| format!("restic {}", args[0].to_string_lossy()))?;
+                Ok(run)
+            },
+            |run| run.exit,
+        )
+    }
+}
+
+#[derive(Default)]
+struct DrillRun {
+    exit: Option<i32>,
+    stdout: String,
+    /// Per-file errors.
+    problems: Vec<Problem>,
+    tail: Tail,
+}
+
+/// `None` when restic succeeded.
+fn halted(exit: Option<i32>, tail: &Tail) -> Option<Halt> {
+    match exit {
+        Some(0) => None,
+        Some(130) => Some(Halt::Interrupted),
+        exit => {
+            let (failure, cause) = failure(exit, &tail.0);
+            Some(Halt::Failed { failure, cause })
+        }
+    }
+}
+
+/// A restore error caused by the scratch directory's disk, not the repository.
+fn is_local(message: &str) -> bool {
+    message.contains("no space left on device")
+}

@@ -9,6 +9,7 @@ mod config;
 mod daemon;
 mod diagnostic;
 mod disk;
+mod drill;
 mod locations;
 mod restic;
 mod schedule;

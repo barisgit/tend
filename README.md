@@ -28,7 +28,7 @@ on stdout. When another tend process holds the destination or the cleanup, `back
 macOS with restic 0.19.1 or later on `PATH`:
 
 ```sh
-cargo install --locked --git https://github.com/barisgit/tend --root ~/.local   # ~/.local/bin/tend
+cargo install --locked tend-backup --root ~/.local   # ~/.local/bin/tend
 ```
 
 The launchd agent below expects that path; rerun the command to upgrade. Keep an offline copy of

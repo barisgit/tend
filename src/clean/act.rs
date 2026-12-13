@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use jiff::Timestamp;
 
-use super::command::{self, Ran, RunResult};
+use super::command::{self, Ran, Run, RunResult, RunVerdict};
 use super::guards::{self, OpenFiles, Protected};
 use super::quarantine::{Action, ActionResult, Quarantine};
 use super::scan::{self, Candidate};
@@ -116,7 +116,7 @@ pub fn run(
     let previous = state.read_clean()?;
     let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
     record.commands = command::records(config, locations, &report.plan.runs);
-    count_due_failures(&mut record, previous.as_ref(), only_rule.is_some());
+    count_due_failures(&mut record, previous.as_ref(), &report.plan.runs);
     if let Some(previous) = previous.filter(|_| only_rule.is_some()) {
         carry_over(&mut record, previous, only_rule);
     }
@@ -126,13 +126,18 @@ pub fn run(
     Ok(report)
 }
 
-/// Passes in a row each command's `due` failed. A pass limited to one rule evaluates no
-/// `due`, so it keeps what the last pass recorded.
-fn count_due_failures(record: &mut CleanRecord, previous: Option<&CleanRecord>, limited: bool) {
+/// Passes in a row each command's `due` failed. A pass that did not evaluate it (limited to
+/// one rule, failures holding it back, an unreadable ledger) keeps what the last pass recorded.
+fn count_due_failures(record: &mut CleanRecord, previous: Option<&CleanRecord>, runs: &[Run]) {
     for (name, command) in &mut record.commands {
         let before = previous.and_then(|p| p.commands.get(name));
         let passes = before.map_or(0, |c| c.due_failures);
-        if limited {
+        let evaluated = runs.iter().any(|r| {
+            r.command == *name
+                && r.verdict != RunVerdict::Unknown
+                && !(r.verdict == RunVerdict::NotDue && r.not_before.is_some())
+        });
+        if !evaluated {
             command.due_error = before.and_then(|c| c.due_error.clone());
             command.due_failures = passes;
         } else if command.due_error.is_some() {

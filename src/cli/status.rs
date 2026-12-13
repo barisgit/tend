@@ -16,8 +16,15 @@ use crate::state::{
     CleanRecord, DaemonRecord, PairRecord, SetRecord, StateDir, TaskRecord, UpkeepRecord,
 };
 
-/// Largest excluded paths listed per set by `--excluded`.
-const EXCLUDED_SHOWN: usize = 15;
+/// Largest excluded paths listed per set by `--excluded`, and folders by `--included`.
+const LIST_SHOWN: usize = 15;
+
+/// The per-set lists text output adds; `--json` always carries both.
+#[derive(Clone, Copy)]
+pub struct Lists {
+    pub excluded: bool,
+    pub included: bool,
+}
 
 #[derive(Serialize)]
 struct Status {
@@ -70,7 +77,7 @@ pub fn run(
     config: &Config,
     locations: &Locations,
     state: &StateDir,
-    excluded: bool,
+    lists: Lists,
     json: bool,
 ) -> anyhow::Result<ExitCode> {
     let now = Timestamp::now();
@@ -130,8 +137,11 @@ pub fn run(
                 println!("  {}: {}", paint(BAD, alert.kind.as_str()), alert.message);
             }
         }
-        if excluded {
+        if lists.excluded {
             print_excluded(&status, locations);
+        }
+        if lists.included {
+            print_included(&status, locations);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -360,7 +370,7 @@ fn print_excluded(status: &Status, locations: &Locations) {
             output::age(walk.walked_at, Timestamp::now())
         );
         let mut table = Table::new(vec!["SIZE", "PATH", "DECIDED BY"], vec![0]);
-        for excluded in walk.largest.iter().take(EXCLUDED_SHOWN) {
+        for excluded in walk.largest.iter().take(LIST_SHOWN) {
             let mut path = display_path(&excluded.path, locations);
             if excluded.is_dir {
                 path.push('/');
@@ -381,6 +391,35 @@ fn print_excluded(status: &Status, locations: &Locations) {
                 walk.unnameable.len()
             );
         }
+    }
+}
+
+fn print_included(status: &Status, locations: &Locations) {
+    for set in &status.sets {
+        let Some(walk) = &set.walk else { continue };
+        if walk.largest_included.is_empty() {
+            println!(
+                "\n{}: not measured yet; the next backup measures it",
+                paint(HEADING, &set.name)
+            );
+            continue;
+        }
+        println!(
+            "\n{}: {} backed up, walked {}; largest folders, each without its listed subfolders",
+            paint(HEADING, &set.name),
+            output::bytes(walk.included_bytes),
+            output::age(walk.walked_at, Timestamp::now())
+        );
+        let mut table = Table::new(vec!["SIZE", "SHARE", "PATH"], vec![0, 1]);
+        for folder in walk.largest_included.iter().take(LIST_SHOWN) {
+            let share = folder.bytes * 100 / walk.included_bytes.max(1);
+            table.row(vec![
+                output::bytes(folder.bytes),
+                format!("{share}%"),
+                display_path(&folder.path, locations) + "/",
+            ]);
+        }
+        print!("{}", table.render());
     }
 }
 

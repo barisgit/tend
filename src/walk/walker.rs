@@ -4,7 +4,8 @@
 //! dropped files for their size) to find nested repositories and tracked files. A dropped
 //! directory with nothing kept below collapses into one exclude line; otherwise its dropped
 //! children get their own lines, so no line is an ancestor of a kept path (restic cannot
-//! re-include inside an excluded directory).
+//! re-include inside an excluded directory). When measuring, kept files are `lstat`ed and
+//! each `.git` measured whole, for [`super::included`].
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -17,10 +18,16 @@ use ignore::gitignore::Gitignore;
 
 use super::layers::{self, Decision, Layers};
 use super::repo::{self, Repo};
-use super::{Excluded, Reason, WalkReport, exclude_file};
+use super::{Excluded, Reason, WalkReport, exclude_file, included};
 
-pub(super) fn walk(roots: &[PathBuf], exclude: &[String], state_dir: &Path) -> WalkReport {
+pub(super) fn walk(
+    roots: &[PathBuf],
+    exclude: &[String],
+    state_dir: &Path,
+    measure: bool,
+) -> WalkReport {
     let start = Instant::now();
+    let mut folders = Vec::new();
     let mut report = WalkReport {
         roots: roots.to_vec(),
         ..WalkReport::default()
@@ -38,13 +45,18 @@ pub(super) fn walk(roots: &[PathBuf], exclude: &[String], state_dir: &Path) -> W
             state_dir,
             dev: meta.dev(),
             tracked: HashSet::new(),
+            measure,
+            folders: Vec::new(),
             report: &mut report,
         };
         walker.add_enclosing_tracked(root);
         let mut out = Vec::new();
-        walker.visit(root, &layers, None, &mut out);
+        let kept_bytes = walker.visit(root, &layers, None, &mut out).kept_bytes;
+        folders.append(&mut walker.folders);
+        report.included_bytes += kept_bytes;
         report.excluded.extend(out);
     }
+    report.included = included::largest(&folders, report.included_bytes);
     let (nameable, unnameable): (Vec<_>, Vec<_>) = report
         .excluded
         .drain(..)
@@ -76,6 +88,8 @@ fn chain_covers(root: &Path, exclude: &[String], state_dir: &Path, target: &Path
         state_dir,
         dev: meta.dev(),
         tracked: HashSet::new(),
+        measure: false,
+        folders: Vec::new(),
         report: &mut report,
     };
     walker.add_enclosing_tracked(root);
@@ -116,6 +130,10 @@ struct Walker<'a> {
     dev: u64,
     /// Tracked files git ignores, from every repository seen so far.
     tracked: HashSet<PathBuf>,
+    /// Whether to measure what is backed up: a backup records it, coverage does not need it.
+    measure: bool,
+    /// Every visited directory and `.git` with the allocated bytes backed up below it.
+    folders: Vec<(PathBuf, u64)>,
     report: &'a mut WalkReport,
 }
 
@@ -125,6 +143,8 @@ struct Visit {
     kept: bool,
     /// Allocated bytes below, counted only inside directories git ignores.
     bytes: u64,
+    /// Allocated bytes backed up below.
+    kept_bytes: u64,
 }
 
 impl Walker<'_> {
@@ -160,6 +180,7 @@ impl Walker<'_> {
                 return Visit {
                     kept: true,
                     bytes: 0,
+                    kept_bytes: 0,
                 };
             }
         };
@@ -167,15 +188,24 @@ impl Walker<'_> {
         let mut visit = Visit {
             kept: rescue.is_none(),
             bytes: 0,
+            kept_bytes: 0,
         };
         for (name, file_type) in entries {
             self.report.entries += 1;
+            let path = dir.join(&name);
             if name == ".git" {
                 visit.kept = true;
+                let bytes = self.kept_size(&path, file_type.is_dir());
+                if bytes > 0 {
+                    visit.kept_bytes += bytes;
+                    self.folders.push((path, bytes));
+                }
                 continue;
             }
-            let path = dir.join(&name);
             self.child(path, file_type.is_dir(), &layers, rescue, &mut visit, out);
+        }
+        if visit.kept_bytes > 0 {
+            self.folders.push((dir.to_path_buf(), visit.kept_bytes));
         }
         visit
     }
@@ -252,10 +282,13 @@ impl Walker<'_> {
         }
         match decision {
             Decision::Keep if is_dir => {
-                self.visit(&path, layers, None, out);
+                visit.kept_bytes += self.visit(&path, layers, None, out).kept_bytes;
                 visit.kept = true;
             }
-            Decision::Keep => visit.kept = true,
+            Decision::Keep => {
+                visit.kept_bytes += self.kept_size(&path, false);
+                visit.kept = true;
+            }
             Decision::DropForBackup(reason) => {
                 let bytes = if is_dir { du(&path) } else { file_bytes(&path) };
                 visit.bytes += bytes;
@@ -266,13 +299,17 @@ impl Walker<'_> {
                 let inner = self.visit(&path, layers, Some(&reason), &mut below);
                 if inner.kept {
                     out.append(&mut below);
+                    visit.kept_bytes += inner.kept_bytes;
                     visit.kept = true;
                 } else {
                     visit.bytes += inner.bytes;
                     out.push(excluded(path, true, inner.bytes, reason));
                 }
             }
-            Decision::DropForGit(_) if self.tracked.contains(&path) => visit.kept = true,
+            Decision::DropForGit(_) if self.tracked.contains(&path) => {
+                visit.kept_bytes += self.kept_size(&path, false);
+                visit.kept = true;
+            }
             Decision::DropForGit(reason) => {
                 let bytes = file_bytes(&path);
                 visit.bytes += bytes;
@@ -304,6 +341,15 @@ impl Walker<'_> {
                 ));
             })
             .ok()
+    }
+
+    /// Allocated bytes of a kept path, or 0 when not measuring.
+    fn kept_size(&self, path: &Path, is_dir: bool) -> u64 {
+        match (self.measure, is_dir) {
+            (false, _) => 0,
+            (true, true) => du(path),
+            (true, false) => file_bytes(path),
+        }
     }
 
     fn is_mount(&self, path: &Path) -> bool {

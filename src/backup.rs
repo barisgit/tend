@@ -146,7 +146,7 @@ fn walk_and_record(
     locations: &Locations,
     state: &StateDir,
 ) -> anyhow::Result<WalkReport> {
-    let report = walk::walk(set, &locations.state_dir);
+    let report = walk::walk_measured(set, &locations.state_dir);
     let mut largest = report.excluded.clone();
     largest.sort_unstable_by_key(|e| std::cmp::Reverse(e.bytes));
     largest.truncate(LARGEST_KEPT);
@@ -161,6 +161,8 @@ fn walk_and_record(
         largest,
         errors: report.errors.clone(),
         unnameable: report.unnameable.clone(),
+        included_bytes: report.included_bytes,
+        largest_included: report.included.iter().take(LARGEST_KEPT).cloned().collect(),
     };
     let lock = state.lock_set(&set.name)?;
     state.write_set(&lock, &set.name, &record)?;

@@ -141,6 +141,61 @@ fn busy_commands_report_the_envelope_and_exit_75() {
     );
 }
 
+/// `status --included` lists the folders that hold the backed-up bytes: a folder of small
+/// projects is one row, a repository's history is its own, excluded bytes count nowhere.
+#[test]
+fn status_lists_the_folders_holding_the_backed_up_bytes() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("data");
+    for photo in ["a.png", "b.png", "c.png"] {
+        write(&root.join("photos").join(photo), &"p".repeat(256 * 1024));
+    }
+    for project in 0..10 {
+        write(&root.join(format!("projects/p{project}/main.c")), "x");
+    }
+    write(&root.join("clone/README"), "x");
+    git(&root.join("clone"), &["init", "-q"]);
+    write(
+        &root.join("clone/.git/history.pack"),
+        &"h".repeat(256 * 1024),
+    );
+    write(&root.join("target/huge.bin"), &"t".repeat(1024 * 1024));
+    sandbox.config(&format!(
+        "backup_set(name = \"data\", roots = [\"{}\"], exclude = [\"target/\"], to = [dest])\n",
+        root.display()
+    ));
+    sandbox.init_repo("repo");
+    let backup = sandbox.tend(&["backup"]);
+    assert_eq!(backup.status.code(), Some(0), "{}", describe(&backup));
+
+    let status = sandbox.tend_json(&["status", "--json"]);
+    let walk = &status["data"]["sets"][0]["walk"];
+    let listed: Vec<(String, u64)> = walk["largest_included"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let path = Path::new(f["path"].as_str().unwrap());
+            let relative = path.strip_prefix(&root).unwrap().display().to_string();
+            (relative, f["bytes"].as_u64().unwrap())
+        })
+        .collect();
+    let paths: Vec<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, ["photos", "clone/.git", "projects"], "{walk:#}");
+    assert!(listed[0].1 >= 3 * 256 * 1024, "{walk:#}");
+    let total = walk["included_bytes"].as_u64().unwrap();
+    assert!(total < 2 * 1024 * 1024, "target/ is counted: {walk:#}");
+    assert!(listed.iter().map(|(_, b)| b).sum::<u64>() <= total);
+
+    let text = sandbox.tend(&["status", "--included"]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    let row = stdout
+        .lines()
+        .find(|l| l.ends_with("/data/photos/"))
+        .unwrap_or_else(|| panic!("{}", describe(&text)));
+    assert!(row.contains('%'), "{row}");
+}
+
 #[test]
 fn an_unreadable_file_makes_the_backup_incomplete() {
     let sandbox = Sandbox::new();

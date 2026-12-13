@@ -12,7 +12,7 @@ would-delete findings, by hand or hourly from the daemon. Design and its reasons
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
-| `tend status [--excluded]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, `damaged`; whether the daemon runs; what needs you |
+| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, `damaged`; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend check <dest>` | The rotating check now: structure plus the next 1/20 of the data; exit 1 marks the destination `damaged`, 75 busy |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
 | `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
@@ -39,6 +39,7 @@ tend check-config
 tend init scratch
 tend backup                  # project -> scratch: complete, snapshot ...
 tend status --excluded       # what was left out and which ignore line decided it
+tend status --included       # which folders hold the backed-up bytes
 tend clean --dry-run         # would-delete / suggest / blocked, with sizes; deletes nothing
 restic -r /tmp/tend-try/repo --password-file /tmp/tend-try/password ls latest | head
 ```

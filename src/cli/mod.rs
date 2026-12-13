@@ -117,12 +117,16 @@ enum Command {
     /// One row per (set, destination) and per destination; ages are computed now, so a stopped
     /// daemon still shows growing ages.
     #[command(
-        after_help = "Examples:\n  tend status\n  tend status --excluded\n  tend status --json"
+        after_help = "Examples:\n  tend status\n  tend status --excluded\n  tend status --included\n  tend status --json"
     )]
     Status {
         /// List the largest excluded paths and the ignore line that decided each.
         #[arg(long)]
         excluded: bool,
+        /// List the folders holding the most backed-up bytes; each row leaves out its listed
+        /// subfolders.
+        #[arg(long)]
+        included: bool,
         /// Print the JSON envelope instead of text.
         #[arg(long)]
         json: bool,
@@ -265,9 +269,14 @@ pub fn run(cli: Cli) -> ExitCode {
                 json,
             )
         }),
-        Command::Status { excluded, json } => {
-            load(&locations).and_then(|c| status::run(&c, &locations, &state, excluded, json))
-        }
+        Command::Status {
+            excluded,
+            included,
+            json,
+        } => load(&locations).and_then(|c| {
+            let lists = status::Lists { excluded, included };
+            status::run(&c, &locations, &state, lists, json)
+        }),
         Command::Check { destination, json } => {
             load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination, json))
         }

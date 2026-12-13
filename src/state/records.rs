@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Mode;
 use crate::restic::{Failure, Outcome, Problem, Summary};
-use crate::walk::Excluded;
+use crate::walk::{Excluded, Included};
 
 /// The latest walk of a set.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +24,12 @@ pub struct SetRecord {
     pub largest: Vec<Excluded>,
     pub errors: Vec<String>,
     pub unnameable: Vec<PathBuf>,
+    /// Allocated bytes backed up; 0 in records written before tend measured them.
+    #[serde(default)]
+    pub included_bytes: u64,
+    /// The folders holding the most backed-up bytes, largest first.
+    #[serde(default)]
+    pub largest_included: Vec<Included>,
 }
 
 /// Backup and forget history of one (set, destination) pair.

@@ -11,6 +11,7 @@
 //! the user's word about backup. Git errors and unreadable directories fail toward backing up.
 
 mod exclude_file;
+mod included;
 mod layers;
 mod repo;
 mod walker;
@@ -25,6 +26,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::BackupSet;
+
+pub use included::Included;
 
 /// Why a path is excluded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +90,10 @@ pub struct WalkReport {
     pub errors: Vec<String>,
     /// Paths that no exclude line can name exactly; backed up instead.
     pub unnameable: Vec<PathBuf>,
+    /// Allocated bytes backed up, `.git` included; 0 unless [`walk_measured`].
+    pub included_bytes: u64,
+    /// The folders holding the most of them, largest first; empty unless [`walk_measured`].
+    pub included: Vec<Included>,
     pub repositories: usize,
     pub entries: u64,
     pub duration: Duration,
@@ -112,7 +119,12 @@ impl WalkReport {
 
 /// Walks every root of `set`, never selecting anything under `state_dir`.
 pub fn walk(set: &BackupSet, state_dir: &Path) -> WalkReport {
-    walker::walk(&set.roots, &set.exclude, state_dir)
+    walker::walk(&set.roots, &set.exclude, state_dir, false)
+}
+
+/// [`walk`], also measuring what is backed up: `included_bytes` and `included`.
+pub fn walk_measured(set: &BackupSet, state_dir: &Path) -> WalkReport {
+    walker::walk(&set.roots, &set.exclude, state_dir, true)
 }
 
 /// Whether some set backs up `dir` or anything under it now, deciding only the path from each

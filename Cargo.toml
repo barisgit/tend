@@ -1,9 +1,14 @@
 [package]
-name = "tend"
+# crates.io has another crate named `tend`; the command stays `tend`.
+name = "tend-backup"
 description = "Personal macOS backups (restic), rebuildable-clutter cleanup and repository upkeep"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[[bin]]
+name = "tend"
+path = "src/main.rs"
 
 # Every dependency names the need it serves.
 [dependencies]

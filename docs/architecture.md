@@ -87,8 +87,8 @@ root may hold it.
 
 ## Cleanup
 
-- Rules are embedded Starlark: they return findings and have no filesystem or process access. The
-  Rust engine owns every action and safety check.
+- Rules are embedded Starlark: they return path findings and nothing else, and have no
+  filesystem or process access. The Rust engine owns every action and safety check.
 - Artifact detection is tend's own marker table (`std.star`), not kondo-lib: kondo's project types
   are a closed enum (ESP-IDF and STM32 would need a fork), its scan stops at the first project
   root, and it treats `build`, `bin`, `obj` and `vendor` as artifacts from a marker alone.
@@ -108,23 +108,26 @@ root may hold it.
   home folder. If that need appears, move it to `/Users/Shared/.tend-<uid>/`.
 - The low-disk idle drop (14 to 3 days) lives in `std_idle`, not the engine; the engine's 24 h idle
   guard applies to every rule.
-- A tool's own store (pnpm store, uv cache, simulator runtimes) is pruned by the tool: a rule's
-  `evaluate` returns `run(name)` for a `command(name, argv = [...])` declared at config top level,
-  never an argv of its own. The declaration is the user's trust statement, so a run has no
-  coverage, claim or signature; it is gated by the rule's `mode`, its `unless_running` and the
-  ledger. `argv[0]` resolves to an absolute path on tend's `PATH` when the config loads; one that
-  does not resolve is a `check-config` error but only its rule's error at run time, because the
-  daemon's `PATH` (restic's directory plus system directories) may lack a tool the shell has, and
-  that must not stop backups; a relative path resolves nowhere and is a config error. No shell,
-  `cwd` `/`, only `PATH` and `HOME`, its own process group killed at the timeout (10 min default),
-  once the command exits (a helper it left running goes too) and when tend is told to stop
-  (SIGTERM, SIGINT, SIGHUP), after recording the run as interrupted. Cadence is a condition in
-  `evaluate` (`ctx.low_disk`), with no state of its own. Freed space is the change in free bytes
-  around the run, approximate.
-- `unless_running` blocks every action of its rule (G3) while a process other than tend and the
-  processes that started it has that name as its executable's basename or any argument's, so a script run by an interpreter or
-  launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching more than needed
-  only delays the rule.
+- A tool's own store (pnpm store, uv cache, simulator runtimes) is pruned by the tool: a top-level
+  `command(name, argv, every, ...)`, not part of any rule. The declaration is the user's trust
+  statement, so a run has no coverage, claim or signature; it is gated by its `mode`, its
+  `unless_running` and its schedule. The engine schedules it from its runs in the ledger like a
+  backup's `every`: due when its last completed run is older than `every`, and under low disk
+  also when it is older than 24 h (fixed: low disk should not wait a week, nor prune hourly). A
+  failed or timed-out run backs off like any task (15 min, 1 h, then 6 h); an interrupted run or
+  one `unless_running` held back is retried at the next pass.
+- `argv[0]` resolves to an absolute path on tend's `PATH` when the config loads; one that does not
+  resolve is a `check-config` error but only a failed run at run time, because the daemon's `PATH`
+  (restic's directory plus system directories) may lack a tool the shell has, and that must not
+  stop backups; a relative path resolves nowhere and is a config error. No shell, `cwd` `/`, only
+  `PATH` and `HOME`, its own process group killed at the timeout (10 min default), once the
+  command exits (a helper it left running goes too) and when tend is told to stop (SIGTERM,
+  SIGINT, SIGHUP), after recording the run as interrupted. Freed space is the change in free
+  bytes around the run, approximate.
+- `unless_running` holds a command (G3) while a process other than tend and the processes that
+  started it has that name as its executable's basename or any argument's, so a script run by an
+  interpreter or launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching
+  more than needed only delays the command.
 
 ## Configuration
 

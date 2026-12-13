@@ -8,12 +8,12 @@
 //! `restored` (`why`) or `failed` (`why`, nothing was moved), with `partial` (`freed`,
 //! `errors`) when entries could not be removed and the rest stays for the next start.
 //! Quarantine entries are named by their ledger id. A declared command's run is
-//! `{"event": "command-start", "rule", "command", "argv"}`, then `command-end` (`result`:
-//! `done`, `failed` or `timed-out`; `exit`; `freed_about`, the change in free bytes; `detail`,
+//! `{"event": "command-start", "command", "argv"}`, then `command-end` (`result`: `done`,
+//! `failed`, `timed-out` or `interrupted`; `exit`; `freed_about`, the change in free bytes; `detail`,
 //! its last output line or why it failed).
-//! Commands leave nothing to recover.
+//! Commands leave nothing to recover; their runs decide when each is next due.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::command::RunResult;
 use super::guards::OpenFiles;
+use crate::schedule::{CommandHistory, RunEnd};
 
 /// Errors kept per removal; the rest are counted.
 const ERRORS_KEPT: usize = 10;
@@ -67,7 +68,6 @@ enum Event {
         why: String,
     },
     CommandStart {
-        rule: String,
         command: String,
         argv: Vec<String>,
     },
@@ -155,15 +155,9 @@ impl Quarantine {
     }
 
     /// Records that a declared command starts; returns its ledger id.
-    pub fn command_start(
-        &mut self,
-        rule: &str,
-        command: &str,
-        argv: &[String],
-    ) -> anyhow::Result<String> {
+    pub fn command_start(&mut self, command: &str, argv: &[String]) -> anyhow::Result<String> {
         let id = self.next_id();
         let event = Event::CommandStart {
-            rule: rule.to_owned(),
             command: command.to_owned(),
             argv: argv.to_vec(),
         };
@@ -335,19 +329,8 @@ impl Quarantine {
 
     /// Intents whose last event is the intent itself or a partial removal.
     fn pending(&self) -> anyhow::Result<Vec<Moved>> {
-        let file = match File::open(&self.ledger) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => {
-                return Err(e).with_context(|| format!("cannot read {}", self.ledger.display()));
-            }
-        };
         let mut state: BTreeMap<String, (Option<(String, PathBuf)>, bool)> = BTreeMap::new();
-        for line in BufReader::new(file).lines() {
-            // A torn last line (a crash mid-write) is skipped: its intent never moved anything.
-            let Ok(line) = serde_json::from_str::<Line>(&line?) else {
-                continue;
-            };
+        for line in read_lines(&self.ledger)? {
             // Ids name entries in the quarantine; anything else (a hand edit) is ignored.
             if !valid_id(&line.id) {
                 continue;
@@ -401,6 +384,54 @@ impl Quarantine {
         file.sync_data()?;
         Ok(())
     }
+}
+
+/// Every command's runs in `ledger`, replayed in order. A start without an end (tend was
+/// killed outright) is not a run.
+pub fn command_histories(ledger: &Path) -> anyhow::Result<HashMap<String, CommandHistory>> {
+    let mut started: HashMap<String, String> = HashMap::new();
+    let mut histories: HashMap<String, CommandHistory> = HashMap::new();
+    for line in read_lines(ledger)? {
+        match line.event {
+            Event::CommandStart { command, .. } => {
+                started.insert(line.id, command);
+            }
+            Event::CommandEnd { result, detail, .. } => {
+                let Some(command) = started.remove(&line.id) else {
+                    continue;
+                };
+                let end = match result {
+                    RunResult::Done => RunEnd::Done,
+                    RunResult::Failed | RunResult::TimedOut => RunEnd::Failed,
+                    RunResult::Interrupted => RunEnd::Interrupted,
+                };
+                let error = detail.map(|d| format!("{}: {d}", result.label()));
+                histories
+                    .entry(command)
+                    .or_default()
+                    .record(line.at, end, error);
+            }
+            _ => {}
+        }
+    }
+    Ok(histories)
+}
+
+/// The ledger's lines; none when it does not exist yet. A torn line (a crash mid-write) is
+/// skipped: its intent never moved anything.
+fn read_lines(ledger: &Path) -> anyhow::Result<Vec<Line>> {
+    let file = match File::open(ledger) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", ledger.display())),
+    };
+    let mut lines = Vec::new();
+    for line in BufReader::new(file).lines() {
+        if let Ok(line) = serde_json::from_str::<Line>(&line?) {
+            lines.push(line);
+        }
+    }
+    Ok(lines)
 }
 
 /// `<unix ms>-<pid>-<n>`, as `move_in` writes them.

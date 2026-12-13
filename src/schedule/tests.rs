@@ -387,6 +387,7 @@ fn cleaned(at: Timestamp, low_disk: bool) -> crate::state::CleanRecord {
         rule_failures: BTreeMap::new(),
         commands_ran: 0,
         commands_freed_about: None,
+        commands: BTreeMap::new(),
         quarantine: Vec::new(),
     }
 }
@@ -447,4 +448,44 @@ fn a_delete_rule_failing_twice_and_lasting_low_disk_need_the_user() {
     let alerts = cleanup_alerts(Some(&low));
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].kind, AlertKind::LowDisk);
+}
+
+#[test]
+fn a_command_is_due_every_interval_and_daily_under_low_disk() {
+    let every = HOUR * 24 * 7;
+    let mut history = CommandHistory::default();
+    assert!(
+        is_due(command_next(&history, every, false), t0()),
+        "never ran"
+    );
+    history.record(t0(), RunEnd::Done, None);
+    let day = t0() + HOUR * 24;
+    assert!(!is_due(command_next(&history, every, false), day));
+    assert!(
+        is_due(command_next(&history, every, true), day),
+        "low disk, a day later"
+    );
+    assert!(!is_due(command_next(&history, every, true), day - HOUR));
+    assert!(is_due(command_next(&history, every, false), t0() + every));
+}
+
+#[test]
+fn a_failing_command_backs_off_and_an_interrupted_one_does_not() {
+    let every = HOUR * 24 * 7;
+    let mut history = CommandHistory::default();
+    history.record(t0(), RunEnd::Failed, Some("failed: exit 1".to_owned()));
+    let next = command_next(&history, every, true);
+    assert_eq!(next, Some(t0() + SignedDuration::from_mins(15)));
+    history.record(t0() + HOUR, RunEnd::Failed, Some("timed out".to_owned()));
+    assert_eq!(command_next(&history, every, true), Some(t0() + HOUR * 2));
+    assert_eq!(history.retry.failures, 2);
+    assert_eq!(history.last_error.as_deref(), Some("timed out"));
+    history.record(t0() + HOUR * 2, RunEnd::Interrupted, None);
+    assert!(is_due(
+        command_next(&history, every, false),
+        t0() + HOUR * 2
+    ));
+    history.record(t0() + HOUR * 3, RunEnd::Done, None);
+    assert_eq!(history.retry.failures, 0);
+    assert_eq!(history.last_error, None);
 }

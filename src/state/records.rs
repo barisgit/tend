@@ -275,15 +275,31 @@ pub struct CleanRecord {
     pub refused: usize,
     /// Rules that failed in this pass, by name.
     pub rule_failures: BTreeMap<String, RuleFailure>,
-    /// Declared commands that ran to completion.
+    /// Declared commands that ran to completion in this pass.
     #[serde(default)]
     pub commands_ran: usize,
-    /// Change in free bytes around every run, finished or not: approximate; `None` when free
-    /// space could not be read around one of them.
+    /// Change in free bytes around this pass's runs, finished or not: approximate; `None` when
+    /// free space could not be read around one of them.
     #[serde(default)]
     pub commands_freed_about: Option<i64>,
+    /// Every declared command's schedule after the pass, by name.
+    #[serde(default)]
+    pub commands: BTreeMap<String, CommandRecord>,
     /// Entries left in the quarantine after the pass.
     pub quarantine: Vec<String>,
+}
+
+/// A declared command's schedule, from its runs in the cleanup ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandRecord {
+    pub mode: Mode,
+    pub last_done: Option<Timestamp>,
+    /// `None`: due at the next pass.
+    pub next_due: Option<Timestamp>,
+    /// Failed or timed-out runs since the last completed one.
+    pub failures: u32,
+    /// Why the last run failed, while it keeps failing.
+    pub error: Option<String>,
 }
 
 /// A rule's failure and how many passes in a row it has failed.

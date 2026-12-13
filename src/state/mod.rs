@@ -24,9 +24,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use records::{
-    Attempt, CheckCursor, CleanRecord, DaemonRecord, Damaged, DrillRecord, DrillVerdict,
-    PairRecord, Retry, RuleFailure, SetDrill, SetRecord, SnapshotRef, TaskError, TaskRecord,
-    UpkeepRecord, Verifier, WorkerPid,
+    Attempt, CheckCursor, CleanRecord, CommandRecord, DaemonRecord, Damaged, DrillRecord,
+    DrillVerdict, PairRecord, Retry, RuleFailure, SetDrill, SetRecord, SnapshotRef, TaskError,
+    TaskRecord, UpkeepRecord, Verifier, WorkerPid,
 };
 
 /// The state directory.

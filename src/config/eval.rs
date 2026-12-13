@@ -61,10 +61,13 @@ pub(super) struct SetDecl {
     pub to: Vec<String>,
 }
 
-/// `command(...)` as written; validation resolves `argv[0]`.
+/// `command(...)` as written; validation resolves `argv[0]` and parses the durations.
 pub(super) struct CommandDecl {
     pub name: String,
     pub argv: Vec<String>,
+    pub every: String,
+    pub unless_running: Vec<String>,
+    pub mode: String,
     pub timeout: Option<String>,
 }
 
@@ -73,7 +76,6 @@ pub(super) struct RuleDecl {
     pub roots: Vec<String>,
     pub table: Vec<Artifact>,
     pub mode: String,
-    pub unless_running: Vec<String>,
     pub evaluate: Option<RuleFunction>,
 }
 
@@ -90,7 +92,6 @@ pub(super) struct PendingRule {
     pub roots: Vec<String>,
     pub table: Vec<Artifact>,
     pub mode: String,
-    pub unless_running: Vec<String>,
     pub has_evaluate: bool,
 }
 
@@ -210,7 +211,6 @@ fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDe
         roots: rule.roots,
         table: rule.table,
         mode: rule.mode,
-        unless_running: rule.unless_running,
         evaluate,
     }
 }

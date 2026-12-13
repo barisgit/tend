@@ -8,6 +8,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use anstyle::Style;
+use jiff::Timestamp;
 use serde::Serialize;
 
 use super::backup::{self, BUSY};
@@ -113,7 +114,8 @@ pub fn run(
         .iter()
         .chain(&recovered)
         .any(|a| matches!(a.result, ActionResult::Failed | ActionResult::Partial));
-    let ok = plan.rule_errors.is_empty() && !failed;
+    let ok =
+        plan.rule_errors.is_empty() && !failed && ran.iter().all(|r| r.result == RunResult::Done);
     if json {
         let data = Data {
             dry_run,
@@ -315,23 +317,30 @@ fn print_actions(
     );
 }
 
-/// The commands the rules asked for, with the argv that runs (or would).
+/// The declared commands, with the argv that runs (or would).
 fn print_runs(runs: &[Run]) {
     if runs.is_empty() {
         return;
     }
-    let mut table = Table::new(vec!["COMMAND", "RULE", "VERDICT", "ARGV", "DETAIL"], vec![]);
+    let now = Timestamp::now();
+    let mut table = Table::new(vec!["COMMAND", "MODE", "VERDICT", "ARGV", "DETAIL"], vec![]);
     for run in runs {
         let style = match run.verdict {
             RunVerdict::WouldRun => WARN,
-            RunVerdict::Blocked => BAD,
+            RunVerdict::NotDue => MUTED,
+            RunVerdict::Blocked | RunVerdict::Unknown => BAD,
+        };
+        let detail = match (run.next_due, &run.detail) {
+            (_, Some(detail)) => detail.clone(),
+            (Some(at), None) => format!("due {}", super::status::until(Some(at), now)),
+            (None, None) => String::new(),
         };
         table.row(vec![
             run.command.clone(),
-            run.rule.clone(),
+            run.mode.as_str().to_owned(),
             paint(style, run.verdict.label()),
             run.argv.join(" "),
-            run.detail.clone().unwrap_or_default(),
+            detail,
         ]);
     }
     println!();
@@ -355,7 +364,7 @@ fn print_ran(ran: &[Ran]) {
             run.command.clone(),
             freed_about(run.freed_about),
             paint(style, run.result.label()),
-            run.id.clone(),
+            run.id.clone().unwrap_or_default(),
             run.detail.clone().unwrap_or_default(),
         ]);
     }

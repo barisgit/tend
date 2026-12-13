@@ -1,6 +1,7 @@
-//! Declared commands as cleanup actions, with a fake tool in the sandbox: they run only for a
-//! delete-mode rule in a real pass, with a reduced environment, never while an `unless_running`
-//! process lives, within their timeout, and are checked by `check-config`.
+//! Declared commands, with a fake tool in the sandbox: they run when due (`every` after the
+//! last completed run, daily under low disk), only in delete mode and a real pass, with a
+//! reduced environment, never while an `unless_running` process lives, within their timeout,
+//! and are checked by `check-config`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -10,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::fixture::{Sandbox, backdate, cargo_project, describe, write};
+use crate::fixture::{Sandbox, describe, write};
+
+const LEDGER: &str = "state/tend/clean/ledger.jsonl";
 
 /// An executable script at `tools/<name>` (not on PATH) that appends its arguments to
 /// `<name>.ran` and writes its environment and working directory beside it, then runs `rest`.
@@ -28,25 +31,55 @@ fn tool(sandbox: &Sandbox, name: &str, rest: &str) -> PathBuf {
     path
 }
 
-/// A command-only rule named `name` that runs command `name`.
-fn rule(name: &str, mode: &str, extra: &str) -> String {
+/// `command(name = ..., argv = ..., every = "7d", mode = "delete")`, with `extra` arguments.
+fn command(name: &str, argv: &[&str], extra: &str) -> String {
     format!(
-        "def {name}_eval(entries, ctx):\n    return [run({name})]\n\
-         rule(name = \"{name}\", scan = nothing(), mode = \"{mode}\", evaluate = {name}_eval{extra})\n"
+        "command(name = \"{name}\", argv = {argv:?}, every = \"7d\", mode = \"delete\"{extra})\n"
     )
 }
 
-fn command(name: &str, argv: &[&str], extra: &str) -> String {
-    format!("{name} = command(\"{name}\", argv = {argv:?}{extra})\n")
+/// A ledger with one run of `name` that ended `hours` ago with `result`.
+fn ran_before(sandbox: &Sandbox, name: &str, hours: i64, result: &str) {
+    let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours);
+    write(
+        &sandbox.path(LEDGER),
+        &format!(
+            "{{\"at\":\"{at}\",\"id\":\"1-1-0\",\"event\":\"command-start\",\"command\":\"{name}\",\"argv\":[]}}\n\
+             {{\"at\":\"{at}\",\"id\":\"1-1-0\",\"event\":\"command-end\",\"result\":\"{result}\",\"exit\":0,\"freed_about\":0,\"detail\":null}}\n"
+        ),
+    );
+}
+
+fn ledger_events(sandbox: &Sandbox) -> Vec<String> {
+    sandbox
+        .read(LEDGER)
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["event"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The command saw `PATH` and `HOME`, and nothing of tend's own environment.
+fn assert_only_path_and_home(env: &str) {
+    let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
+    assert!(names.contains(&"PATH") && names.contains(&"HOME"), "{env}");
+    for leaked in ["TEND_TEST_SECRET", "XDG_STATE_HOME", "RESTIC_CACHE_DIR"] {
+        assert!(
+            !names.contains(&leaked),
+            "{leaked} reached the command: {env}"
+        );
+    }
 }
 
 #[test]
-fn a_delete_mode_command_runs_with_only_path_and_home() {
+fn a_due_command_runs_with_only_path_and_home_then_waits_its_interval() {
     let sandbox = Sandbox::new();
     let prune = tool(&sandbox, "prune", "echo pruned 3 packages");
-    sandbox.config(
-        &(command("prune", &[prune.to_str().unwrap(), "--all"], "") + &rule("prune", "delete", "")),
-    );
+    sandbox.config(&command("prune", &[prune.to_str().unwrap(), "--all"], ""));
     let output = sandbox
         .command(&["clean", "--json"])
         .env("TEND_TEST_SECRET", "leak")
@@ -61,23 +94,51 @@ fn a_delete_mode_command_runs_with_only_path_and_home() {
     assert!(ran["freed_about"].is_i64(), "{report:#}");
     assert_eq!(sandbox.read("prune.ran"), "--all\n");
     assert_eq!(sandbox.read("prune.pwd"), "/\n");
-    let env = sandbox.read("prune.env");
-    let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
-    assert!(names.contains(&"PATH") && names.contains(&"HOME"), "{env}");
-    for leaked in ["TEND_TEST_SECRET", "XDG_STATE_HOME", "RESTIC_CACHE_DIR"] {
-        assert!(
-            !names.contains(&leaked),
-            "{leaked} reached the command: {env}"
-        );
-    }
-    let events: Vec<String> = sandbox
-        .read("state/tend/clean/ledger.jsonl")
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].to_string())
-        .collect();
-    assert_eq!(events, ["\"command-start\"", "\"command-end\""]);
+    assert_only_path_and_home(&sandbox.read("prune.env"));
+    assert_eq!(ledger_events(&sandbox), ["command-start", "command-end"]);
     let status = sandbox.tend_json(&["status", "--json"]);
-    assert_eq!(status["data"]["cleanup"]["commands_ran"], 1, "{status:#}");
+    let cleanup = &status["data"]["cleanup"];
+    assert_eq!(cleanup["commands_ran"], 1, "{status:#}");
+    let record = &cleanup["commands"]["prune"];
+    assert!(
+        record["last_done"].is_string() && record["next_due"].is_string(),
+        "{status:#}"
+    );
+
+    // Done a moment ago, due in 7 days: the next pass leaves it.
+    let again = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(again["data"]["runs"][0]["verdict"], "not-due", "{again:#}");
+    assert_eq!(again["data"]["ran"], serde_json::json!([]));
+    assert_eq!(sandbox.read("prune.ran"), "--all\n");
+}
+
+#[test]
+fn a_command_is_due_after_every_and_daily_under_low_disk() {
+    let sandbox = Sandbox::new();
+    let prune = tool(&sandbox, "prune", "");
+    sandbox.config(&command("prune", &[prune.to_str().unwrap()], ""));
+    ran_before(&sandbox, "prune", 7 * 24 + 1, "done");
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(plan["data"]["runs"][0]["verdict"], "would-run", "{plan:#}");
+
+    // A day since the last run, a month between runs: due only under low disk, which this
+    // machine's free space decides.
+    sandbox.config(&format!(
+        "command(name = \"prune\", argv = [\"{}\"], every = \"30d\", mode = \"delete\")\n",
+        prune.display()
+    ));
+    ran_before(&sandbox, "prune", 25, "done");
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    let expected = if plan["data"]["low_disk"] == true {
+        "would-run"
+    } else {
+        "not-due"
+    };
+    assert_eq!(plan["data"]["runs"][0]["verdict"], expected, "{plan:#}");
+    ran_before(&sandbox, "prune", 23, "done");
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(plan["data"]["runs"][0]["verdict"], "not-due", "{plan:#}");
+    assert_eq!(sandbox.read("prune.ran"), "");
 }
 
 #[test]
@@ -87,9 +148,10 @@ fn dry_run_and_suggest_mode_print_the_argv_and_never_run() {
     let sug = tool(&sandbox, "sug", "");
     sandbox.config(
         &(command("act", &[act.to_str().unwrap(), "x"], "")
-            + &command("sug", &[sug.to_str().unwrap()], "")
-            + &rule("act", "delete", "")
-            + &rule("sug", "suggest", "")),
+            + &format!(
+                "command(name = \"sug\", argv = [\"{}\"], every = \"7d\")\n",
+                sug.display()
+            )),
     );
     let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
     let runs = plan["data"]["runs"].as_array().unwrap();
@@ -109,22 +171,15 @@ fn dry_run_and_suggest_mode_print_the_argv_and_never_run() {
     let real = sandbox.tend_json(&["clean", "--json"]);
     assert_eq!(real["data"]["ran"].as_array().unwrap().len(), 1, "{real:#}");
     assert_eq!(sandbox.read("act.ran"), "x\n");
-    assert_eq!(
-        sandbox.read("sug.ran"),
-        "",
-        "a suggest-mode rule ran its command"
-    );
+    assert_eq!(sandbox.read("sug.ran"), "", "a suggest-mode command ran");
 }
 
 /// The busy process names the tool after a flag, as `node --flag …/pnpm` or a launcher does:
 /// found by that argument.
 #[test]
-fn a_rule_waits_while_an_unless_running_process_lives() {
+fn a_command_waits_while_an_unless_running_process_lives() {
     let sandbox = Sandbox::new();
     let prune = tool(&sandbox, "prune", "");
-    let work = sandbox.path("work");
-    cargo_project(&work.join("p"), true);
-    backdate(&work.join("p/target"));
     let name = format!("tendbusy{}", std::process::id());
     let mut holder = Command::new("/bin/sh")
         .args(["-c", "sleep 60; :", "launcher", "--flag", &name])
@@ -132,13 +187,10 @@ fn a_rule_waits_while_an_unless_running_process_lives() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    sandbox.config(&format!(
-        "load(\"std.star\", \"std_artifacts\")\n{}\
-         def both(entries, ctx):\n    return [finding(e) for e in entries] + [run(prune)]\n\
-         rule(name = \"r\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts), \
-         evaluate = both, unless_running = [\"{name}\"])\n",
-        command("prune", &[prune.to_str().unwrap()], ""),
-        work.display()
+    sandbox.config(&command(
+        "prune",
+        &[prune.to_str().unwrap()],
+        &format!(", unless_running = [\"{name}\"]"),
     ));
     let report = sandbox.tend_json(&["clean", "--json"]);
     let _ = holder.kill();
@@ -149,17 +201,12 @@ fn a_rule_waits_while_an_unless_running_process_lives() {
         run["detail"].as_str().unwrap().contains(&name),
         "{report:#}"
     );
-    assert_eq!(
-        report["data"]["findings"][0]["verdict"], "blocked:G3",
-        "{report:#}"
-    );
     assert_eq!(report["data"]["ran"], serde_json::json!([]));
     assert_eq!(sandbox.read("prune.ran"), "");
-    assert!(work.join("p/target").exists());
 
+    // A blocked pass is not a run: the next pass runs it.
     let again = sandbox.tend_json(&["clean", "--json"]);
     assert_eq!(again["data"]["ran"][0]["result"], "done", "{again:#}");
-    assert!(!work.join("p/target").exists(), "{again:#}");
 }
 
 fn alive(pid: &str) -> bool {
@@ -181,9 +228,7 @@ fn what_a_command_started_ends_when_it_exits() {
         "leaves",
         &format!("sleep 30 &\necho $! > '{}'", pid.display()),
     );
-    sandbox.config(
-        &(command("leaves", &[leaves.to_str().unwrap()], "") + &rule("leaves", "delete", "")),
-    );
+    sandbox.config(&command("leaves", &[leaves.to_str().unwrap()], ""));
     let start = Instant::now();
     let report = sandbox.tend_json(&["clean", "--json"]);
     assert!(
@@ -204,9 +249,7 @@ fn what_a_command_started_ends_when_it_exits() {
         "detached",
         "/usr/bin/perl -e 'use POSIX; if (!fork) { POSIX::setsid(); sleep 20; exit }'",
     );
-    sandbox.config(
-        &(command("detached", &[detached.to_str().unwrap()], "") + &rule("detached", "delete", "")),
-    );
+    sandbox.config(&command("detached", &[detached.to_str().unwrap()], ""));
     let start = Instant::now();
     let report = sandbox.tend_json(&["clean", "--json"]);
     assert!(
@@ -227,7 +270,7 @@ fn a_stopped_tend_kills_and_records_its_command() {
         "slow",
         &format!("sleep 30 &\necho $! > '{}'\nwait", pid.display()),
     );
-    sandbox.config(&(command("slow", &[slow.to_str().unwrap()], "") + &rule("slow", "delete", "")));
+    sandbox.config(&command("slow", &[slow.to_str().unwrap()], ""));
     let mut tend = sandbox
         .command(&["clean"])
         .stdout(Stdio::null())
@@ -253,19 +296,23 @@ fn a_stopped_tend_kills_and_records_its_command() {
         !alive(&fs::read_to_string(&pid).unwrap()),
         "the command outlived tend"
     );
-    let ledger = sandbox.read("state/tend/clean/ledger.jsonl");
+    let ledger = sandbox.read(LEDGER);
     assert!(ledger.contains("\"result\":\"interrupted\""), "{ledger}");
+    // An interrupted run is retried at the next pass.
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(plan["data"]["runs"][0]["verdict"], "would-run", "{plan:#}");
 }
 
 /// The tool's own child keeps the output pipe open: the whole process group must go.
 #[test]
-fn a_command_past_its_timeout_is_killed_and_fails_its_rule() {
+fn a_command_past_its_timeout_is_killed_and_backs_off() {
     let sandbox = Sandbox::new();
     let slow = tool(&sandbox, "slow", "sleep 30\necho finished >> \"$0.done\"");
-    sandbox.config(
-        &(command("slow", &[slow.to_str().unwrap()], ", timeout = \"1s\"")
-            + &rule("slow", "delete", "")),
-    );
+    sandbox.config(&command(
+        "slow",
+        &[slow.to_str().unwrap()],
+        ", timeout = \"1s\"",
+    ));
     let start = Instant::now();
     let output = sandbox.tend(&["clean", "--json"]);
     assert!(
@@ -279,55 +326,55 @@ fn a_command_past_its_timeout_is_killed_and_fails_its_rule() {
         report["data"]["ran"][0]["result"], "timed-out",
         "{report:#}"
     );
-    let error = report["data"]["rule_errors"][0]["error"].as_str().unwrap();
-    assert!(error.contains("timed out"), "{report:#}");
     let status = sandbox.tend_json(&["status", "--json"]);
+    let slow_record = &status["data"]["cleanup"]["commands"]["slow"];
+    assert_eq!(slow_record["failures"], 1, "{status:#}");
     assert!(
-        status["data"]["cleanup"]["rule_failures"]["slow"].is_object(),
+        slow_record["error"].as_str().unwrap().contains("timed out"),
         "{status:#}"
     );
-    let ledger = sandbox.read("state/tend/clean/ledger.jsonl");
+    let ledger = sandbox.read(LEDGER);
     assert!(ledger.contains("\"result\":\"timed-out\""), "{ledger}");
+    // Not retried at once: the failure backs off.
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(plan["data"]["runs"][0]["verdict"], "not-due", "{plan:#}");
 }
 
 #[test]
-fn check_config_rejects_unresolvable_and_undeclared_commands() {
+fn check_config_rejects_unresolvable_and_invalid_commands() {
     let sandbox = Sandbox::new();
-    sandbox
-        .config(&(command("gone", &["tend-test-no-such-tool"], "") + &rule("gone", "delete", "")));
+    sandbox.config(&command("gone", &["tend-test-no-such-tool"], ""));
     let check = sandbox.tend_json(&["check-config", "--json"]);
     assert_eq!(check["ok"], false, "{check:#}");
     assert_eq!(
         check["diagnostics"][0]["code"], "command-unresolved",
         "{check:#}"
     );
-    // The daemon still loads it: an unresolvable command fails its rule, not the backups.
-    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
-    let error = plan["data"]["rule_errors"][0]["error"].as_str().unwrap();
-    assert!(error.contains("not on PATH"), "{plan:#}");
+    // The daemon still loads it: an unresolvable command fails its run, not the backups.
+    let output = sandbox.tend(&["clean", "--json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["data"]["ran"][0]["result"], "failed", "{report:#}");
+    let detail = report["data"]["ran"][0]["detail"].as_str().unwrap();
+    assert!(detail.contains("not on PATH"), "{report:#}");
 
-    // A relative path resolves in no environment: a config error.
-    for relative in ["bin/tool", "tool/."] {
-        sandbox.config(&command("rel", &[relative], ""));
+    // A relative path resolves in no environment; durations and process names are checked.
+    for (argv, extra) in [
+        ("bin/tool", ""),
+        ("tool/.", ""),
+        ("/bin/echo", ", timeout = \"soon\""),
+        ("/bin/echo", ", unless_running = [\"/usr/bin/pnpm\"]"),
+    ] {
+        sandbox.config(&command("bad", &[argv], extra));
         let check = sandbox.tend_json(&["check-config", "--json"]);
         assert_eq!(
             check["diagnostics"][0]["code"], "invalid-command",
             "{check:#}"
         );
     }
-
-    // A misspelt command variable fails as the config compiles.
-    sandbox.config(&rule("typo", "delete", ""));
+    sandbox.config("command(name = \"bad\", argv = [\"/bin/echo\"], every = \"weekly\")\n");
     let check = sandbox.tend_json(&["check-config", "--json"]);
-    assert_eq!(check["ok"], false, "{check:#}");
-    assert_eq!(check["diagnostics"][0]["code"], "starlark", "{check:#}");
-
-    // A name written as a string is only known when the rule runs: a rule error.
-    sandbox.config(
-        "def bad(entries, ctx):\n    return [run(\"nope\")]\n\
-         rule(name = \"bad\", scan = nothing(), evaluate = bad)\n",
+    assert_eq!(
+        check["diagnostics"][0]["code"], "invalid-command",
+        "{check:#}"
     );
-    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
-    let error = plan["data"]["rule_errors"][0]["error"].as_str().unwrap();
-    assert!(error.contains("names no declared command"), "{plan:#}");
 }

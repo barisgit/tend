@@ -302,6 +302,25 @@ fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
             super::clean::freed_about(record.commands_freed_about)
         );
     }
+    for (name, command) in &record.commands {
+        let last = command
+            .last_done
+            .map_or_else(|| "never".to_owned(), |at| output::age(at, now));
+        print!(
+            "  command {name} ({}): last done {last}, next {}",
+            command.mode.as_str(),
+            until(command.next_due, now)
+        );
+        match &command.error {
+            Some(error) if command.failures > 0 => println!(
+                ", {} ({} in a row): {}",
+                paint(BAD, "failed"),
+                command.failures,
+                error.lines().next().unwrap_or_default()
+            ),
+            _ => println!(),
+        }
+    }
     for (rule, failure) in &record.rule_failures {
         println!(
             "  rule {rule} {} ({} pass(es) in a row): {}",
@@ -370,7 +389,8 @@ fn next(at: Option<Timestamp>, hold: Option<Hold>, now: Timestamp) -> String {
     hold.map_or_else(|| until(at, now), |h| h.describe().to_owned())
 }
 
-fn until(next: Option<Timestamp>, now: Timestamp) -> String {
+/// `in 3h`, or `now` when it is due.
+pub(super) fn until(next: Option<Timestamp>, now: Timestamp) -> String {
     match next {
         Some(at) if at > now => format!("in {}", short(at.duration_since(now))),
         _ => "now".to_owned(),

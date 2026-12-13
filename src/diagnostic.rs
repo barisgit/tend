@@ -36,6 +36,8 @@ pub enum Code {
     RepositoryNotInitialised,
     ResticMissing,
     ResticTooOld,
+    /// Another tend process holds the destination or the cleanup.
+    Busy,
 }
 
 impl Code {
@@ -62,6 +64,7 @@ impl Code {
             Self::RepositoryNotInitialised => "repository-not-initialised",
             Self::ResticMissing => "restic-missing",
             Self::ResticTooOld => "restic-too-old",
+            Self::Busy => "busy",
         }
     }
 }

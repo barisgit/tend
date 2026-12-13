@@ -20,7 +20,8 @@ would-delete findings, by hand or hourly from the daemon. Design and its reasons
 
 Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
 `NO_COLOR`); every command that reports a result takes `--json`, which prints only the envelope
-on stdout. `tend` alone prints the help.
+on stdout. When another tend process holds the destination or the cleanup, `backup`, `check` and
+`clean` still print it, with `ok: false` and a `busy` diagnostic, and exit 75. `tend` alone prints the help.
 
 ## Try it
 

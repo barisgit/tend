@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use serde::Serialize;
 
-use super::backup::BUSY;
+use super::backup::{self, BUSY};
 use super::output::{self, BAD, GOOD, WARN, paint};
 use crate::config::Config;
 use crate::locations::Locations;
@@ -17,9 +17,11 @@ use crate::upkeep;
 #[derive(Serialize)]
 struct Data<'a> {
     destination: &'a str,
-    /// The data bucket this check read, 1..=20.
-    bucket: u32,
-    /// `passed`, `damaged`, `failed` (could not run) or `interrupted`.
+    /// The data bucket this check read, 1..=20; absent when busy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bucket: Option<u32>,
+    /// `passed`, `damaged`, `failed` (could not run), `interrupted`, or `busy` when another
+    /// tend process holds the destination.
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<Failure>,
@@ -46,6 +48,19 @@ pub fn run(
         Ok(lock) => lock,
         Err(error @ LockError::Busy(_)) => {
             eprintln!("{name}: {error}; try again when it is done");
+            if json {
+                let cause = error.to_string();
+                let data = Data {
+                    destination: name,
+                    bucket: None,
+                    result: "busy",
+                    failure: None,
+                    cause: Some(&cause),
+                    next: state.upkeep(name)?.cursor,
+                    repair: None,
+                };
+                output::print_json("check", false, &[backup::busy(&cause)], &data);
+            }
             return Ok(ExitCode::from(BUSY));
         }
         Err(LockError::Io(e)) => return Err(e),
@@ -54,7 +69,7 @@ pub fn run(
     let cursor = state.upkeep(name)?.cursor;
     let mut data = Data {
         destination: name,
-        bucket,
+        bucket: Some(bucket),
         result: "passed",
         failure: None,
         cause: None,
@@ -94,7 +109,7 @@ fn print(data: &Data, result: &CheckResult) {
         CheckResult::Passed => println!(
             "{name}: check {} (structure and bucket {}/{CHECK_BUCKETS}); next: bucket {}/{CHECK_BUCKETS}, cycle {}",
             paint(GOOD, "passed"),
-            data.bucket,
+            data.bucket.unwrap_or_default(),
             data.next.bucket,
             data.next.cycle
         ),

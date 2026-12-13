@@ -12,12 +12,18 @@ use serde::Serialize;
 use super::output::{self, BAD, GOOD, WARN, paint};
 use crate::backup::{self, Activity, Control, PairResult};
 use crate::config::{BackupSet, Config, Destination};
+use crate::diagnostic::{Code, Diagnostic};
 use crate::locations::Locations;
 use crate::restic::{Outcome, Repository, Restic, TaskResult};
 use crate::state::{Attempt, LockError, StateDir};
 
 /// Exit code when a destination was skipped because another tend process held it.
 pub const BUSY: u8 = 75;
+
+/// The `--json` diagnostic beside [`BUSY`].
+pub fn busy(reason: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(Code::Busy, reason).hint("try again when it is done")
+}
 /// Problems printed per incomplete attempt; the rest are counted.
 const PROBLEMS_SHOWN: usize = 5;
 
@@ -69,6 +75,9 @@ pub fn init(
 struct Report<'a> {
     results: Vec<PairReport<'a>>,
     skipped: Vec<Skipped<'a>>,
+    /// One `busy` diagnostic per pair skipped because another tend process held it.
+    #[serde(skip)]
+    busy: Vec<Diagnostic>,
 }
 
 #[derive(Serialize)]
@@ -117,6 +126,14 @@ impl<'a> Report<'a> {
             destination,
             reason,
         });
+    }
+
+    /// [`Self::skip`] for a destination another tend process holds.
+    fn skip_busy(&mut self, set: &'a str, destination: &'a str, error: &LockError) {
+        let reason = error.to_string();
+        self.busy
+            .push(busy(format!("{set} -> {destination}: {reason}")));
+        self.skip(set, destination, reason);
     }
 }
 
@@ -183,7 +200,6 @@ pub fn run(
     let signal = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&caught))
         .context("cannot install the Ctrl-C handler")?;
     let mut worst = Outcome::Complete;
-    let mut busy = false;
     let mut report = Report::default();
     'sets: for set in sets {
         let destinations: Vec<&Destination> = set
@@ -201,8 +217,7 @@ pub fn run(
             let lock = match state.lock_destination(&destination.name) {
                 Ok(lock) => lock,
                 Err(error @ LockError::Busy(_)) => {
-                    busy = true;
-                    report.skip(&set.name, &destination.name, error.to_string());
+                    report.skip_busy(&set.name, &destination.name, &error);
                     continue;
                 }
                 Err(LockError::Io(e)) => return Err(e),
@@ -236,12 +251,13 @@ pub fn run(
         }
     }
     signal_hook::low_level::unregister(signal);
+    let busy = !report.busy.is_empty();
     if report.results.is_empty() && !busy {
         bail!("nothing was backed up: no selected set backs up to the selected destination");
     }
     if json {
         let ok = worst == Outcome::Complete && !busy;
-        output::print_json("backup", ok, &[], &report);
+        output::print_json("backup", ok, &report.busy, &report);
     }
     Ok(match worst {
         Outcome::Complete if busy => ExitCode::from(BUSY),

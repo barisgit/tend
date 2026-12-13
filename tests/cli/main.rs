@@ -100,6 +100,47 @@ fn init_backup_and_check_report_their_results_as_json() {
     assert_eq!(check["data"]["bucket"], 1, "{check:#}");
 }
 
+/// Another tend process holds the destination and the cleanup: each command says so in its
+/// envelope with a `busy` diagnostic and exits 75.
+#[test]
+fn busy_commands_report_the_envelope_and_exit_75() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("data");
+    write(&root.join("file.txt"), "data");
+    sandbox.config(&format!(
+        "backup_set(name = \"data\", roots = [\"{}\"], to = [dest])\n",
+        root.display()
+    ));
+    let _held: Vec<fs::File> = ["state/tend/dests/dest/lock", "state/tend/clean/lock"]
+        .iter()
+        .map(|lock| {
+            write(&sandbox.path(lock), "");
+            let file = fs::File::open(sandbox.path(lock)).unwrap();
+            file.lock().unwrap();
+            file
+        })
+        .collect();
+    let run = |args: &[&str]| {
+        let output = sandbox.tend(args);
+        assert_eq!(output.status.code(), Some(75), "{}", describe(&output));
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", describe(&output)));
+        assert_eq!(report["ok"], false, "{report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "busy", "{report:#}");
+        report
+    };
+
+    let backup = run(&["backup", "--json"]);
+    assert_eq!(backup["data"]["skipped"][0]["destination"], "dest");
+    let check = run(&["check", "dest", "--json"]);
+    assert_eq!(check["data"]["result"], "busy", "{check:#}");
+    let clean = run(&["clean", "--json"]);
+    assert_eq!(
+        clean["data"]["skipped"], "another tend process is cleaning",
+        "{clean:#}"
+    );
+}
+
 #[test]
 fn an_unreadable_file_makes_the_backup_incomplete() {
     let sandbox = Sandbox::new();

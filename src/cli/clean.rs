@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use anstyle::Style;
 use serde::Serialize;
 
-use super::backup::BUSY;
+use super::backup::{self, BUSY};
 use super::output::{self, BAD, GOOD, MUTED, Table, WARN, paint};
 use crate::clean::{self, Action, ActionResult, Busy, Finding, Plan, RuleError, Verdict};
 use crate::config::{Config, Mode};
@@ -32,6 +32,9 @@ struct Data<'a> {
     recovered: &'a [Action],
     /// Allocated bytes removed, "up to": clones and hard links share blocks.
     freed_bytes: u64,
+    /// Why the pass did not run: another tend process is cleaning. Absent when it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<String>,
 }
 
 #[derive(Serialize, Default, Clone, Copy)]
@@ -70,6 +73,21 @@ pub fn run(
             Ok(report) => (report.plan, report.recovered, report.actions),
             Err(e) if e.is::<Busy>() => {
                 eprintln!("tend clean: {e}; try again when it ends");
+                if json {
+                    let data = Data {
+                        dry_run,
+                        low_disk: false,
+                        findings: &[],
+                        totals: BTreeMap::new(),
+                        rule_errors: &[],
+                        walk_errors: &[],
+                        actions: &[],
+                        recovered: &[],
+                        freed_bytes: 0,
+                        skipped: Some(e.to_string()),
+                    };
+                    output::print_json("clean", false, &[backup::busy(e.to_string())], data);
+                }
                 return Ok(ExitCode::from(BUSY));
             }
             Err(e) => return Err(e),
@@ -97,6 +115,7 @@ pub fn run(
             freed_bytes: actions.iter().chain(&recovered).map(|a| a.freed).sum(),
             actions: &actions,
             recovered: &recovered,
+            skipped: None,
         };
         output::print_json("clean", ok, &[], data);
     } else {

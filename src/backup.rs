@@ -161,7 +161,7 @@ fn walk_and_record(
         largest,
         errors: report.errors.clone(),
         unnameable: report.unnameable.clone(),
-        included_bytes: report.included_bytes,
+        included_bytes: Some(report.included_bytes),
         largest_included: report.included.iter().take(LARGEST_KEPT).cloned().collect(),
     };
     let lock = state.lock_set(&set.name)?;

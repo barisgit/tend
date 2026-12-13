@@ -397,22 +397,26 @@ fn print_excluded(status: &Status, locations: &Locations) {
 fn print_included(status: &Status, locations: &Locations) {
     for set in &status.sets {
         let Some(walk) = &set.walk else { continue };
-        if walk.largest_included.is_empty() {
+        let Some(total) = walk.included_bytes else {
             println!(
                 "\n{}: not measured yet; the next backup measures it",
                 paint(HEADING, &set.name)
             );
             continue;
+        };
+        if total == 0 {
+            println!("\n{}: nothing backed up", paint(HEADING, &set.name));
+            continue;
         }
         println!(
             "\n{}: {} backed up, walked {}; largest folders, each without its listed subfolders",
             paint(HEADING, &set.name),
-            output::bytes(walk.included_bytes),
+            output::bytes(total),
             output::age(walk.walked_at, Timestamp::now())
         );
         let mut table = Table::new(vec!["SIZE", "SHARE", "PATH"], vec![0, 1]);
         for folder in walk.largest_included.iter().take(LIST_SHOWN) {
-            let share = folder.bytes * 100 / walk.included_bytes.max(1);
+            let share = folder.bytes * 100 / total;
             table.row(vec![
                 output::bytes(folder.bytes),
                 format!("{share}%"),

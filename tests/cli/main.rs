@@ -142,7 +142,8 @@ fn busy_commands_report_the_envelope_and_exit_75() {
 }
 
 /// `status --included` lists the folders that hold the backed-up bytes: a folder of small
-/// projects is one row, a repository's history is its own, excluded bytes count nowhere.
+/// projects is one row, a repository's history is its own, bytes too few for a row of their own
+/// (`clone/README`) land in the root's, and excluded bytes count nowhere.
 #[test]
 fn status_lists_the_folders_holding_the_backed_up_bytes() {
     let sandbox = Sandbox::new();
@@ -181,11 +182,15 @@ fn status_lists_the_folders_holding_the_backed_up_bytes() {
         })
         .collect();
     let paths: Vec<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
-    assert_eq!(paths, ["photos", "clone/.git", "projects"], "{walk:#}");
+    assert_eq!(paths, ["photos", "clone/.git", "projects", ""], "{walk:#}");
     assert!(listed[0].1 >= 3 * 256 * 1024, "{walk:#}");
     let total = walk["included_bytes"].as_u64().unwrap();
     assert!(total < 2 * 1024 * 1024, "target/ is counted: {walk:#}");
-    assert!(listed.iter().map(|(_, b)| b).sum::<u64>() <= total);
+    assert_eq!(
+        listed.iter().map(|(_, b)| b).sum::<u64>(),
+        total,
+        "{walk:#}"
+    );
 
     let text = sandbox.tend(&["status", "--included"]);
     let stdout = String::from_utf8_lossy(&text.stdout);

@@ -27,8 +27,9 @@ struct Data<'a> {
     failure: Option<Failure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'a str>,
-    /// What the next check reads.
-    next: CheckCursor,
+    /// What the next check reads; absent when busy and the record cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<CheckCursor>,
     /// The repair commands, for `damaged`.
     #[serde(skip_serializing_if = "Option::is_none")]
     repair: Option<String>,
@@ -56,7 +57,7 @@ pub fn run(
                     result: "busy",
                     failure: None,
                     cause: Some(&cause),
-                    next: state.upkeep(name)?.cursor,
+                    next: state.upkeep(name).ok().map(|u| u.cursor),
                     repair: None,
                 };
                 output::print_json("check", false, &[backup::busy(&cause)], &data);
@@ -73,7 +74,7 @@ pub fn run(
         result: "passed",
         failure: None,
         cause: None,
-        next: cursor,
+        next: Some(cursor),
         repair: None,
     };
     let code = match &result {
@@ -98,20 +99,20 @@ pub fn run(
     if json {
         output::print_json("check", result == CheckResult::Passed, &[], &data);
     } else {
-        print(&data, &result);
+        print(&data, &result, bucket, cursor);
     }
     Ok(code)
 }
 
-fn print(data: &Data, result: &CheckResult) {
+fn print(data: &Data, result: &CheckResult, bucket: u32, next: CheckCursor) {
     let name = data.destination;
     match result {
         CheckResult::Passed => println!(
             "{name}: check {} (structure and bucket {}/{CHECK_BUCKETS}); next: bucket {}/{CHECK_BUCKETS}, cycle {}",
             paint(GOOD, "passed"),
-            data.bucket.unwrap_or_default(),
-            data.next.bucket,
-            data.next.cycle
+            bucket,
+            next.bucket,
+            next.cycle
         ),
         CheckResult::Damaged { cause } => {
             println!("{name}: {}: {cause}", paint(BAD, "damaged"));

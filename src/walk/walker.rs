@@ -56,7 +56,7 @@ pub(super) fn walk(
         report.included_bytes += kept_bytes;
         report.excluded.extend(out);
     }
-    report.included = included::largest(&folders, report.included_bytes);
+    report.included = included::largest(&folders, &report.roots, report.included_bytes);
     let (nameable, unnameable): (Vec<_>, Vec<_>) = report
         .excluded
         .drain(..)

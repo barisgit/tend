@@ -24,9 +24,9 @@ pub struct SetRecord {
     pub largest: Vec<Excluded>,
     pub errors: Vec<String>,
     pub unnameable: Vec<PathBuf>,
-    /// Allocated bytes backed up; 0 in records written before tend measured them.
+    /// Allocated bytes backed up; `None` in records written before tend measured them.
     #[serde(default)]
-    pub included_bytes: u64,
+    pub included_bytes: Option<u64>,
     /// The folders holding the most backed-up bytes, largest first.
     #[serde(default)]
     pub largest_included: Vec<Included>,

@@ -130,14 +130,6 @@ pub fn plan(
     only_rule: Option<&str>,
     free: Option<u64>,
 ) -> Plan {
-    let reports: Vec<_> = config
-        .sets
-        .iter()
-        .map(|set| walk::walk(set, &locations.state_dir))
-        .collect();
-    let coverage = Coverage::new(&reports);
-    let protected = protected(config, locations);
-    let open = OpenFiles::snapshot();
     let now = SystemTime::now();
     let ctx = evaluate::Ctx {
         now: now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
@@ -153,16 +145,41 @@ pub fn plan(
             Vec::new()
         },
         rule_errors: Vec::new(),
-        walk_errors: reports.into_iter().flat_map(|r| r.errors).collect(),
+        walk_errors: Vec::new(),
         low_disk: ctx.low_disk,
     };
-    for rule in config
+    let rules: Vec<&Rule> = config
         .rules
         .iter()
         .filter(|r| only_rule.is_none_or(|name| r.name == name))
-    {
+        .collect();
+    if !rules.is_empty() {
+        plan_rules(config, locations, &rules, &ctx, now, &mut plan);
+    }
+    plan
+}
+
+/// Adds `rules`' findings to `plan`, after the walk that decides coverage.
+fn plan_rules(
+    config: &Config,
+    locations: &Locations,
+    rules: &[&Rule],
+    ctx: &evaluate::Ctx,
+    now: SystemTime,
+    plan: &mut Plan,
+) {
+    let reports: Vec<_> = config
+        .sets
+        .iter()
+        .map(|set| walk::walk(set, &locations.state_dir))
+        .collect();
+    let coverage = Coverage::new(&reports);
+    plan.walk_errors = reports.into_iter().flat_map(|r| r.errors).collect();
+    let protected = protected(config, locations);
+    let open = OpenFiles::snapshot();
+    for rule in rules {
         let candidates = scan::scan(&rule.roots, &rule.table);
-        match select(rule, candidates, locations, &ctx, now) {
+        match select(rule, candidates, locations, ctx, now) {
             Ok(selected) => plan
                 .findings
                 .extend(selected.into_iter().map(|(candidate, why)| {
@@ -177,7 +194,6 @@ pub fn plan(
             }),
         }
     }
-    plan
 }
 
 /// What G1 protects for `config`: home, every root, the quarantine and tend's own files.

@@ -4,13 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
 /// The names of running processes other than tend and its ancestors (a shell running
-/// `tend clean --rule pnpm` is not pnpm): each executable's basename and the
+/// `tend clean` from a `pnpm` script directory is not pnpm): each executable's basename and the
 /// basename of every argument, so a script run by an interpreter or launcher (`node …/pnpm`,
-/// `corepack pnpm`) is found by its own name. Matching too much only delays a rule.
+/// `corepack pnpm`) is found by its own name. Matching too much only delays a command.
 pub struct Running(HashSet<String>);
 
 impl Running {
-    /// One `ps` listing; `Err` means every rule with `unless_running` counts as blocked.
+    /// One `ps` listing; `Err` means every command with `unless_running` counts as blocked.
     pub fn snapshot() -> Result<Self, String> {
         let list = |column: &str| {
             let output = Command::new("/bin/ps")

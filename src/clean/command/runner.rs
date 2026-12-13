@@ -74,8 +74,9 @@ enum Ended {
 
 /// The signal (SIGTERM, SIGINT, SIGHUP) that asked tend to stop while commands run; 0 for none.
 /// Registered at the first run: until then the signals keep their default action.
+static SIGNAL: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+
 fn stop_signal() -> &'static Arc<AtomicUsize> {
-    static SIGNAL: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
     SIGNAL.get_or_init(|| {
         let flag = Arc::new(AtomicUsize::new(0));
         for signal in [SIGTERM, SIGINT, SIGHUP] {
@@ -89,7 +90,7 @@ fn stop_signal() -> &'static Arc<AtomicUsize> {
 /// Ends tend as the stop signal would have, once a run has been recorded. While commands run,
 /// SIGTERM, SIGINT and SIGHUP only set a flag so the command can be killed and recorded first.
 pub fn stop_if_asked() {
-    let signal = stop_signal().load(Ordering::Relaxed);
+    let signal = SIGNAL.get().map_or(0, |flag| flag.load(Ordering::Relaxed));
     if signal != 0 {
         let _ = emulate_default_handler(i32::try_from(signal).unwrap_or(SIGTERM));
         std::process::exit(1);

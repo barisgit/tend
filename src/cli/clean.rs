@@ -27,7 +27,7 @@ struct Data<'a> {
     dry_run: bool,
     low_disk: bool,
     findings: &'a [Finding],
-    /// Commands the rules asked for, with the argv and verdict.
+    /// Every declared command, with the argv and verdict.
     runs: &'a [Run],
     totals: BTreeMap<&'static str, Total>,
     rule_errors: &'a [RuleError],

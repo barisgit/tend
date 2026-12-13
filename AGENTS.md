@@ -30,7 +30,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | `src/drill.rs` | The restore drill: sample, list, one batched restore, byte comparison, verdict |
 | `src/upkeep.rs` | Forget, prune, the rotating check and the drill with their records, cursor and `damaged` |
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
-| `src/clean/` | Cleanup: candidate scan, rule evaluation in a contained child, engine guards and verdicts, the action-time recheck, quarantine, ledger and recovery |
+| `src/clean/` | Cleanup: candidate scan, rule evaluation in a contained child, engine guards and verdicts, the action-time recheck, quarantine, ledger and recovery, declared commands and their runner |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
 | `tests/cli/` | The binary end to end against real git and restic repositories; `daemon.rs` replaces `pmset`, `osascript` and one destination's `restic` with scripts on PATH |
 

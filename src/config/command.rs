@@ -22,7 +22,7 @@ pub struct DeclaredCommand {
     pub argv: Vec<String>,
     /// `argv[0]` as an absolute path, or why it does not resolve on this process's `PATH`.
     /// Not a load error: the daemon's `PATH` may lack a tool the shell has, and that must not
-    /// stop backups; `check-config` reports it as an error and running it fails the rule.
+    /// stop backups; `check-config` reports it as an error and a run fails.
     pub program: Result<PathBuf, String>,
     /// Due this long after its last completed run.
     pub every: SignedDuration,

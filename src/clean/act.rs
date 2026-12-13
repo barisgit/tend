@@ -127,6 +127,8 @@ pub fn run(
         }
     }
     state.write_clean(&lock, &record)?;
+    // A stop asked for after the last run, now that the pass is recorded.
+    command::stop_if_asked();
     Ok(report)
 }
 

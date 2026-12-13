@@ -23,6 +23,18 @@ Every command takes `--config PATH` and `--color auto|always|never` (auto: a ter
 on stdout. When another tend process holds the destination or the cleanup, `backup`, `check` and
 `clean` still print it, with `ok: false` and a `busy` diagnostic, and exit 75. `tend` alone prints the help.
 
+## Install
+
+macOS with restic 0.19.1 or later on `PATH`:
+
+```sh
+cargo install --locked --git https://github.com/barisgit/tend --root ~/.local   # ~/.local/bin/tend
+```
+
+The launchd agent below expects that path; rerun the command to upgrade. Keep an offline copy of
+each repository password: tend cannot recover a lost Keychain item or password file, and without
+it restic cannot open the repository.
+
 ## Try it
 
 This backs up one real project into a scratch repository under `/tmp` and plans a cleanup of
@@ -142,6 +154,7 @@ just install                                           # then grant ~/.local/bin
 tend agent print > ~/Library/LaunchAgents/tend.daemon.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/tend.daemon.plist
 just install                                           # after each change: rebuild, replace, restart
+launchctl kickstart -k gui/$(id -u)/tend.daemon        # restart after a cargo install upgrade
 tail -f ~/Library/Logs/tend.log
 launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
 ```
@@ -150,5 +163,9 @@ launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
 
 ```sh
 just setup   # hook, prerequisites (cargo, just, restic >= 0.19.1, git), crates
-just ci      # formatting, Clippy, quality baseline, tests
+just ci      # formatting, Clippy, quality baseline, tests; GitHub Actions runs it on macOS
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

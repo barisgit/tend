@@ -118,17 +118,11 @@ runtime). nix-darwin installs the binary and LaunchAgent and places the config u
 locked keychain cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and
 each rebuild restarts the daemon (`launchctl kickstart -k`).
 
-## Open
+## Distribution
 
-- Command actions (a tool's own cache pruning) are undesigned; they must not bypass the engine's
-  guards.
-- Credential recovery: keep an offline copy of the restic password; tend has no way to tell
-  whether one exists.
-- The fuller proposal on branch `design/proposal` (`docs/proposed-design.md`) is unsettled; its
-  section 17 lists defects to avoid, among them `damaged` clearing on a payload-blind check,
-  retention of vanished roots and `tend init` password handling.
-- Later: restore conveniences, a desktop UI over the findings, server scheduling and secrets, and a
-  package name for publishing (crates.io `tend` is taken).
+Public on GitHub (`barisgit/tend`) under MIT, the Rust default: crates.io ships the full source
+anyway. The crate is `tend-backup` because crates.io `tend` is taken; the command stays `tend`.
+Open questions and planned work live in the GitHub issues, not here.
 
 ## Prior art
 

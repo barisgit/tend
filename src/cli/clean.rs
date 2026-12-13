@@ -110,12 +110,7 @@ pub fn run(
             .cmp(b.verdict.label())
             .then(b.bytes.cmp(&a.bytes))
     });
-    let failed = actions
-        .iter()
-        .chain(&recovered)
-        .any(|a| matches!(a.result, ActionResult::Failed | ActionResult::Partial));
-    let ok =
-        plan.rule_errors.is_empty() && !failed && ran.iter().all(|r| r.result == RunResult::Done);
+    let ok = succeeded(&plan, &actions, &recovered, &ran);
     if json {
         let data = Data {
             dry_run,
@@ -150,12 +145,33 @@ pub fn run(
 }
 
 /// `tend rule-eval <rule>`: reads the request on stdin, prints the findings as JSON.
+/// The child's side of a command's `due`: answers `true` or `false` on stdout.
+pub fn serve_due(config: &Config, command: &str) -> anyhow::Result<ExitCode> {
+    let due = clean::serve_due(config, command, std::io::stdin().lock())?;
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &due)?;
+    stdout.flush()?;
+    Ok(ExitCode::SUCCESS)
+}
+
 pub fn serve_rule(config: &Config, rule: &str) -> anyhow::Result<ExitCode> {
     let selected = clean::serve_rule(config, rule, std::io::stdin().lock())?;
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, &selected)?;
     stdout.flush()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// No rule, removal, command run or `due` failed.
+fn succeeded(plan: &Plan, actions: &[Action], recovered: &[Action], ran: &[Ran]) -> bool {
+    let removals = actions
+        .iter()
+        .chain(recovered)
+        .all(|a| !matches!(a.result, ActionResult::Failed | ActionResult::Partial));
+    plan.rule_errors.is_empty()
+        && removals
+        && ran.iter().all(|r| r.result == RunResult::Done)
+        && plan.runs.iter().all(|r| r.verdict != RunVerdict::Error)
 }
 
 fn totals(plan: &Plan) -> BTreeMap<&'static str, Total> {
@@ -328,11 +344,14 @@ fn print_runs(runs: &[Run]) {
         let style = match run.verdict {
             RunVerdict::WouldRun => WARN,
             RunVerdict::NotDue => MUTED,
-            RunVerdict::Blocked | RunVerdict::Unknown => BAD,
+            RunVerdict::Blocked | RunVerdict::Unknown | RunVerdict::Error => BAD,
         };
         let detail = match (run.next_due, &run.detail) {
-            (_, Some(detail)) => detail.clone(),
-            (Some(at), None) => format!("due {}", super::status::until(Some(at), now)),
+            (Some(at), Some(detail)) => {
+                format!("{detail}, {}", super::status::until(Some(at), now))
+            }
+            (None, Some(detail)) => output::headline(detail).to_owned(),
+            (Some(at), None) => super::status::until(Some(at), now),
             (None, None) => String::new(),
         };
         table.row(vec![
@@ -384,6 +403,10 @@ pub fn freed_about(freed: Option<i64>) -> String {
 fn print_problems(plan: &Plan) {
     for error in &plan.rule_errors {
         output::error(format_args!("rule {}: {}", error.rule, error.error));
+    }
+    for run in plan.runs.iter().filter(|r| r.verdict == RunVerdict::Error) {
+        let error = run.detail.as_deref().unwrap_or_default();
+        output::error(format_args!("command {}: due failed: {error}", run.command));
     }
     if !plan.walk_errors.is_empty() {
         eprintln!(

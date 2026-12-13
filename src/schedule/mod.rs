@@ -15,11 +15,11 @@ mod tests;
 
 pub use alerts::{Alert, DestinationRecords, alerts, repair_steps, to_deliver};
 pub use cleanup::{CleanTrigger, cleanup_alerts, cleanup_due};
-pub use commands::{CommandHistory, RunEnd, command_next};
+pub use commands::{CommandHistory, RunEnd};
 pub use damage::{found, passed};
 pub use due::{
-    End, Hold, Plan, after_attempt, backup_next, check_next, drill_next, holds, is_due, overdue,
-    plan, prune_next,
+    End, Hold, Plan, after_attempt, backup_next, check_next, drill_next, holds, overdue, plan,
+    prune_next,
 };
 pub use power::Power;
 

@@ -100,12 +100,21 @@ way. A rule that fails yields no findings and shows its error in the plan and `t
 Some clutter is a tool's own store, best pruned by the tool. Declare the command at top level:
 
 ```python
-command(name = "pnpm-store", argv = ["pnpm", "store", "prune"], every = "7d",
-        unless_running = ["pnpm"], mode = "delete")
+load("std.star", "std_every")
+
+command(name = "pnpm-store", argv = ["pnpm", "store", "prune"],
+        due = std_every("7d", low_disk = True), unless_running = ["pnpm"], mode = "delete")
 ```
 
-It is due `every` after its last completed run, and under low disk also once a day. A failed or
-timed-out run backs off (15 min, 1 h, then 6 h) and shows in `tend status`. `argv[0]` resolves to
+`due(ctx)` decides when it runs, evaluated each pass in a limited child process like a rule's
+`evaluate`. `ctx` holds what rules see (`now`, `home`, `low_disk`, `free_bytes`) and
+`last_run`: `None`, or `finished` (Unix seconds), `low_disk` (whether that run started under low
+disk) and `ok`. `std_every(period, low_disk = False)` is due when the command never ran, its last
+run failed, or `period` has passed since it ran, and with `low_disk = True` also once per
+low-disk episode; `seconds("7d")` converts a period for your own function. A `due` that fails
+is that command's error, shown in the plan and `tend status`; it does not stop the config
+loading. Whatever `due` says, a failed or timed-out run backs off (15 min, 1 h, then 6 h).
+`argv[0]` resolves to
 an absolute path on tend's `PATH` (`check-config` fails when it does not; the daemon's `PATH` is
 restic's directory plus system directories, so write an absolute or `~/` path for tools
 elsewhere). The command runs with no shell, in `/`, with only `PATH` and `HOME`; anything it
@@ -114,7 +123,8 @@ tend is stopped.
 
 | Verdict | Meaning |
 |---|---|
-| `not-due` | Ran within `every` (or a day, under low disk), or backing off after a failure |
+| `not-due` | `due` returned `False`, or a failure holds it back |
+| `error` | `due` failed |
 | `blocked:G3` | A process named in `unless_running` runs, matched by executable and argument basenames (`node …/pnpm` counts as `pnpm`) |
 | `would-run` | Run by `tend clean` when `mode = "delete"`; `--dry-run` and suggest mode only show the argv |
 
@@ -156,6 +166,7 @@ the same conditions under "needs you":
 | `overdue` | No complete backup for twice `every` |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
+| `command-error` | A `mode = "delete"` command failed or timed out two runs in a row; cleared by its next successful run |
 | `low-disk` | Free space is still below 20 GiB after a cleanup pass ran under low disk |
 
 Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`

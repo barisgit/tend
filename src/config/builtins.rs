@@ -18,10 +18,11 @@ use starlark::values::none::NoneType;
 use starlark::values::structs::AllocStruct;
 
 use super::eval::{
-    CommandDecl, DestinationDecl, KeepDecl, PendingRule, SetDecl, function_slot, into_anyhow,
+    DestinationDecl, KeepDecl, PendingCommand, PendingRule, SetDecl, due_slot, function_slot,
+    into_anyhow,
 };
 use super::store::Store;
-use super::{Artifact, Password};
+use super::{Artifact, Password, parse_duration};
 
 #[derive(Deserialize)]
 struct ScanJson {
@@ -172,32 +173,38 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
         ])))
     }
 
-    /// Declares a command the engine runs when it is due: `every` after its last completed
-    /// run, and once a day under low disk. The argv is fixed here: no shell, no placeholders.
-    /// It waits while a process named in `unless_running` runs; `mode = "delete"` lets it run.
-    fn command(
+    /// Declares a command the engine runs when `due(ctx)` says so. The argv is fixed here: no
+    /// shell, no placeholders. It waits while a process named in `unless_running` runs, and
+    /// after failures; `mode = "delete"` lets it run.
+    fn command<'v>(
         #[starlark(require = named)] name: &str,
         #[starlark(require = named)] argv: UnpackList<String>,
-        #[starlark(require = named)] every: &str,
+        #[starlark(require = named)] due: Value<'v>,
         #[starlark(require = named, default = UnpackList::default())] unless_running: UnpackList<
             String,
         >,
         #[starlark(require = named, default = "suggest")] mode: &str,
         #[starlark(require = named)] timeout: Option<&str>,
-        eval: &mut Evaluator,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<String> {
-        store(eval, "command")?
-            .commands
-            .borrow_mut()
-            .push(CommandDecl {
-                name: name.to_owned(),
-                argv: argv.items,
-                every: every.to_owned(),
-                unless_running: unless_running.items,
-                mode: mode.to_owned(),
-                timeout: timeout.map(str::to_owned),
-            });
+        let commands = &store(eval, "command")?.commands;
+        let index = commands.borrow().len();
+        eval.module().set(&due_slot(index), due);
+        commands.borrow_mut().push(PendingCommand {
+            name: name.to_owned(),
+            argv: argv.items,
+            unless_running: unless_running.items,
+            mode: mode.to_owned(),
+            timeout: timeout.map(str::to_owned),
+        });
         Ok(name.to_owned())
+    }
+
+    /// `"7d"` (or `s`, `m`, `h`, `w`) in seconds, to compare with `ctx.now`.
+    fn seconds(#[starlark(require = pos)] text: &str) -> anyhow::Result<i64> {
+        parse_duration(text)
+            .map(|d| d.as_secs())
+            .ok_or_else(|| anyhow!("{text:?} is not a duration such as \"7d\""))
     }
 
     /// Declares a cleanup rule. `evaluate(entries, ctx)` may filter entries into findings.

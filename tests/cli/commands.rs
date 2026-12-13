@@ -1,9 +1,11 @@
-//! Declared commands, with a fake tool in the sandbox: they run when due (`every` after the
-//! last completed run, daily under low disk), only in delete mode and a real pass, with a
+//! Declared commands, with a fake tool in the sandbox: they run when their `due` says so and
+//! no failure holds them back, only in delete mode and a real pass, with a
 //! reduced environment, never while an `unless_running` process lives, within their timeout,
 //! and are checked by `check-config`.
 
+use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -31,23 +33,53 @@ fn tool(sandbox: &Sandbox, name: &str, rest: &str) -> PathBuf {
     path
 }
 
-/// `command(name = ..., argv = ..., every = "7d", mode = "delete")`, with `extra` arguments.
+/// `command(name = ..., argv = ..., due = <always>, mode = "delete")`, with `extra` arguments.
 fn command(name: &str, argv: &[&str], extra: &str) -> String {
     format!(
-        "command(name = \"{name}\", argv = {argv:?}, every = \"7d\", mode = \"delete\"{extra})\n"
+        "command(name = \"{name}\", argv = {argv:?}, due = lambda ctx: True, mode = \"delete\"{extra})\n"
     )
 }
 
-/// A ledger with one run of `name` that ended `hours` ago with `result`.
-fn ran_before(sandbox: &Sandbox, name: &str, hours: i64, result: &str) {
-    let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours);
-    write(
-        &sandbox.path(LEDGER),
-        &format!(
-            "{{\"at\":\"{at}\",\"id\":\"1-1-0\",\"event\":\"command-start\",\"command\":\"{name}\",\"argv\":[]}}\n\
-             {{\"at\":\"{at}\",\"id\":\"1-1-0\",\"event\":\"command-end\",\"result\":\"{result}\",\"exit\":0,\"freed_about\":0,\"detail\":null}}\n"
-        ),
-    );
+/// A ledger holding runs of `name`: (minutes ago, result) each, oldest first.
+fn ledger(sandbox: &Sandbox, name: &str, runs: &[(i64, &str)]) {
+    let mut text = String::new();
+    for (n, (minutes, result)) in runs.iter().enumerate() {
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(*minutes);
+        let _ = write!(
+            text,
+            "{{\"at\":\"{at}\",\"id\":\"1-1-{n}\",\"event\":\"command-start\",\"command\":\"{name}\",\"argv\":[]}}\n\
+             {{\"at\":\"{at}\",\"id\":\"1-1-{n}\",\"event\":\"command-end\",\"result\":\"{result}\",\"exit\":1,\"freed_about\":0,\"detail\":\"exit 1\"}}\n"
+        );
+    }
+    write(&sandbox.path(LEDGER), &text);
+}
+
+/// `due` of command `name` answered by tend's contained child, for `ctx.low_disk` and a last
+/// run (`finished` seconds ago, `low_disk`, `ok`).
+fn due(sandbox: &Sandbox, name: &str, low_disk: bool, last: Option<(u64, bool, bool)>) -> bool {
+    let now = jiff::Timestamp::now().as_second().unsigned_abs();
+    let last_run = last.map_or(Value::Null, |(ago, low_disk, ok)| {
+        serde_json::json!({"finished": now - ago, "low_disk": low_disk, "ok": ok})
+    });
+    let request = serde_json::json!({
+        "ctx": {"now": now, "home": "/", "low_disk": low_disk, "free_bytes": 0},
+        "last_run": last_run,
+    });
+    let mut child = sandbox
+        .command(&["due-eval", name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn ledger_events(sandbox: &Sandbox) -> Vec<String> {
@@ -76,7 +108,7 @@ fn assert_only_path_and_home(env: &str) {
 }
 
 #[test]
-fn a_due_command_runs_with_only_path_and_home_then_waits_its_interval() {
+fn a_due_command_runs_with_only_path_and_home() {
     let sandbox = Sandbox::new();
     let prune = tool(&sandbox, "prune", "echo pruned 3 packages");
     sandbox.config(&command("prune", &[prune.to_str().unwrap(), "--all"], ""));
@@ -100,45 +132,127 @@ fn a_due_command_runs_with_only_path_and_home_then_waits_its_interval() {
     let cleanup = &status["data"]["cleanup"];
     assert_eq!(cleanup["commands_ran"], 1, "{status:#}");
     let record = &cleanup["commands"]["prune"];
-    assert!(
-        record["last_done"].is_string() && record["next_due"].is_string(),
-        "{status:#}"
-    );
-
-    // Done a moment ago, due in 7 days: the next pass leaves it.
-    let again = sandbox.tend_json(&["clean", "--json"]);
-    assert_eq!(again["data"]["runs"][0]["verdict"], "not-due", "{again:#}");
-    assert_eq!(again["data"]["ran"], serde_json::json!([]));
-    assert_eq!(sandbox.read("prune.ran"), "--all\n");
+    assert_eq!(record["last_run"]["ok"], true, "{status:#}");
 }
 
 #[test]
-fn a_command_is_due_after_every_and_daily_under_low_disk() {
+fn std_every_is_due_after_its_period_after_a_failure_and_once_per_low_disk_episode() {
     let sandbox = Sandbox::new();
-    let prune = tool(&sandbox, "prune", "");
-    sandbox.config(&command("prune", &[prune.to_str().unwrap()], ""));
-    ran_before(&sandbox, "prune", 7 * 24 + 1, "done");
+    sandbox.config(
+        "load(\"std.star\", \"std_every\")\n\
+         command(name = \"weekly\", argv = [\"/bin/echo\"], due = std_every(\"7d\"))\n\
+         command(name = \"eager\", argv = [\"/bin/echo\"], due = std_every(\"7d\", low_disk = True))\n",
+    );
+    let hour = 3600;
+    let week = 7 * 24 * hour;
+    for (name, low_disk, last, expected) in [
+        ("weekly", false, None, true),
+        ("weekly", false, Some((hour, false, true)), false),
+        ("weekly", false, Some((week + 1, false, true)), true),
+        ("weekly", false, Some((hour, false, false)), true),
+        ("weekly", true, Some((hour, false, true)), false),
+        ("eager", true, Some((hour, false, true)), true),
+        ("eager", true, Some((hour, true, true)), false),
+        ("eager", false, Some((hour, false, true)), false),
+    ] {
+        assert_eq!(
+            due(&sandbox, name, low_disk, last),
+            expected,
+            "{name}, low disk {low_disk}, last run {last:?}"
+        );
+    }
+
+    // A real pass records the run, so the next plan sees it.
+    sandbox.config(
+        "load(\"std.star\", \"std_every\")\n\
+         command(name = \"weekly\", argv = [\"/bin/echo\"], due = std_every(\"7d\"), mode = \"delete\")\n",
+    );
+    ledger(&sandbox, "weekly", &[(8 * 24 * 60, "done")]);
     let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
     assert_eq!(plan["data"]["runs"][0]["verdict"], "would-run", "{plan:#}");
-
-    // A day since the last run, a month between runs: due only under low disk, which this
-    // machine's free space decides.
-    sandbox.config(&format!(
-        "command(name = \"prune\", argv = [\"{}\"], every = \"30d\", mode = \"delete\")\n",
-        prune.display()
-    ));
-    ran_before(&sandbox, "prune", 25, "done");
-    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
-    let expected = if plan["data"]["low_disk"] == true {
-        "would-run"
-    } else {
-        "not-due"
-    };
-    assert_eq!(plan["data"]["runs"][0]["verdict"], expected, "{plan:#}");
-    ran_before(&sandbox, "prune", 23, "done");
+    let pass = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(pass["data"]["ran"][0]["result"], "done", "{pass:#}");
     let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
     assert_eq!(plan["data"]["runs"][0]["verdict"], "not-due", "{plan:#}");
-    assert_eq!(sandbox.read("prune.ran"), "");
+}
+
+#[test]
+fn a_failing_due_is_the_commands_error_and_backoff_overrides_due() {
+    let sandbox = Sandbox::new();
+    sandbox.config(
+        "command(name = \"broken\", argv = [\"/bin/echo\"], due = lambda ctx: ctx.nope, mode = \"delete\")\n\
+         command(name = \"vague\", argv = [\"/bin/echo\"], due = lambda ctx: \"yes\", mode = \"delete\")\n",
+    );
+    let check = sandbox.tend_json(&["check-config", "--json"]);
+    assert_eq!(check["ok"], true, "{check:#}");
+    let output = sandbox.tend(&["clean", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let runs = &report["data"]["runs"];
+    assert_eq!(runs[0]["verdict"], "error", "{report:#}");
+    assert!(
+        runs[0]["detail"].as_str().unwrap().contains("nope"),
+        "{report:#}"
+    );
+    assert!(
+        runs[1]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("True or False"),
+        "{report:#}"
+    );
+    assert_eq!(report["data"]["ran"], serde_json::json!([]));
+    let status = sandbox.tend_json(&["status", "--json"]);
+    let record = &status["data"]["cleanup"]["commands"]["broken"];
+    assert!(
+        record["due_error"].as_str().unwrap().contains("nope"),
+        "{status:#}"
+    );
+
+    // A run that failed 5 minutes ago waits its 15 minutes, though due says yes.
+    sandbox.config(&command("retry", &["/bin/echo"], ""));
+    ledger(&sandbox, "retry", &[(5, "failed")]);
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    let run = &plan["data"]["runs"][0];
+    assert_eq!(run["verdict"], "not-due", "{plan:#}");
+    assert!(
+        run["detail"].as_str().unwrap().contains("backing off"),
+        "{plan:#}"
+    );
+    ledger(&sandbox, "retry", &[(20, "failed")]);
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(plan["data"]["runs"][0]["verdict"], "would-run", "{plan:#}");
+}
+
+/// Two failed runs in a row need the user; an interrupted run between them does not reset the
+/// count, a successful one clears it.
+#[test]
+fn a_delete_command_failing_twice_alerts_until_a_run_succeeds() {
+    let sandbox = Sandbox::new();
+    let flaky = tool(&sandbox, "flaky", "exit 3");
+    sandbox.config(&command("flaky", &[flaky.to_str().unwrap()], ""));
+    ledger(&sandbox, "flaky", &[(30, "failed"), (25, "interrupted")]);
+    let pass = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(pass["data"]["ran"][0]["result"], "failed", "{pass:#}");
+    let status = sandbox.tend_json(&["status", "--json"]);
+    let alerts = status["data"]["needs_you"].to_string();
+    assert!(
+        alerts.contains("command-error") && alerts.contains("flaky"),
+        "{status:#}"
+    );
+
+    let fixed = tool(&sandbox, "fixed", "");
+    sandbox.config(&command("flaky", &[fixed.to_str().unwrap()], ""));
+    ledger(&sandbox, "flaky", &[(8 * 60, "failed"), (7 * 60, "failed")]);
+    let pass = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(pass["data"]["ran"][0]["result"], "done", "{pass:#}");
+    let status = sandbox.tend_json(&["status", "--json"]);
+    assert!(
+        !status["data"]["needs_you"]
+            .to_string()
+            .contains("command-error"),
+        "{status:#}"
+    );
 }
 
 #[test]
@@ -149,7 +263,7 @@ fn dry_run_and_suggest_mode_print_the_argv_and_never_run() {
     sandbox.config(
         &(command("act", &[act.to_str().unwrap(), "x"], "")
             + &format!(
-                "command(name = \"sug\", argv = [\"{}\"], every = \"7d\")\n",
+                "command(name = \"sug\", argv = [\"{}\"], due = lambda ctx: True)\n",
                 sug.display()
             )),
     );
@@ -371,10 +485,11 @@ fn check_config_rejects_unresolvable_and_invalid_commands() {
             "{check:#}"
         );
     }
-    sandbox.config("command(name = \"bad\", argv = [\"/bin/echo\"], every = \"weekly\")\n");
-    let check = sandbox.tend_json(&["check-config", "--json"]);
-    assert_eq!(
-        check["diagnostics"][0]["code"], "invalid-command",
-        "{check:#}"
+    // std_every checks its period as the config loads.
+    sandbox.config(
+        "load(\"std.star\", \"std_every\")\n\
+         command(name = \"bad\", argv = [\"/bin/echo\"], due = std_every(\"weekly\"))\n",
     );
+    let check = sandbox.tend_json(&["check-config", "--json"]);
+    assert_eq!(check["diagnostics"][0]["code"], "starlark", "{check:#}");
 }

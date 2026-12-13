@@ -27,7 +27,7 @@ use crate::locations::Locations;
 
 pub use check::check;
 pub use command::{DEFAULT_TIMEOUT, DeclaredCommand};
-pub(crate) use eval::{RuleFunction, call as call_rule};
+pub(crate) use eval::{ConfigFunction, call as call_function};
 pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
 
 /// A validated configuration: names are unique, references resolve, roots exist and are
@@ -78,7 +78,7 @@ pub struct Rule {
     pub roots: Vec<PathBuf>,
     pub table: Vec<Artifact>,
     pub mode: Mode,
-    pub evaluate: Option<RuleFunction>,
+    pub evaluate: Option<ConfigFunction>,
 }
 
 impl fmt::Debug for Rule {
@@ -392,20 +392,13 @@ impl<'a> Validator<'a> {
                 };
                 let first = self.locations.expand(first);
                 problems.extend(command::invalid(&first));
-                let mut duration = |field: &str, text: &str| {
-                    let parsed = parse_duration(text);
-                    if parsed.is_none() {
-                        problems.push(format!("{field} = {text:?} is not a duration"));
-                    }
-                    parsed
+                let timeout = match decl.timeout.as_deref().map(parse_duration) {
+                    None => DEFAULT_TIMEOUT,
+                    Some(parsed) => parsed.and_then(|d| d.try_into().ok()).unwrap_or_else(|| {
+                        problems.push(format!("timeout = {:?} is not a duration", decl.timeout));
+                        DEFAULT_TIMEOUT
+                    }),
                 };
-                let every = duration("every", &decl.every).unwrap_or(DEFAULT_EVERY);
-                let timeout = decl
-                    .timeout
-                    .as_deref()
-                    .and_then(|text| duration("timeout", text))
-                    .and_then(|d| d.try_into().ok())
-                    .unwrap_or(DEFAULT_TIMEOUT);
                 if decl
                     .unless_running
                     .iter()
@@ -424,7 +417,7 @@ impl<'a> Validator<'a> {
                     mode: self.mode(&owner, &decl.mode),
                     name: decl.name,
                     argv: decl.argv,
-                    every,
+                    due: decl.due,
                     unless_running: decl.unless_running,
                     timeout,
                 })

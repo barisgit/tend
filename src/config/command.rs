@@ -1,21 +1,21 @@
-//! Declared commands: a tool's own pruning (`pnpm store prune`) the engine runs on a schedule.
+//! Declared commands: a tool's own pruning (`pnpm store prune`) the engine runs when the
+//! command's `due` function says so.
 //! The declaration is the user's trust statement, so the argv is fixed in config.star and
 //! `argv[0]` is resolved to an absolute path when the config loads.
 
 use std::env;
+use std::fmt;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use jiff::SignedDuration;
-
-use super::Mode;
+use super::{ConfigFunction, Mode};
 
 /// Time a command may run when its declaration names no `timeout`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// One `command(name = ..., argv = [...], every = ...)`.
-#[derive(Debug, Clone)]
+/// One `command(name = ..., argv = [...], due = ...)`.
+#[derive(Clone)]
 pub struct DeclaredCommand {
     pub name: String,
     /// As written in config.star.
@@ -24,13 +24,24 @@ pub struct DeclaredCommand {
     /// Not a load error: the daemon's `PATH` may lack a tool the shell has, and that must not
     /// stop backups; `check-config` reports it as an error and a run fails.
     pub program: Result<PathBuf, String>,
-    /// Due this long after its last completed run.
-    pub every: SignedDuration,
+    /// `due(ctx)`: whether it should run now; failure backoff still gates it.
+    pub due: ConfigFunction,
     /// Process names (executable or argument basename) it waits for.
     pub unless_running: Vec<String>,
     /// `delete` lets the engine run it; `suggest` only shows it.
     pub mode: Mode,
     pub timeout: Duration,
+}
+
+impl fmt::Debug for DeclaredCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeclaredCommand")
+            .field("name", &self.name)
+            .field("argv", &self.argv)
+            .field("program", &self.program)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DeclaredCommand {

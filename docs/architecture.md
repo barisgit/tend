@@ -109,13 +109,18 @@ root may hold it.
 - The low-disk idle drop (14 to 3 days) lives in `std_idle`, not the engine; the engine's 24 h idle
   guard applies to every rule.
 - A tool's own store (pnpm store, uv cache, simulator runtimes) is pruned by the tool: a top-level
-  `command(name, argv, every, ...)`, not part of any rule. The declaration is the user's trust
+  `command(name, argv, due, ...)`, not part of any rule. The declaration is the user's trust
   statement, so a run has no coverage, claim or signature; it is gated by its `mode`, its
-  `unless_running` and its schedule. The engine schedules it from its runs in the ledger like a
-  backup's `every`: due when its last completed run is older than `every`, and under low disk
-  also when it is older than 24 h (fixed: low disk should not wait a week, nor prune hourly). A
-  failed or timed-out run backs off like any task (15 min, 1 h, then 6 h); an interrupted run or
-  one `unless_running` held back is retried at the next pass.
+  `unless_running`, its `due` and failure backoff.
+- Cadence is config, not engine policy: `due(ctx)` is a Starlark function evaluated like a
+  rule's `evaluate` (contained child, same limits), seeing the pass's facts and the command's
+  `last_run` from the ledger (`finished`, `low_disk` at its start, `ok`). `std_every` in
+  `std.star` is the standard one: a period since the last run, a failed last run, and optionally
+  once per low-disk episode (low now, and the last run was not). A failing `due` is that
+  command's error, never a load error, so it cannot stop backups. The engine keeps what must not
+  depend on config: a failed or timed-out run backs off like any task (15 min, 1 h, then 6 h)
+  whatever `due` says, and two such runs in a row of a delete-mode command raise
+  `command-error`; an interrupted run or one `unless_running` held back is not a failure.
 - `argv[0]` resolves to an absolute path on tend's `PATH` when the config loads; one that does not
   resolve is a `check-config` error but only a failed run at run time, because the daemon's `PATH`
   (restic's directory plus system directories) may lack a tool the shell has, and that must not

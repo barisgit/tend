@@ -104,7 +104,14 @@ pub fn run(
             actions.push(quarantine.finish(m, &open));
         }
     }
-    let ran = command::run_due(config, locations, &mut quarantine, &mut plan.runs, progress);
+    let ran = command::run_due(
+        config,
+        locations,
+        &mut quarantine,
+        &mut plan.runs,
+        plan.low_disk,
+        progress,
+    );
     let report = Report {
         free_after: disk::free_bytes(&locations.home),
         plan,
@@ -115,7 +122,7 @@ pub fn run(
     };
     let previous = state.read_clean()?;
     let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
-    record.commands = command::records(config, locations, report.plan.low_disk);
+    record.commands = command::records(config, locations, &report.plan.runs);
     // A pass limited to one rule says nothing about the others' failures.
     if only_rule.is_some()
         && let Some(previous) = previous

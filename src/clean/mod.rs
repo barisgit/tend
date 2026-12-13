@@ -30,7 +30,7 @@ use crate::walk::{self, Coverage};
 
 pub use act::{Busy, run};
 pub use command::{Ran, Run, RunResult, RunVerdict};
-pub use evaluate::serve as serve_rule;
+pub use evaluate::{serve as serve_rule, serve_due};
 use guards::{OpenFiles, Protected};
 pub use quarantine::{Action, ActionResult};
 use scan::Candidate;
@@ -140,7 +140,7 @@ pub fn plan(
     let mut plan = Plan {
         findings: Vec::new(),
         runs: if only_rule.is_none() {
-            command::plan(config, locations, ctx.low_disk, jiff::Timestamp::now())
+            command::plan(config, locations, &ctx, jiff::Timestamp::now())
         } else {
             Vec::new()
         },

@@ -221,6 +221,9 @@ enum Command {
     /// Internal: one rule's evaluate function in a limited child process.
     #[command(hide = true)]
     RuleEval { rule: String },
+    /// Internal: one command's due function in a limited child process.
+    #[command(hide = true)]
+    DueEval { command: String },
     /// Internal: evaluates the config source on stdin in a limited child process.
     #[command(hide = true)]
     ConfigEval,
@@ -302,6 +305,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::RuleEval { rule } => {
             load_with(config::load_contained, &locations).and_then(|c| clean::serve_rule(&c, &rule))
         }
+        Command::DueEval { command } => load_with(config::load_contained, &locations)
+            .and_then(|c| clean::serve_due(&c, &command)),
         Command::ConfigEval => {
             config::serve_probe(&locations, std::io::stdin().lock()).map(|()| ExitCode::SUCCESS)
         }

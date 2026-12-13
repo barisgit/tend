@@ -289,17 +289,31 @@ pub struct CleanRecord {
     pub quarantine: Vec<String>,
 }
 
-/// A declared command's schedule, from its runs in the cleanup ledger.
+/// A declared command's state after a cleanup pass: its runs in the cleanup ledger and its
+/// `due` function's error.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandRecord {
     pub mode: Mode,
-    pub last_done: Option<Timestamp>,
-    /// `None`: due at the next pass.
-    pub next_due: Option<Timestamp>,
-    /// Failed or timed-out runs since the last completed one.
+    pub last_run: Option<CommandRun>,
+    /// Failed or timed-out runs in a row; interrupted runs leave it as it was.
     pub failures: u32,
     /// Why the last run failed, while it keeps failing.
     pub error: Option<String>,
+    /// Failures hold it back until then.
+    pub not_before: Option<Timestamp>,
+    /// Its `due` function failed in this pass, so it did not run.
+    #[serde(default)]
+    pub due_error: Option<String>,
+}
+
+/// One finished run of a declared command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRun {
+    pub finished: Timestamp,
+    /// Free space was below the low-disk level when it started.
+    pub low_disk: bool,
+    /// It exited 0 within its timeout.
+    pub ok: bool,
 }
 
 /// A rule's failure and how many passes in a row it has failed.

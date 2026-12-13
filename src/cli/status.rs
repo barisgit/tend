@@ -2,6 +2,7 @@
 //! needs the user, plus whether the daemon runs. Ages are computed at read time, so a stopped
 //! daemon still shows growing ages.
 
+use std::fmt::Write as _;
 use std::process::ExitCode;
 
 use jiff::{SignedDuration, Timestamp};
@@ -13,8 +14,8 @@ use crate::locations::Locations;
 use crate::restic::{CHECK_BUCKETS, Outcome};
 use crate::schedule::{self, Alert, DestinationRecords, Hold};
 use crate::state::{
-    CleanRecord, DaemonRecord, DrillVerdict, PairRecord, SetRecord, StateDir, TaskRecord,
-    UpkeepRecord,
+    CleanRecord, CommandRecord, DaemonRecord, DrillVerdict, PairRecord, SetRecord, StateDir,
+    TaskRecord, UpkeepRecord,
 };
 
 /// Largest excluded paths listed per set by `--excluded`, and folders by `--included`.
@@ -303,23 +304,7 @@ fn print_cleanup(record: Option<&CleanRecord>, now: Timestamp) {
         );
     }
     for (name, command) in &record.commands {
-        let last = command
-            .last_done
-            .map_or_else(|| "never".to_owned(), |at| output::age(at, now));
-        print!(
-            "  command {name} ({}): last done {last}, next {}",
-            command.mode.as_str(),
-            until(command.next_due, now)
-        );
-        match &command.error {
-            Some(error) if command.failures > 0 => println!(
-                ", {} ({} in a row): {}",
-                paint(BAD, "failed"),
-                command.failures,
-                error.lines().next().unwrap_or_default()
-            ),
-            _ => println!(),
-        }
+        print_command(name, command, now);
     }
     for (rule, failure) in &record.rule_failures {
         println!(
@@ -387,6 +372,40 @@ fn task_age(task: &TaskRecord, now: Timestamp) -> String {
 /// The hold's reason, or when the task is next due.
 fn next(at: Option<Timestamp>, hold: Option<Hold>, now: Timestamp) -> String {
     hold.map_or_else(|| until(at, now), |h| h.describe().to_owned())
+}
+
+fn print_command(name: &str, command: &CommandRecord, now: Timestamp) {
+    let mut line = format!("  command {name} ({}): ", command.mode.as_str());
+    match command.last_run {
+        None => line.push_str("never ran"),
+        Some(run) => {
+            let _ = write!(line, "last ran {}", output::age(run.finished, now));
+            if run.low_disk {
+                line.push_str(" under low disk");
+            }
+        }
+    }
+    if let Some(error) = command.error.as_ref().filter(|_| command.failures > 0) {
+        let _ = write!(
+            line,
+            ", {} {} in a row: {}",
+            paint(BAD, "failed"),
+            command.failures,
+            error.lines().next().unwrap_or_default()
+        );
+    }
+    if let Some(at) = command.not_before.filter(|at| *at > now) {
+        let _ = write!(line, ", held back {}", until(Some(at), now));
+    }
+    if let Some(error) = &command.due_error {
+        let _ = write!(
+            line,
+            ", {} {}",
+            paint(BAD, "due failed:"),
+            output::headline(error)
+        );
+    }
+    println!("{line}");
 }
 
 /// `in 3h`, or `now` when it is due.

@@ -451,41 +451,62 @@ fn a_delete_rule_failing_twice_and_lasting_low_disk_need_the_user() {
 }
 
 #[test]
-fn a_command_is_due_every_interval_and_daily_under_low_disk() {
-    let every = HOUR * 24 * 7;
+fn a_failing_command_backs_off_and_an_interrupted_one_does_not() {
     let mut history = CommandHistory::default();
-    assert!(
-        is_due(command_next(&history, every, false), t0()),
-        "never ran"
+    history.record(
+        t0(),
+        false,
+        RunEnd::Failed,
+        Some("failed: exit 1".to_owned()),
     );
-    history.record(t0(), RunEnd::Done, None);
-    let day = t0() + HOUR * 24;
-    assert!(!is_due(command_next(&history, every, false), day));
-    assert!(
-        is_due(command_next(&history, every, true), day),
-        "low disk, a day later"
+    assert_eq!(
+        history.backoff(t0()),
+        Some(t0() + SignedDuration::from_mins(15))
     );
-    assert!(!is_due(command_next(&history, every, true), day - HOUR));
-    assert!(is_due(command_next(&history, every, false), t0() + every));
+    history.record(
+        t0() + HOUR,
+        true,
+        RunEnd::Failed,
+        Some("timed out".to_owned()),
+    );
+    assert_eq!(history.backoff(t0() + HOUR), Some(t0() + HOUR * 2));
+    assert_eq!(history.backoff(t0() + HOUR * 2), None);
+    assert_eq!(history.retry.failures, 2);
+    assert_eq!(history.last_error.as_deref(), Some("timed out"));
+    let last = history.last_run.unwrap();
+    assert!(last.low_disk && !last.ok);
+    history.record(t0() + HOUR * 2, false, RunEnd::Interrupted, None);
+    assert_eq!(history.backoff(t0() + HOUR * 2), None);
+    assert_eq!(
+        history.retry.failures, 2,
+        "an interrupted run leaves the count"
+    );
+    history.record(t0() + HOUR * 3, false, RunEnd::Done, None);
+    assert_eq!(history.retry.failures, 0);
+    assert_eq!(history.last_error, None);
+    assert!(history.last_run.unwrap().ok);
 }
 
 #[test]
-fn a_failing_command_backs_off_and_an_interrupted_one_does_not() {
-    let every = HOUR * 24 * 7;
-    let mut history = CommandHistory::default();
-    history.record(t0(), RunEnd::Failed, Some("failed: exit 1".to_owned()));
-    let next = command_next(&history, every, true);
-    assert_eq!(next, Some(t0() + SignedDuration::from_mins(15)));
-    history.record(t0() + HOUR, RunEnd::Failed, Some("timed out".to_owned()));
-    assert_eq!(command_next(&history, every, true), Some(t0() + HOUR * 2));
-    assert_eq!(history.retry.failures, 2);
-    assert_eq!(history.last_error.as_deref(), Some("timed out"));
-    history.record(t0() + HOUR * 2, RunEnd::Interrupted, None);
-    assert!(is_due(
-        command_next(&history, every, false),
-        t0() + HOUR * 2
-    ));
-    history.record(t0() + HOUR * 3, RunEnd::Done, None);
-    assert_eq!(history.retry.failures, 0);
-    assert_eq!(history.last_error, None);
+fn a_delete_command_failing_twice_needs_the_user() {
+    let command = |mode, failures| crate::state::CommandRecord {
+        mode,
+        last_run: None,
+        failures,
+        error: Some("timed out".to_owned()),
+        not_before: None,
+        due_error: None,
+    };
+    let mut last = cleaned(t0(), false);
+    last.commands
+        .insert("once".to_owned(), command(crate::config::Mode::Delete, 1));
+    last.commands
+        .insert("shown".to_owned(), command(crate::config::Mode::Suggest, 3));
+    assert_eq!(cleanup_alerts(Some(&last)), []);
+    last.commands
+        .insert("twice".to_owned(), command(crate::config::Mode::Delete, 2));
+    let alerts = cleanup_alerts(Some(&last));
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, AlertKind::CommandError);
+    assert!(alerts[0].message.contains("twice"), "{}", alerts[0].message);
 }

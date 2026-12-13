@@ -1,10 +1,11 @@
 //! Declared commands: a tool's own pruning the engine runs when it is due.
 //!
-//! A command is due `every` after its last completed run, and under low disk also once a day
-//! ([`schedule::command_next`]); its runs in the cleanup ledger are its history. A due command
-//! waits while a process named in its `unless_running` runs. Only `mode = "delete"` commands
-//! run, in a real pass, each after a fresh `unless_running` check ([`runner`]); the rest are
-//! shown with the argv that would run.
+//! A command is due when its `due(ctx)` returns `True`, evaluated in a contained child like a
+//! rule's `evaluate` ([`evaluate::due`]), with its last run from the cleanup ledger in
+//! `ctx.last_run`. The engine holds it back after failures ([`CommandHistory::backoff`]) and
+//! while a process named in its `unless_running` runs. Only `mode = "delete"` commands run, in
+//! a real pass, each after a fresh `unless_running` check ([`runner`]); the rest are shown with
+//! the argv that would run.
 
 mod processes;
 mod runner;
@@ -14,11 +15,12 @@ use std::collections::{BTreeMap, HashMap};
 use jiff::Timestamp;
 use serde::Serialize;
 
+use super::evaluate;
 use super::quarantine::{self, Quarantine};
 use crate::config::{Config, DeclaredCommand, Mode};
 use crate::disk;
 use crate::locations::Locations;
-use crate::schedule::{self, CommandHistory};
+use crate::schedule::CommandHistory;
 use crate::state::{CommandRecord, StateDir};
 use processes::{Running, blocked};
 pub use runner::{RunResult, stop_if_asked};
@@ -30,7 +32,7 @@ pub struct Run {
     pub mode: Mode,
     pub argv: Vec<String>,
     pub verdict: RunVerdict,
-    /// When a `not-due` command is next due.
+    /// Until when failures hold a `not-due` command back.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_due: Option<Timestamp>,
     /// What blocked it.
@@ -47,6 +49,8 @@ pub enum RunVerdict {
     Blocked,
     /// Its history in the ledger could not be read.
     Unknown,
+    /// Its `due` function failed.
+    Error,
 }
 
 impl RunVerdict {
@@ -56,6 +60,7 @@ impl RunVerdict {
             Self::NotDue => "not-due",
             Self::Blocked => "blocked:G3",
             Self::Unknown => "unknown",
+            Self::Error => "error",
         }
     }
 }
@@ -86,7 +91,7 @@ pub struct Ran {
 pub(super) fn plan(
     config: &Config,
     locations: &Locations,
-    low_disk: bool,
+    ctx: &evaluate::Ctx,
     now: Timestamp,
 ) -> Vec<Run> {
     if config.commands.is_empty() {
@@ -114,16 +119,35 @@ pub(super) fn plan(
                     return run;
                 }
             };
-            let next = schedule::command_next(&history, command.every, low_disk);
-            if !schedule::is_due(next, now) {
+            if let Some(until) = history.backoff(now) {
                 run.verdict = RunVerdict::NotDue;
-                run.next_due = next;
-            } else if let Some(why) = blocked(
-                &command.unless_running,
-                running.get_or_insert_with(Running::snapshot),
-            ) {
-                run.verdict = RunVerdict::Blocked;
-                run.detail = Some(why);
+                run.next_due = Some(until);
+                run.detail = Some(format!(
+                    "backing off after {} failure(s)",
+                    history.retry.failures
+                ));
+                return run;
+            }
+            let last_run = history.last_run.map(|r| evaluate::LastRun {
+                finished: u64::try_from(r.finished.as_second()).unwrap_or_default(),
+                low_disk: r.low_disk,
+                ok: r.ok,
+            });
+            match evaluate::due(&locations.config_file, &command.name, ctx.clone(), last_run) {
+                Ok(true) => {
+                    if let Some(why) = blocked(
+                        &command.unless_running,
+                        running.get_or_insert_with(Running::snapshot),
+                    ) {
+                        run.verdict = RunVerdict::Blocked;
+                        run.detail = Some(why);
+                    }
+                }
+                Ok(false) => run.verdict = RunVerdict::NotDue,
+                Err(e) => {
+                    run.verdict = RunVerdict::Error;
+                    run.detail = Some(format!("{e:#}"));
+                }
             }
             run
         })
@@ -137,6 +161,7 @@ pub(super) fn run_due(
     locations: &Locations,
     quarantine: &mut Quarantine,
     runs: &mut [Run],
+    low_disk: bool,
     progress: &mut dyn FnMut(),
 ) -> Vec<Ran> {
     let mut ran = Vec::new();
@@ -154,18 +179,20 @@ pub(super) fn run_due(
             run.detail = Some(format!("at action time: {why}"));
             continue;
         }
-        ran.push(match quarantine.command_start(&run.command, &run.argv) {
-            Ok(id) => execute(declared, id, locations, quarantine, progress),
-            Err(e) => Ran {
-                id: None,
-                command: declared.name.clone(),
-                argv: run.argv.clone(),
-                result: RunResult::Failed,
-                exit: None,
-                freed_about: None,
-                detail: Some(format!("not run: cannot write the ledger: {e:#}")),
+        ran.push(
+            match quarantine.command_start(&run.command, &run.argv, low_disk) {
+                Ok(id) => execute(declared, id, locations, quarantine, progress),
+                Err(e) => Ran {
+                    id: None,
+                    command: declared.name.clone(),
+                    argv: run.argv.clone(),
+                    result: RunResult::Failed,
+                    exit: None,
+                    freed_about: None,
+                    detail: Some(format!("not run: cannot write the ledger: {e:#}")),
+                },
             },
-        });
+        );
         // Told to stop: the run is recorded and its group killed, so stop now.
         stop_if_asked();
     }
@@ -202,12 +229,12 @@ fn execute(
     }
 }
 
-/// Every declared command's state after a pass, for status: read back from the ledger, so it
-/// includes the runs of this pass.
+/// Every declared command's state after a pass, for status and alerts: read back from the
+/// ledger, so it includes the runs of this pass, with the `due` errors in `runs`.
 pub(super) fn records(
     config: &Config,
     locations: &Locations,
-    low_disk: bool,
+    runs: &[Run],
 ) -> BTreeMap<String, CommandRecord> {
     let histories: HashMap<String, CommandHistory> =
         quarantine::command_histories(&ledger(locations)).unwrap_or_default();
@@ -216,12 +243,17 @@ pub(super) fn records(
         .iter()
         .map(|command| {
             let history = histories.get(&command.name).cloned().unwrap_or_default();
+            let due_error = runs
+                .iter()
+                .find(|r| r.command == command.name && r.verdict == RunVerdict::Error)
+                .and_then(|r| r.detail.clone());
             let record = CommandRecord {
                 mode: command.mode,
-                last_done: history.last_done,
-                next_due: schedule::command_next(&history, command.every, low_disk),
+                last_run: history.last_run,
                 failures: history.retry.failures,
                 error: history.last_error,
+                not_before: history.retry.not_before,
+                due_error,
             };
             (command.name.clone(), record)
         })

@@ -8,10 +8,10 @@
 //! `restored` (`why`) or `failed` (`why`, nothing was moved), with `partial` (`freed`,
 //! `errors`) when entries could not be removed and the rest stays for the next start.
 //! Quarantine entries are named by their ledger id. A declared command's run is
-//! `{"event": "command-start", "command", "argv"}`, then `command-end` (`result`: `done`,
-//! `failed`, `timed-out` or `interrupted`; `exit`; `freed_about`, the change in free bytes; `detail`,
-//! its last output line or why it failed).
-//! Commands leave nothing to recover; their runs decide when each is next due.
+//! `{"event": "command-start", "command", "argv", "low_disk"}`, then `command-end` (`result`:
+//! `done`, `failed`, `timed-out` or `interrupted`; `exit`; `freed_about`, the change in free
+//! bytes; `detail`, its last output line or why it failed). Commands leave nothing to recover;
+//! their runs are what their `due` sees as `ctx.last_run`, and what failure backoff counts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -70,6 +70,9 @@ enum Event {
     CommandStart {
         command: String,
         argv: Vec<String>,
+        /// Free space was below the low-disk level.
+        #[serde(default)]
+        low_disk: bool,
     },
     CommandEnd {
         result: RunResult,
@@ -155,11 +158,17 @@ impl Quarantine {
     }
 
     /// Records that a declared command starts; returns its ledger id.
-    pub fn command_start(&mut self, command: &str, argv: &[String]) -> anyhow::Result<String> {
+    pub fn command_start(
+        &mut self,
+        command: &str,
+        argv: &[String],
+        low_disk: bool,
+    ) -> anyhow::Result<String> {
         let id = self.next_id();
         let event = Event::CommandStart {
             command: command.to_owned(),
             argv: argv.to_vec(),
+            low_disk,
         };
         self.append(&id, event)?;
         Ok(id)
@@ -389,15 +398,17 @@ impl Quarantine {
 /// Every command's runs in `ledger`, replayed in order. A start without an end (tend was
 /// killed outright) is not a run.
 pub fn command_histories(ledger: &Path) -> anyhow::Result<HashMap<String, CommandHistory>> {
-    let mut started: HashMap<String, String> = HashMap::new();
+    let mut started: HashMap<String, (String, bool)> = HashMap::new();
     let mut histories: HashMap<String, CommandHistory> = HashMap::new();
     for line in read_lines(ledger)? {
         match line.event {
-            Event::CommandStart { command, .. } => {
-                started.insert(line.id, command);
+            Event::CommandStart {
+                command, low_disk, ..
+            } => {
+                started.insert(line.id, (command, low_disk));
             }
             Event::CommandEnd { result, detail, .. } => {
-                let Some(command) = started.remove(&line.id) else {
+                let Some((command, low_disk)) = started.remove(&line.id) else {
                     continue;
                 };
                 let end = match result {
@@ -409,7 +420,7 @@ pub fn command_histories(ledger: &Path) -> anyhow::Result<HashMap<String, Comman
                 histories
                     .entry(command)
                     .or_default()
-                    .record(line.at, end, error);
+                    .record(line.at, low_disk, end, error);
             }
             _ => {}
         }

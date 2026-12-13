@@ -19,6 +19,8 @@ const CLEAN_EVERY: SignedDuration = SignedDuration::from_hours(1);
 const LOW_DISK_GAP: SignedDuration = SignedDuration::from_mins(10);
 /// Passes in a row a delete-mode rule fails before it alerts.
 const RULE_FAILURES_TO_ALERT: u32 = 2;
+/// Runs in a row a delete-mode command fails or times out before it alerts.
+const COMMAND_FAILURES_TO_ALERT: u32 = 2;
 
 /// Why the daemon starts a cleanup pass; recorded in the cleanup record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -64,7 +66,8 @@ pub fn cleanup_due(
 }
 
 /// The cleanup conditions that need the user: a delete-mode rule that keeps failing (its
-/// findings are skipped, so its clutter grows), and free space still low after a pass.
+/// findings are skipped, so its clutter grows), a delete-mode command whose runs keep failing
+/// (until one succeeds), and free space still low after a pass.
 pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
     let Some(record) = last else {
         return Vec::new();
@@ -86,6 +89,27 @@ pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
             )
         })
         .collect();
+    alerts.extend(
+        record
+            .commands
+            .iter()
+            .filter(|(_, c)| c.mode == Mode::Delete && c.failures >= COMMAND_FAILURES_TO_ALERT)
+            .map(|(name, command)| {
+                Alert::new(
+                    AlertKind::CommandError,
+                    name,
+                    format!(
+                        "Cleanup command {name} failed {} runs in a row: {}. Run: tend status",
+                        command.failures,
+                        command
+                            .error
+                            .as_deref()
+                            .and_then(|e| e.lines().next())
+                            .unwrap_or_default()
+                    ),
+                )
+            }),
+    );
     if record.low_disk && disk::is_low(record.free_after) {
         alerts.push(Alert::new(
             AlertKind::LowDisk,

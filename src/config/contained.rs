@@ -131,7 +131,7 @@ fn supervise(child: &mut Child, cpu_time: Duration) -> Result<bool, String> {
 /// Resident set size and CPU time of `pid` from `ps`; `None` when they cannot be read (the
 /// process ended).
 fn usage(pid: u32) -> Option<(u64, Duration)> {
-    let output = Command::new("ps")
+    let output = Command::new("/bin/ps")
         .args(["-o", "rss=,time=", "-p", &pid.to_string()])
         .output()
         .ok()?;

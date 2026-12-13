@@ -385,7 +385,7 @@ fn cleanup_runs_hourly_and_at_once_when_disk_turns_low() {
 fn a_delete_rule_failing_twice_and_lasting_low_disk_need_the_user() {
     let failure = |mode, passes| crate::state::RuleFailure {
         mode,
-        error: "stopped after 10 s (time limit)".to_owned(),
+        error: "stopped after 10 s of CPU time (time limit)".to_owned(),
         passes,
     };
     let mut last = cleaned(t0(), false);

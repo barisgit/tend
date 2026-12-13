@@ -79,8 +79,8 @@ sequenceDiagram
 The quarantine and ledger live in tend's state directory (`~/.local/state/tend/clean/`); no
 backup set may contain the quarantine (`check-config` says `root-holds-quarantine`). Freed space
 is reported "up to": hard links elsewhere keep their data. A rule's `evaluate` runs in a child
-process stopped after 10 s of CPU time or 512 MiB; the config itself is first evaluated the same way. A
-rule that fails yields no findings and shows its error in the plan and `tend status`.
+process stopped after 10 s of CPU time or 512 MiB; the config itself is first evaluated the same
+way. A rule that fails yields no findings and shows its error in the plan and `tend status`.
 
 ## The daemon
 

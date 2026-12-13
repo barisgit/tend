@@ -35,7 +35,8 @@ pub enum Outcome {
 }
 
 /// Drills every set going to `destination` that has a snapshot. Needs the destination's
-/// lock. `previous` is the last drill's verdict, whose damaged files are drawn again.
+/// lock. `previous` is the last drill's verdict, whose damaged files are drawn again. A halt
+/// after damage was found ends the drill with that damage, not the halt.
 pub fn run(
     config: &Config,
     locations: &Locations,
@@ -69,6 +70,8 @@ pub fn run(
                 sets.push(record);
             }
             Ok(None) => {}
+            // Damage already found stands; the sets left are drilled next time.
+            Err(_) if cause.is_some() => break,
             Err(halt) => return Ok(Outcome::Halted(halt)),
         }
     }

@@ -108,12 +108,16 @@ impl<'a> DestinationRecords<'a> {
     }
 }
 
-/// restic's repair sequence for a damaged destination. The backup stores lost data
-/// again from the source; snapshots whose trees were lost need `repair snapshots`.
+/// restic's repair sequence for a damaged destination, after its troubleshooting guide:
+/// corrupted packs (which `check --read-data` names) need `repair packs` in place of
+/// `repair index`; the backup stores lost data again from the source; snapshots whose
+/// trees were lost need `repair snapshots`.
 pub fn repair_steps(destination: &Destination) -> String {
     let (name, repo) = (&destination.name, &destination.repo);
     format!(
-        "Repair: restic -r {repo} repair index; tend backup --dest {name}; tend check {name}. \
+        "Repair: restic -r {repo} repair index, or, if restic -r {repo} check --read-data \
+         names damaged packs, restic -r {repo} repair packs <ids> instead; \
+         tend backup --dest {name}; tend check {name}. \
          If the check still fails: restic -r {repo} repair snapshots --forget; tend check {name}"
     )
 }

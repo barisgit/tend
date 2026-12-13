@@ -65,8 +65,10 @@ impl Failure {
     }
 }
 
-/// Text restic relays from Go's network stack and rclone when the backend is unreachable.
-const NETWORK_PATTERNS: [&str; 8] = [
+/// Text restic relays from Go's network stack and rclone when the backend is unreachable or
+/// overloaded. restic's REST backend reports a status as `unexpected HTTP response (<code>)`;
+/// only 5xx and 429 are transient (416, a truncated pack, and 401/403 are not).
+const NETWORK_PATTERNS: [&str; 10] = [
     "dial tcp",
     "no such host",
     "i/o timeout",
@@ -75,6 +77,8 @@ const NETWORK_PATTERNS: [&str; 8] = [
     "connection reset",
     "network is unreachable",
     "TLS handshake timeout",
+    "unexpected HTTP response (5",
+    "unexpected HTTP response (429)",
 ];
 
 /// Whether restic relays an unreachable backend in this line.

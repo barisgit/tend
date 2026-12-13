@@ -66,8 +66,8 @@ impl Restic<'_> {
         args.push("latest".into());
         args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
         let run = self.run_drill(&args, false, on_activity)?;
-        if let Some(halt) = halted(run.exit, &run.tail) {
-            return Ok(Err(halt));
+        if run.exit != Some(0) {
+            return Ok(Err(halt(run.exit, &run.tail.0)));
         }
         let mut snapshot = None;
         let mut files = Vec::new();
@@ -104,18 +104,22 @@ impl Restic<'_> {
         // The drill compares contents; extended attributes are not part of that.
         args.extend(["--exclude-xattr", "*", snapshot].map(OsString::from));
         let run = self.run_drill(&args, true, on_activity)?;
-        let damage: Vec<Problem> = run
+        // restore ran to its end only with 0, or 1 for per-file errors; an interrupt, a
+        // signal or a lock or password failure says nothing about the files.
+        if !matches!(run.exit, Some(0 | 1)) {
+            return Ok(Err(halt(run.exit, &run.tail.0)));
+        }
+        let (damage, transient): (Vec<Problem>, Vec<Problem>) = run
             .problems
             .into_iter()
-            .filter(|p| !is_network(&p.message) && !is_local(&p.message))
-            .collect();
+            .partition(|p| !is_network(&p.message) && !is_local(&p.message));
         if !damage.is_empty() || run.exit == Some(0) {
             return Ok(Ok(damage));
         }
-        Ok(Err(halted(run.exit, &run.tail).unwrap_or_else(|| {
-            let (failure, cause) = failure(run.exit, &run.tail.0);
-            Halt::Failed { failure, cause }
-        })))
+        // Per-file network errors decide the kind, not restic's closing "There were N errors".
+        let mut lines = run.tail.0;
+        lines.extend(transient.into_iter().map(|p| p.message));
+        Ok(Err(halt(run.exit, &lines)))
     }
 
     /// Runs a drill command; per-file errors are kept apart from the plain error tail.
@@ -166,16 +170,13 @@ struct DrillRun {
     tail: Tail,
 }
 
-/// `None` when restic succeeded.
-fn halted(exit: Option<i32>, tail: &Tail) -> Option<Halt> {
-    match exit {
-        Some(0) => None,
-        Some(130) => Some(Halt::Interrupted),
-        exit => {
-            let (failure, cause) = failure(exit, &tail.0);
-            Some(Halt::Failed { failure, cause })
-        }
+/// Why a run that did not succeed gave no answer, from its exit and error lines.
+fn halt(exit: Option<i32>, lines: &[String]) -> Halt {
+    if exit == Some(130) {
+        return Halt::Interrupted;
     }
+    let (failure, cause) = failure(exit, lines);
+    Halt::Failed { failure, cause }
 }
 
 /// A restore error caused by the scratch directory's disk, not the repository.

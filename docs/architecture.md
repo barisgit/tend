@@ -53,8 +53,10 @@ the primary concern. The README lists what works today.
   file contents, so it cannot clear what a drill found, and 30 files cannot clear a check's
   finding. Observed on restic 0.19.1: after a data pack is lost a plain backup uploads
   0 B and check still fails, because the index still lists the lost blobs; only
-  `restic repair index` then a backup re-uploads them. So the alert names the repair commands; tend does not run
-  `repair index` itself.
+  `restic repair index` then a backup re-uploads them. A corrupted pack (the drill sees
+  `ciphertext verification failed`) needs `restic repair packs` on the packs
+  `check --read-data` names, in place of `repair index`, as restic's troubleshooting guide
+  says. So the alert names the repair commands; tend runs none of them.
 - The restore drill proves files come back byte for byte, which the check's rotating 1/20 of
   pack data does not. Weekly after the check, per (set, destination): tend's own walk of the
   live tree draws 30 files (uniform reservoir sample of kept regular files up to 64 MiB whose
@@ -64,8 +66,11 @@ the primary concern. The README lists what works today.
   is compared byte for byte with the live one. Listing only the sampled paths avoids the
   whole-snapshot listing (17 s, 223 MB for 432k files). Changed or missing files are skipped;
   when nothing is left to compare the drill is inconclusive: shown, not alerted, not a pass.
-  A restic error naming a sampled file, a file not restored or one that differs marks
-  `damaged`; network, lock and password errors back off like any task. Files that failed are
+  A restic error naming a sampled file marks that file, one naming only other paths (a
+  parent directory) marks every sampled file of the set, and a file not restored or one that
+  differs marks itself; any of them marks `damaged`. Network errors, per file or not, and
+  interrupt, lock and password failures back off like any task; a set that halts after an
+  earlier set found damage ends the drill with that damage. Files that failed are
   drawn again by the next drill, so damage is re-tested where it was found, as the check
   re-reads its bucket. `.git` contents are not walked, so never drawn.
 - The `low-disk` alert fires only when a low-disk cleanup pass could not free enough space.

@@ -150,6 +150,14 @@ pub fn noise(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Where `tool` is on the test's own PATH, ahead of any fake.
+pub fn which(tool: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join(tool))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("{tool} is not on PATH"))
+}
+
 pub fn describe(output: &Output) -> String {
     format!(
         "exit {:?}\nstdout:\n{}\nstderr:\n{}",

@@ -213,10 +213,13 @@ fn print(data: &Data, result: &CheckResult, bucket: u32, next: CheckCursor) {
                 Verifier::Drill => "drill",
             })
             .collect();
+        let until = match by.as_slice() {
+            [one] => format!("the {one} passes"),
+            _ => "the check and the drill pass".to_owned(),
+        };
         println!(
-            "{name}: {} until the {} passes; forget and prune are paused",
+            "{name}: {} until {until}; forget and prune are paused",
             paint(BAD, "damaged"),
-            by.join(" and the ")
         );
         println!("  {repair}");
     }

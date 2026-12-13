@@ -2,14 +2,15 @@
 //! `osascript` and, for one destination, `restic` itself replaced by scripts on PATH.
 
 use std::fs::{self, File};
-use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::fixture::{Sandbox, assert_success, backdate, cargo_project, describe, noise, write};
+use crate::fixture::{
+    Sandbox, assert_success, backdate, cargo_project, describe, noise, which, write,
+};
 
 /// Four destinations backed up every 2 s: two healthy, one with the wrong password and one
 /// whose restic hangs. The healthy two back up, forget and check without waiting for the
@@ -409,11 +410,4 @@ fn snapshots(sandbox: &Sandbox, repo: &str) -> usize {
         .as_array()
         .unwrap()
         .len()
-}
-
-fn which(tool: &str) -> PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|dir| dir.join(tool))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("{tool} is not on PATH"))
 }

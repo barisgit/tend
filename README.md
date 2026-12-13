@@ -112,7 +112,7 @@ the same conditions under "needs you":
 
 | Alert | Raised when |
 |---|---|
-| `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index`, `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
+| `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index` (or `restic repair packs <ids>` for the damaged packs `restic check --read-data` names), `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
 | `failing` | Two or more failures in a row of a backup, forget, prune or check, other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |

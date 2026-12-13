@@ -25,7 +25,7 @@ behavior.
 | `src/walk/` | The selection walk: layered ignore files, nested-repository rescue, exact exclude-file lines, coverage, the drill's file sample |
 | `src/restic/` | Running restic (backup, forget, prune, check, the drill's ls and restore), classifying outcomes and failure kinds, clearing provably dead local locks |
 | `src/state/` | The state directory: per-set walk, per-(set, destination) and per-destination records, the daemon record, locks, atomic writes |
-| `src/schedule/` | Pure decisions on records and a clock: what is due, backoff, overdue, alerts, the power gate |
+| `src/schedule/` | Pure decisions on records and a clock: what is due, backoff, overdue, alerts, `damaged` found and cleared per verifier, the power gate |
 | `src/backup.rs` | One (set, destination) backup: fresh walk, exclude file, restic, record, forget |
 | `src/drill.rs` | The restore drill: sample, list, one batched restore, byte comparison, verdict |
 | `src/upkeep.rs` | Forget, prune, the rotating check and the drill with their records, cursor and `damaged` |

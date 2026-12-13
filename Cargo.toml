@@ -28,8 +28,9 @@ jiff = { version = "1.1", features = ["serde"] }
 signal-hook = "0.4"
 # Safe syscalls for the daemon: signalling worker process groups, testing whether a restic
 # lock's process is alive, the hostname restic writes into locks, free disk space, and
-# pointing stdout and stderr at a fresh file when the daemon rotates its log.
-rustix = { version = "1", features = ["process", "system", "fs", "stdio"] }
+# pointing stdout and stderr at a fresh file when the daemon rotates its log; the CPU time a
+# Starlark evaluation has used.
+rustix = { version = "1", features = ["process", "system", "fs", "stdio", "time"] }
 # G1 asks git for a candidate under its NFC and NFD spellings: macOS file names and git index
 # entries may differ in Unicode normalisation, and a tracked file must never be missed.
 unicode-normalization = "0.1.26"

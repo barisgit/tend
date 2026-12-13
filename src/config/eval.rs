@@ -4,7 +4,7 @@
 //! extensions and tend's declaration builtins. Paths stay unexpanded strings here;
 //! `config::load` resolves and validates them.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::anyhow;
 use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
@@ -24,7 +24,8 @@ const MAX_CALLSTACK: usize = 64;
 const MAX_TICKS: u64 = 50_000_000;
 /// Starlark heap one evaluation may grow to.
 const MAX_HEAP: usize = 256 << 20;
-/// Wall time one evaluation may take, checked between statements.
+/// CPU time one evaluation may use, checked between statements. CPU time, not wall time: at
+/// background priority on a busy Mac an evaluation can wait seconds for a CPU.
 const DEADLINE: Duration = Duration::from_secs(5);
 
 /// Everything `config.star` declared, before validation.
@@ -155,22 +156,34 @@ pub(crate) fn call<T>(
     })
 }
 
-/// Call stack, tick, heap and wall-time limits for one evaluation; exceeding one is an error.
-/// Returns the deadline.
-fn limit(eval: &mut Evaluator) -> anyhow::Result<Instant> {
+/// Call stack, tick, heap and CPU-time limits for one evaluation; exceeding one is an error.
+/// Returns the deadline on the [`cpu_time`] clock.
+fn limit(eval: &mut Evaluator) -> anyhow::Result<Duration> {
     eval.set_max_callstack_size(MAX_CALLSTACK)?;
     eval.set_max_tick_count(MAX_TICKS)?;
     eval.set_max_heap_size(MAX_HEAP)?;
-    let deadline = Instant::now() + DEADLINE;
-    eval.set_check_cancelled(Box::new(move || Instant::now() > deadline));
+    let deadline = cpu_time() + DEADLINE;
+    eval.set_check_cancelled(Box::new(move || cpu_time() > deadline));
     Ok(deadline)
+}
+
+/// CPU time the calling thread, which runs the evaluation, has used.
+fn cpu_time() -> Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(
+        u64::try_from(now.tv_sec).unwrap_or_default(),
+        u32::try_from(now.tv_nsec).unwrap_or_default(),
+    )
 }
 
 /// An evaluation error, named as the time limit once `deadline` has passed (Starlark says
 /// only "Evaluation cancelled").
-fn limited(error: starlark::Error, deadline: Instant) -> anyhow::Error {
-    if Instant::now() > deadline {
-        anyhow!("stopped after {} s (time limit)", DEADLINE.as_secs())
+fn limited(error: starlark::Error, deadline: Duration) -> anyhow::Error {
+    if cpu_time() > deadline {
+        anyhow!(
+            "stopped after {} s of CPU time (time limit)",
+            DEADLINE.as_secs()
+        )
     } else {
         into_anyhow(error)
     }

@@ -183,9 +183,13 @@ pub fn project(root: &Path) {
     git(root, &["commit", "-qm", "fixture"]);
 }
 
-/// Backdates a tree so G4 sees it idle.
+/// Backdates a tree so G4 sees it idle. macOS's daily `tmp_cleaner` deletes empty directories
+/// under /tmp unmodified for 3 days, so an empty one gets a file first.
 pub fn backdate(path: &Path) {
     let old = SystemTime::now() - Duration::from_hours(24 * 30);
+    if fs::read_dir(path).unwrap().next().is_none() {
+        fs::write(path.join(".keep"), "").unwrap();
+    }
     for entry in fs::read_dir(path).unwrap() {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();

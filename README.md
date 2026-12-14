@@ -117,7 +117,8 @@ loading. Whatever `due` says, a failed or timed-out run backs off (15 min, 1 h, 
 `argv[0]` resolves to
 an absolute path on tend's `PATH` (`check-config` fails when it does not; the daemon's `PATH` is
 restic's directory plus system directories, so write an absolute or `~/` path for tools
-elsewhere). The command runs with no shell, in `/`, with only `PATH` and `HOME`; anything it
+elsewhere). The command runs with no shell, in an empty directory of tend's
+(`$TMPDIR/tend-command-<pid>`, removed after the run), with only `PATH` and `HOME`; anything it
 started is killed when it exits, and the whole command after `timeout` (default `"10m"`) or when
 tend is stopped.
 

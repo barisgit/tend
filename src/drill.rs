@@ -10,7 +10,7 @@
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -18,6 +18,7 @@ use jiff::Timestamp;
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
 use crate::restic::{Halt, Restic, SnapshotFile};
+use crate::scratch::{Scratch, remove_tree};
 use crate::state::{DrillRecord, DrillVerdict, SetDrill, StateDir};
 use crate::walk;
 
@@ -199,8 +200,8 @@ impl Drill<'_> {
         record: &mut SetDrill,
         on_activity: &mut dyn FnMut(),
     ) -> anyhow::Result<Result<Option<String>, Halt>> {
-        let target = self.scratch.0.join(index.to_string());
-        let include = self.scratch.0.join(format!("{index}.include"));
+        let target = self.scratch.path().join(index.to_string());
+        let include = self.scratch.path().join(format!("{index}.include"));
         let lines: String = wanted
             .iter()
             .filter_map(|file| walk::exact_line(&file.path))
@@ -310,40 +311,5 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
         if left[..n] != right[..n] {
             return Ok(false);
         }
-    }
-}
-
-/// The drill's scratch directory, emptied before use and removed when dropped, whatever the
-/// outcome. One a killed drill left behind is removed by the next.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(dir: PathBuf) -> anyhow::Result<Self> {
-        remove_tree(&dir)?;
-        fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = remove_tree(&self.0);
-    }
-}
-
-/// Removes a restored tree; restic restores directory modes, which may deny removal.
-fn remove_tree(dir: &Path) -> io::Result<()> {
-    fn writable(path: &Path) {
-        if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-            for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-                writable(&entry.path());
-            }
-        }
-    }
-    writable(dir);
-    match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
     }
 }

@@ -125,11 +125,14 @@ root may hold it.
 - `argv[0]` resolves to an absolute path on tend's `PATH` when the config loads; one that does not
   resolve is a `check-config` error but only a failed run at run time, because the daemon's `PATH`
   (restic's directory plus system directories) may lack a tool the shell has, and that must not
-  stop backups; a relative path resolves nowhere and is a config error. No shell, `cwd` `/`, only
-  `PATH` and `HOME`, its own process group killed at the timeout (10 min default), once the
-  command exits (a helper it left running goes too) and when tend is told to stop (SIGTERM,
-  SIGINT, SIGHUP), after recording the run as interrupted. Freed space is the change in free
-  bytes around the run, approximate.
+  stop backups; a relative path resolves nowhere and is a config error. No shell; `cwd` is
+  `$TMPDIR/tend-command-<pid>` (per-user under launchd), empty at the start and removed after
+  the run (macOS's temp cleanup takes a killed run's): `/` is read-only on macOS and tools such as pnpm write
+  temp files in `cwd`, while npm and pnpm look upward from `cwd` for a project, and home holds
+  one when it has a `package.json`; only `PATH` and `HOME`; its own process group killed at
+  the timeout (10 min default), once the command exits (a helper it left running goes too) and
+  when tend is told to stop (SIGTERM, SIGINT, SIGHUP), after recording the run as interrupted.
+  Freed space is the change in free bytes around the run, approximate.
 - `unless_running` holds a command (G3) while a process other than tend and the processes that
   started it has that name as its executable's basename or any argument's, so a script run by an
   interpreter or launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching

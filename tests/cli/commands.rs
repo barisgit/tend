@@ -18,14 +18,15 @@ use crate::fixture::{Sandbox, describe, write};
 const LEDGER: &str = "state/tend/clean/ledger.jsonl";
 
 /// An executable script at `tools/<name>` (not on PATH) that appends its arguments to
-/// `<name>.ran` and writes its environment and working directory beside it, then runs `rest`.
+/// `<name>.ran` and writes its environment, working directory and that directory's entries
+/// beside it, then runs `rest`.
 fn tool(sandbox: &Sandbox, name: &str, rest: &str) -> PathBuf {
     let path = sandbox.path(&format!("tools/{name}"));
     let out = sandbox.path(name);
     write(
         &path,
         &format!(
-            "#!/bin/sh\necho \"$@\" >> '{o}.ran'\nenv > '{o}.env'\npwd > '{o}.pwd'\n{rest}\n",
+            "#!/bin/sh\necho \"$@\" >> '{o}.ran'\nenv > '{o}.env'\npwd > '{o}.pwd'\nls -A > '{o}.ls'\n{rest}\n",
             o = out.display()
         ),
     );
@@ -108,9 +109,14 @@ fn assert_only_path_and_home(env: &str) {
 }
 
 #[test]
-fn a_due_command_runs_with_only_path_and_home() {
+fn a_due_command_runs_with_only_path_and_home_in_an_empty_writable_directory() {
     let sandbox = Sandbox::new();
-    let prune = tool(&sandbox, "prune", "echo pruned 3 packages");
+    // pnpm writes a temp file in its working directory, which fails in a read-only `/`.
+    let prune = tool(
+        &sandbox,
+        "prune",
+        "echo temp > ./_tmp_1 || exit 1\necho pruned 3 packages",
+    );
     sandbox.config(&command("prune", &[prune.to_str().unwrap(), "--all"], ""));
     let output = sandbox
         .command(&["clean", "--json"])
@@ -125,7 +131,13 @@ fn a_due_command_runs_with_only_path_and_home() {
     assert_eq!(ran["detail"], "pruned 3 packages");
     assert!(ran["freed_about"].is_i64(), "{report:#}");
     assert_eq!(sandbox.read("prune.ran"), "--all\n");
-    assert_eq!(sandbox.read("prune.pwd"), "/\n");
+    // tend's own directory under the temp directory, empty at the start and gone after the run.
+    let cwd = PathBuf::from(sandbox.read("prune.pwd").trim_end());
+    assert_eq!(cwd.parent(), Some(sandbox.path("tmp").as_path()));
+    let name = cwd.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("tend-command-"), "{}", cwd.display());
+    assert_eq!(sandbox.read("prune.ls"), "");
+    assert_eq!(fs::read_dir(sandbox.path("tmp")).unwrap().count(), 0);
     assert_only_path_and_home(&sandbox.read("prune.env"));
     assert_eq!(ledger_events(&sandbox), ["command-start", "command-end"]);
     let status = sandbox.tend_json(&["status", "--json"]);

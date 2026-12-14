@@ -1,7 +1,9 @@
 //! Running one declared command.
 //!
 //! A command runs with its declared argv (`argv[0]` resolved when the config loaded), no shell,
-//! `cwd` `/`, an environment of only `PATH` and `HOME`, stdin closed, in its own process group,
+//! in `cwd` (an empty directory of tend's under the per-user temp directory: `/` is read-only on
+//! macOS, and tools such as npm and pnpm look upward from it for a project, which home holds), an
+//! environment of only `PATH` and `HOME`, stdin closed, in its own process group,
 //! which is killed when the command times out, once it exits, and when tend is told to stop.
 //! What it frees is the change in free space around the run: approximate, since anything else
 //! writing meanwhile counts too.
@@ -97,8 +99,13 @@ pub fn stop_if_asked() {
     }
 }
 
-/// Runs `command` within its timeout; `progress` is called every [`PROGRESS`] meanwhile.
-pub fn execute(command: &DeclaredCommand, home: &Path, progress: &mut dyn FnMut()) -> Outcome {
+/// Runs `command` in `cwd` within its timeout; `progress` is called every [`PROGRESS`] meanwhile.
+pub fn execute(
+    command: &DeclaredCommand,
+    cwd: &Path,
+    home: &Path,
+    progress: &mut dyn FnMut(),
+) -> Outcome {
     let failed = |detail: String| Outcome {
         result: RunResult::Failed,
         exit: None,
@@ -112,7 +119,7 @@ pub fn execute(command: &DeclaredCommand, home: &Path, progress: &mut dyn FnMut(
     let mut child = Command::new(program);
     child
         .args(&command.argv[1..])
-        .current_dir("/")
+        .current_dir(cwd)
         .env_clear()
         .env("HOME", home)
         .stdin(Stdio::null())

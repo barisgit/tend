@@ -21,6 +21,7 @@ use crate::config::{Config, DeclaredCommand, Mode};
 use crate::disk;
 use crate::locations::Locations;
 use crate::schedule::CommandHistory;
+use crate::scratch::Scratch;
 use crate::state::{CommandRecord, StateDir};
 use processes::{Running, blocked};
 pub use runner::{RunResult, stop_if_asked};
@@ -208,7 +209,16 @@ fn execute(
     quarantine: &Quarantine,
     progress: &mut dyn FnMut(),
 ) -> Ran {
-    let outcome = runner::execute(declared, &locations.home, progress);
+    // Per process: tends with different state directories share the temp directory.
+    let cwd = std::env::temp_dir().join(format!("tend-command-{}", std::process::id()));
+    let outcome = match Scratch::new(cwd.clone()) {
+        Ok(cwd) => runner::execute(declared, cwd.path(), &locations.home, progress),
+        Err(e) => runner::Outcome {
+            result: RunResult::Failed,
+            exit: None,
+            detail: Some(format!("cannot prepare {}: {e}", cwd.display())),
+        },
+    };
     let after = disk::free_bytes(&locations.home);
     let freed_about = before
         .zip(after)

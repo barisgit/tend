@@ -25,6 +25,7 @@ impl Sandbox {
             .unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         fs::write(root.join("password"), PASSWORD).unwrap();
+        fs::create_dir(root.join("tmp")).unwrap();
         Self { _dir: dir, root }
     }
 
@@ -59,6 +60,7 @@ impl Sandbox {
             .arg(self.path("config.star"))
             .args(args)
             .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env("TMPDIR", self.path("tmp"))
             .env("XDG_STATE_HOME", self.path("state"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("RESTIC_CACHE_DIR", self.path("cache"));

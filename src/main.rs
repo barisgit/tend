@@ -13,6 +13,7 @@ mod drill;
 mod locations;
 mod restic;
 mod schedule;
+mod scratch;
 mod state;
 mod upkeep;
 mod walk;

@@ -148,11 +148,11 @@ and never wait for each other.
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
 | Drill | Weekly, after the check: per set, 30 random backed-up files unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
-| Cleanup | Hourly, and early (at most every 10 min) when free space drops below 20 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 14 to 3 idle days (G4's 24 h stays) and the power hold does not apply |
+| Cleanup | Hourly, and early (at most every 10 min) when free space drops below 50 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 7 to 2 idle days (G4's 24 h stays) and the power hold does not apply |
 | Hold | On macOS, on battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume
-drops below 20 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
+drops below 50 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
 for prune, check and drill) stands still for 30 minutes is killed and recorded as `hung`; a slow
 upload keeps moving and is never killed. A check that loses the network mid-read is a network
 failure, not damage. Workers a daemon killed outright left running are stopped by the next
@@ -169,7 +169,7 @@ the same conditions under "needs you":
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
 | `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |
-| `low-disk` | Free space is still below 20 GiB after a cleanup pass ran under low disk |
+| `low-disk` | Free space is still below 50 GiB after a cleanup pass ran under low disk |
 
 Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`
 destination:
@@ -184,8 +184,8 @@ Remove `/tmp/tend-try` when done.
 ### Linux server: preview first
 
 [examples/server.star](examples/server.star) scans `~/code` and `~/work` in **suggest** mode.
-It selects builds idle for 14 days, 7 below 75 GiB free, or 3 below 50 GiB. Those are example
-policy thresholds, not changes to the daemon's 20 GiB trigger. Review the roots and machine name.
+It uses the same `std_idle` as macOS: 7 days normally, 2 below 50 GiB free on the home
+filesystem. Review the roots and machine name.
 No backup destination is required. With no sets, no path has backup coverage protection.
 
 ```sh

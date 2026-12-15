@@ -432,3 +432,40 @@ fn a_partial_open_file_listing_cannot_authorize_deletion() {
     assert_eq!(verdicts(&report, &work)["p"], "blocked:G3", "{report:#}");
     assert!(work.join("p/target").exists());
 }
+
+#[test]
+fn std_idle_selects_a_week_normally_and_two_days_under_pressure() {
+    use std::io::Write as _;
+    let sandbox = Sandbox::new();
+    sandbox.config("load(\"std.star\", \"std_idle\", \"std_artifacts\")\n\
+        rule(name = \"builds\", scan = artifacts(roots = [\"~/code\"], table = std_artifacts), evaluate = std_idle)\n");
+    for (low_disk, days) in [(false, 7), (true, 2)] {
+        let entry = |age| {
+            serde_json::json!({
+                "path": format!("/p{age}/target"), "name": "target", "artifact": "cargo-target",
+                "project": format!("/p{age}"), "bytes": 1, "idle_days": age, "signature": "CACHEDIR.TAG"
+            })
+        };
+        let request = serde_json::json!({
+            "ctx": {"now": 1_800_000_000, "home": "/home/test", "low_disk": low_disk, "free_bytes": 0},
+            "entries": [entry(days - 1), entry(days)]
+        });
+        let mut child = sandbox
+            .command(&["rule-eval", "builds"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+        let selected: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(selected.len(), 1, "{selected:?}");
+        assert_eq!(selected[0]["path"], format!("/p{days}/target"));
+    }
+}

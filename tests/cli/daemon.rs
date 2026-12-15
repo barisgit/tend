@@ -244,7 +244,7 @@ fn the_daemon_cleans_beside_a_hung_backup() {
     let log = daemon.log();
     assert!(!work.join("p/target").exists(), "{status:#}\n{log}");
     assert!(work.join("p/Cargo.toml").exists());
-    // The trigger is `low-disk` when the Mac running the test has under 20 GiB free.
+    // The trigger is `low-disk` when the Mac running the test has under 50 GiB free.
     let trigger = status["data"]["cleanup"]["trigger"].as_str().unwrap();
     assert!(["hourly", "low-disk"].contains(&trigger), "{status:#}");
     assert_eq!(status["data"]["cleanup"]["removed"], 1, "{status:#}");

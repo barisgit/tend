@@ -114,7 +114,8 @@ root may hold it.
   enable deletion for private trees whose processes are visible to the service.
 - The quarantine sits in the state directory, so no backup set or rule may be rooted at the whole
   home folder. If that need appears, move it to `/Users/Shared/.tend-<uid>/`.
-- The low-disk idle drop (14 to 3 days) lives in `std_idle`, not the engine; the engine's 24 h idle
+- Below 50 GiB free on the home filesystem, the daemon triggers early cleanup and sets
+  `ctx.low_disk`. The idle drop (7 to 2 days) lives in `std_idle`, not the engine; the engine's 24 h idle
   guard applies to every rule.
 - A tool's own store (pnpm store, uv cache, simulator runtimes) is pruned by the tool: a top-level
   `command(name, argv, due, ...)`, not part of any rule. The declaration is the user's trust

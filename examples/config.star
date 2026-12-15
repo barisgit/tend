@@ -39,8 +39,8 @@ stm32 = artifact(
 )
 
 # evaluate(entries, ctx) is optional and pure: no files, no processes. It runs in a child
-# process with time (10 s) and memory (512 MiB) limits. std_idle keeps entries idle 14 days,
-# 3 under low disk (ctx.low_disk); write your own to choose differently.
+# process with time (10 s) and memory (512 MiB) limits. std_idle keeps entries idle 7 days,
+# 2 under low disk (ctx.low_disk); write your own to choose differently.
 #
 # Rules start in suggest mode; review `tend clean --dry-run --rule artifacts`, then
 # write mode = "delete" to let tend remove its would-delete findings unattended.

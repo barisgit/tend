@@ -262,10 +262,9 @@ fn print_plan(config: &Config, plan: &Plan, locations: &Locations, all: bool) {
         );
     }
     if plan.low_disk {
-        println!(
-            "{}",
-            paint(WARN, "Free space is below 20 GiB: rules see ctx.low_disk.")
-        );
+        let gib = disk::LOW_DISK_BYTES >> 30;
+        let warning = format!("Free space is below {gib} GiB: rules see ctx.low_disk.");
+        println!("{}", paint(WARN, warning));
     }
     for rule in &config.rules {
         if rule.mode == Mode::Suggest {

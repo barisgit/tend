@@ -74,7 +74,12 @@ fn settled(sandbox: &Sandbox, status: &Value) -> bool {
     healthy
         && pair(status, "badpw")["last_attempt"]["failure"] == "wrong-password"
         && pair(status, "hang")["last_attempt"]["failure"] == "hung"
-        && sandbox.read("notifications").contains("overdue")
+        && if cfg!(target_os = "linux") {
+            sandbox.read("daemon.log").contains("alert overdue")
+                && sandbox.read("notifications").is_empty()
+        } else {
+            sandbox.read("notifications").contains("overdue")
+        }
 }
 
 /// Damage end to end: losing a data pack marks the destination damaged and pauses forget; the
@@ -180,6 +185,7 @@ fn a_new_daemon_stops_the_workers_a_killed_daemon_left_behind() {
     );
 }
 
+#[cfg(target_os = "macos")]
 /// Under launchd the daemon's stderr is `~/Library/Logs/tend.log`; once that passes 10 MiB
 /// the daemon moves it to `tend.log.1` and goes on logging into a fresh file.
 #[test]
@@ -238,7 +244,7 @@ fn the_daemon_cleans_beside_a_hung_backup() {
     let log = daemon.log();
     assert!(!work.join("p/target").exists(), "{status:#}\n{log}");
     assert!(work.join("p/Cargo.toml").exists());
-    // The trigger is `low-disk` when the Mac running the test has under 20 GiB free.
+    // The trigger is `low-disk` when the Mac running the test has under 50 GiB free.
     let trigger = status["data"]["cleanup"]["trigger"].as_str().unwrap();
     assert!(["hourly", "low-disk"].contains(&trigger), "{status:#}");
     assert_eq!(status["data"]["cleanup"]["removed"], 1, "{status:#}");
@@ -410,4 +416,20 @@ fn snapshots(sandbox: &Sandbox, repo: &str) -> usize {
         .as_array()
         .unwrap()
         .len()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn agent_print_emits_a_user_unit_and_rejects_injected_directives() {
+    let sandbox = Sandbox::new();
+    let unit = sandbox.tend(&["agent", "print", "--program", "/opt/tend/bin/tend"]);
+    assert!(unit.status.success(), "{}", describe(&unit));
+    let text = String::from_utf8(unit.stdout).unwrap();
+    assert!(
+        text.contains("ExecStart=/opt/tend/bin/tend daemon\n"),
+        "{text}"
+    );
+    assert!(text.contains("WantedBy=default.target"));
+    let invalid = sandbox.tend(&["agent", "print", "--program", "/x\nExecStart=/bad"]);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
 }

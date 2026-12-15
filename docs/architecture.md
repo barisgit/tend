@@ -1,7 +1,7 @@
 # tend design
 
 tend is one Rust tool for restic backups, cleanup of rebuildable clutter and repository upkeep,
-on macOS first with server support later. Backup and cleanup share one picture of which files
+on macOS and Linux servers. Backup and cleanup share one picture of which files
 matter: discovery, ignore rules, configuration and backup state. Backup comes first: data loss is
 the primary concern. The README lists what works today.
 
@@ -11,7 +11,7 @@ the primary concern. The README lists what works today.
   no tend-specific format, metadata or index; plain `restic restore` restores them, and tend has
   no restore command.
 - `machine` in `config.star` is passed to restic as `--host`, not the OS hostname, so a
-  replacement Mac continues the same snapshot history.
+  replacement machine continues the same snapshot history.
 - Roots and exclusions are user configuration, with layered `.gitignore` and `.resticignore`;
   `.resticignore` can re-include ignored files such as `.env`. Cloud sync is not a backup.
 - A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
@@ -31,7 +31,7 @@ the primary concern. The README lists what works today.
 
 ## Schedule and upkeep
 
-- The daemon runs resident under launchd (`KeepAlive`) and spawns restic and cleanup work as
+- The daemon runs resident under launchd (`KeepAlive`) or systemd (`Restart=always`) and spawns restic and cleanup work as
   child processes, so a stuck upload never stalls scheduling. Measured idle cost: 0.75 MB RSS;
   5.9 MB with one FSEvents watch on all of `~`, the growth path for an incremental walk. A
   launchd timer would not be simpler: it would still need a hang watchdog and a second start path
@@ -39,14 +39,17 @@ the primary concern. The README lists what works today.
 - Work is due by the age of the last complete backup per (set, destination), never by a fixed
   clock; destinations never block one another. Only `every` and `keep` are configurable; prune,
   check and power-gate settings are fixed until a need appears.
-- Conditions are power only. Network conditions (metered, SSID) are not gated, because nothing
+- On Linux `agent print` emits a systemd user unit. `KillMode=mixed` lets the daemon stop
+  workers before systemd kills stragglers. Alerts go to stderr (the journal) and `status`;
+  servers have no battery gate. Linux uses `password_file`, not macOS Keychain.
+- On macOS conditions are power only. Network conditions (metered, SSID) are not gated, because nothing
   verified detects them from a launchd agent.
 - An incomplete backup (unreadable paths) retries on the failure backoff and does not hold forget,
   prune or check: an unreadable local file says nothing about the repository.
 - Forget is restricted to this machine and set, always keeps each set's newest snapshot and
   rejects zero retention. Prune still reclaims repository-wide unreferenced data, so it contends
   with other machines sharing the repository.
-- tend clears only provably dead restic locks of its own Mac, never foreign ones.
+- tend clears only provably dead restic locks of its own machine, never foreign ones.
 - On repository damage tend alerts, stops forget and prune for that destination and keeps backing
   up; repair is the user's. `damaged` records which verifier found it (check, drill) and clears
   only when each of them passes again (`tend check <dest>` runs both at once): a check reads no
@@ -104,9 +107,15 @@ root may hold it.
 - Consent is the rule's mode: rules start in `suggest`, the user reviews
   `tend clean --dry-run --rule <name>` and switches to `delete`. An edited delete rule acts at the
   next pass without further approval; a widened selector acts before the user sees its findings.
+- Opening the source parent refuses symlinks in every component (`O_NOFOLLOW_ANY` on macOS,
+  `openat2` with `RESOLVE_NO_SYMLINKS` on Linux). No fallback to a last-component-only check.
+  Linux removal also refuses nested bind mounts, even on the same device. A failed or empty
+  `lsof` listing blocks cleanup. User services cannot see every other user's open files: only
+  enable deletion for private trees whose processes are visible to the service.
 - The quarantine sits in the state directory, so no backup set or rule may be rooted at the whole
   home folder. If that need appears, move it to `/Users/Shared/.tend-<uid>/`.
-- The low-disk idle drop (14 to 3 days) lives in `std_idle`, not the engine; the engine's 24 h idle
+- Below 50 GiB free on the home filesystem, the daemon triggers early cleanup and sets
+  `ctx.low_disk`. The idle drop (7 to 2 days) lives in `std_idle`, not the engine; the engine's 24 h idle
   guard applies to every rule.
 - A tool's own store (pnpm store, uv cache, simulator runtimes) is pruned by the tool: a top-level
   `command(name, argv, due, ...)`, not part of any rule. The declaration is the user's trust
@@ -124,10 +133,10 @@ root may hold it.
   back is not a failure.
 - `argv[0]` resolves to an absolute path on tend's `PATH` when the config loads; one that does not
   resolve is a `check-config` error but only a failed run at run time, because the daemon's `PATH`
-  (restic's directory plus system directories) may lack a tool the shell has, and that must not
+  (set by its service) may lack a tool the shell has, and that must not
   stop backups; a relative path resolves nowhere and is a config error. No shell; `cwd` is
-  `$TMPDIR/tend-command-<pid>` (per-user under launchd), empty at the start and removed after
-  the run (macOS's temp cleanup takes a killed run's): `/` is read-only on macOS and tools such as pnpm write
+  a private, randomly named `tend-command-*` directory under the system temp root, empty at the start and removed after
+  the run (a killed run may leave it behind): `/` is read-only on macOS and tools such as pnpm write
   temp files in `cwd`, while npm and pnpm look upward from `cwd` for a project, and home holds
   one when it has a `package.json`; only `PATH` and `HOME`; its own process group killed at
   the timeout (10 min default), once the command exits (a helper it left running goes too) and
@@ -142,7 +151,7 @@ root may hold it.
 
 One `config.star` holds destinations, sets, schedules and rules, with optional `load()` files and
 secret references, never secret values (Keychain items or rclone-managed credentials, resolved at
-runtime). nix-darwin installs the binary and LaunchAgent and places the config under
+runtime). On macOS, nix-darwin installs the binary and LaunchAgent and places the config under
 `~/.config/tend/`; activation runs `tend check-config`, where secret problems are warnings so a
 locked keychain cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and
 each rebuild restarts the daemon (`launchctl kickstart -k`).

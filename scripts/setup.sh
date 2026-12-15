@@ -21,6 +21,8 @@ require cargo 'Install stable Rust with rustup (https://rustup.rs/).'
 require just 'Install Just (https://just.systems/).'
 require restic 'Install restic 0.19.1 or later (brew install restic, or nix).'
 require git 'Install git.'
+require lsof 'Install lsof.'
+require ps 'Install procps on Linux.'
 if [ "$missing" -ne 0 ]; then
     printf 'Install the missing tools and rerun just setup.\n' >&2
     exit 1

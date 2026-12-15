@@ -1,7 +1,7 @@
 //! Running one declared command.
 //!
 //! A command runs with its declared argv (`argv[0]` resolved when the config loaded), no shell,
-//! in `cwd` (an empty directory of tend's under the per-user temp directory: `/` is read-only on
+//! in `cwd` (an empty directory of tend's under the temp directory: `/` is read-only on
 //! macOS, and tools such as npm and pnpm look upward from it for a project, which home holds), an
 //! environment of only `PATH` and `HOME`, stdin closed, in its own process group,
 //! which is killed when the command times out, once it exits, and when tend is told to stop.

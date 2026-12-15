@@ -14,8 +14,10 @@ concurrency:
 
 jobs:
   ci:
-    # tend is macOS-only: the tests run real restic and git, and fake pmset and osascript.
-    runs-on: macos-latest
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -26,5 +28,18 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
-      - run: brew install restic
+      - if: runner.os == 'macOS'
+        run: brew install restic
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lsof
+          cd "$RUNNER_TEMP"
+          base=https://github.com/restic/restic/releases/download/v0.19.1
+          file=restic_0.19.1_linux_amd64.bz2
+          curl -fsSLO "$base/$file"
+          echo "f415415624dcc452f2a02b8c33641791a8c6d6d3b65bbb3543fcf9a25151585c  $file" | sha256sum --check
+          bunzip2 -c "$file" > restic
+          chmod +x restic
+          sudo install restic /usr/local/bin/restic
       - run: just ci

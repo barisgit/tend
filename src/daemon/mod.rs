@@ -1,4 +1,4 @@
-//! `tend daemon`: the resident scheduler launchd keeps alive.
+//! `tend daemon`: the resident scheduler launchd or systemd keeps alive.
 //!
 //! Each pass re-reads config.star and state, decides per destination what is due (by the
 //! age of each destination's last success) and starts one worker process per destination
@@ -7,9 +7,10 @@
 //! workers and never waiting for them (`schedule::cleanup_due`). Passes run every `poll`, at once on wake from sleep and when free disk space
 //! drops below the low-disk level; triggers that arrive together coalesce into one pass. The
 //! watchdog ([`children`]) kills workers whose restic progress stalls. Alerts are delivered as
-//! macOS notifications, at most daily per condition.
+//! log entries and, on macOS, notifications, at most daily per condition.
 
 mod children;
+#[cfg(target_os = "macos")]
 mod log_rotation;
 mod notify;
 mod orphans;
@@ -155,6 +156,7 @@ impl Daemon<'_> {
     /// One scheduling pass; problems are logged and alerted, never fatal (launchd would only
     /// restart into the same problem).
     fn pass(&mut self) {
+        #[cfg(target_os = "macos")]
         match log_rotation::rotate(&self.locations.log_file, log_rotation::ROTATE_AT) {
             Ok(true) => log("rotated the log: the previous one is tend.log.1"),
             Ok(false) => {}

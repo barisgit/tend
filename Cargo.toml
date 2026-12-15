@@ -1,7 +1,7 @@
 [package]
 # crates.io has another crate named `tend`; the command stays `tend`.
 name = "tend-backup"
-description = "Personal macOS backups (restic), rebuildable-clutter cleanup and repository upkeep"
+description = "Personal Linux and macOS backups (restic), rebuildable-clutter cleanup and repository upkeep"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
@@ -46,8 +46,7 @@ rustix = { version = "1", features = ["process", "system", "fs", "stdio", "time"
 # entries may differ in Unicode normalisation, and a tracked file must never be missed.
 unicode-normalization = "0.1.26"
 
-[dev-dependencies]
-# Scratch fixture trees and restic repositories in tests.
+# Private, unique command directories even on a shared /tmp; test sandboxes.
 tempfile = "3"
 
 [lints.rust]

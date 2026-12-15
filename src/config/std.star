@@ -33,17 +33,17 @@ std_artifacts = [
     ),
 ]
 
-# The standard idle threshold, for `rule(evaluate = std_idle)`: a candidate untouched for 14
-# days, or 3 days while free space is below 20 GiB. The engine's own 24 h idle guard (G4)
+# The standard idle threshold, for `rule(evaluate = std_idle)`: a candidate untouched for 7
+# days, or 2 days while free space is below 50 GiB. The engine's own 24 h idle guard (G4)
 # applies either way.
 def std_idle(entries, ctx):
-    days = 3 if ctx.low_disk else 14
+    days = 2 if ctx.low_disk else 7
     return [finding(e, why = "idle %d d" % e.idle_days) for e in entries if e.idle_days >= days]
 
 # The standard cadence, for `command(due = std_every("7d"))`: due when the command never ran,
 # when its last run failed (the engine still backs off after failures: 15 min, 1 h, then 6 h),
 # or once `period` has passed since its last run. With low_disk = True also once per low-disk
-# episode: when free space is below 20 GiB and the last run was not.
+# episode: when free space is below 50 GiB and the last run was not.
 def std_every(period, low_disk = False):
     wait = seconds(period)
 

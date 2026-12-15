@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::fixture::{Sandbox, backdate, cargo_project, describe, git, write};
+use crate::fixture::{Sandbox, backdate, cargo_project, describe, git, which, write};
 
 fn ledger(sandbox: &Sandbox) -> Vec<Value> {
     sandbox
@@ -144,7 +144,8 @@ fn a_candidate_opened_after_the_rename_is_put_back() {
     sandbox.fake_tool(
         "lsof",
         &format!(
-            "/usr/sbin/lsof \"$@\"\nfor d in {}/*; do [ -e \"$d\" ] && printf 'p1\\nf3\\nn%s/debug/app\\n' \"$d\"; done\nexit 0",
+            "'{}' \"$@\"\nfor d in {}/*; do [ -e \"$d\" ] && printf 'p1\\nf3\\nn%s/debug/app\\n' \"$d\"; done\nexit 0",
+            which("lsof").display(),
             fs::canonicalize(&quarantine).unwrap().display()
         ),
     );
@@ -381,4 +382,90 @@ fn check_config_rejects_a_set_root_holding_the_quarantine() {
         .map(|d| d["code"].as_str().unwrap())
         .collect();
     assert!(codes.contains(&"root-holds-quarantine"), "{check:#}");
+}
+
+#[test]
+fn server_config_plans_signed_targets_without_a_repository_or_restic() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.path("home/code/example");
+    cargo_project(&project, true);
+    backdate(&project.join("target"));
+    let custom = sandbox.path("home/work/units-engineering-target");
+    fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    fs::rename(project.join("target"), &custom).unwrap();
+    cargo_project(&project, true);
+    backdate(&project.join("target"));
+    write(
+        &sandbox.path("config.star"),
+        include_str!("../../examples/server.star"),
+    );
+    sandbox.fake_tool("restic", "exit 1");
+    for args in [vec!["check-config"], vec!["clean", "--dry-run", "--all"]] {
+        let output = sandbox
+            .command(&args)
+            .env("HOME", sandbox.path("home"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+        if args[0] == "clean" {
+            let text = String::from_utf8_lossy(&output.stdout);
+            for path in ["code/example/target", "work/units-engineering-target"] {
+                assert!(text.contains(path), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_partial_open_file_listing_cannot_authorize_deletion() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.path("work");
+    cargo_project(&work.join("p"), true);
+    backdate(&work.join("p/target"));
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        work.display()
+    ));
+    sandbox.fake_tool("lsof", "printf 'p1\\nf3\\nn/other\\n'; exit 1");
+    let report = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(verdicts(&report, &work)["p"], "blocked:G3", "{report:#}");
+    assert!(work.join("p/target").exists());
+}
+
+#[test]
+fn std_idle_selects_a_week_normally_and_two_days_under_pressure() {
+    use std::io::Write as _;
+    let sandbox = Sandbox::new();
+    sandbox.config("load(\"std.star\", \"std_idle\", \"std_artifacts\")\n\
+        rule(name = \"builds\", scan = artifacts(roots = [\"~/code\"], table = std_artifacts), evaluate = std_idle)\n");
+    for (low_disk, days) in [(false, 7), (true, 2)] {
+        let entry = |age| {
+            serde_json::json!({
+                "path": format!("/p{age}/target"), "name": "target", "artifact": "cargo-target",
+                "project": format!("/p{age}"), "bytes": 1, "idle_days": age, "signature": "CACHEDIR.TAG"
+            })
+        };
+        let request = serde_json::json!({
+            "ctx": {"now": 1_800_000_000, "home": "/home/test", "low_disk": low_disk, "free_bytes": 0},
+            "entries": [entry(days - 1), entry(days)]
+        });
+        let mut child = sandbox
+            .command(&["rule-eval", "builds"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+        let selected: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(selected.len(), 1, "{selected:?}");
+        assert_eq!(selected[0]["path"], format!("/p{days}/target"));
+    }
 }

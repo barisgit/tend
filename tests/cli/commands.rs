@@ -374,12 +374,20 @@ fn a_command_waits_while_an_unless_running_process_lives() {
 }
 
 fn alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid.trim()])
-        .stderr(Stdio::null())
-        .status()
+    // A CI subreaper can retain an exited grandchild as a zombie. `kill -0` still
+    // succeeds for that PID even though the helper can no longer run.
+    let output = Command::new("ps")
+        .args(["-A", "-o", "pid=,stat="])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    String::from_utf8(output.stdout)
         .unwrap()
-        .success()
+        .lines()
+        .any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next() == Some(pid.trim()) && !fields.next().unwrap().starts_with('Z')
+        })
 }
 
 /// A helper the tool leaves running goes with it.

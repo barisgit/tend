@@ -17,20 +17,8 @@ use crate::restic::{self, Repository};
 /// Returns the errors and warnings the environment adds to a valid config.
 pub fn check(config: &Config, locations: &Locations) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    match restic::version() {
-        Err(e) => diagnostics.push(
-            Diagnostic::error(Code::ResticMissing, format!("cannot run restic: {e}"))
-                .hint("install restic 0.19.1 or later"),
-        ),
-        Ok(version) if version < restic::MIN_VERSION => diagnostics.push(Diagnostic::error(
-            Code::ResticTooOld,
-            format!(
-                "restic {} is older than the required {}",
-                restic::format_version(version),
-                restic::format_version(restic::MIN_VERSION)
-            ),
-        )),
-        Ok(_) => {}
+    if !config.destinations.is_empty() {
+        check_restic(&mut diagnostics);
     }
     for command in &config.commands {
         if let Err(why) = &command.program {
@@ -125,5 +113,23 @@ fn secret_hint(password: &Password) -> String {
             "write the repository password to {}",
             Path::new(path).display()
         ),
+    }
+}
+
+fn check_restic(diagnostics: &mut Vec<Diagnostic>) {
+    match restic::version() {
+        Err(e) => diagnostics.push(
+            Diagnostic::error(Code::ResticMissing, format!("cannot run restic: {e}"))
+                .hint("install restic 0.19.1 or later"),
+        ),
+        Ok(version) if version < restic::MIN_VERSION => diagnostics.push(Diagnostic::error(
+            Code::ResticTooOld,
+            format!(
+                "restic {} is older than the required {}",
+                restic::format_version(version),
+                restic::format_version(restic::MIN_VERSION)
+            ),
+        )),
+        Ok(_) => {}
     }
 }

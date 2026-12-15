@@ -209,14 +209,12 @@ fn execute(
     quarantine: &Quarantine,
     progress: &mut dyn FnMut(),
 ) -> Ran {
-    // Per process: tends with different state directories share the temp directory.
-    let cwd = std::env::temp_dir().join(format!("tend-command-{}", std::process::id()));
-    let outcome = match Scratch::new(cwd.clone()) {
+    let outcome = match Scratch::command() {
         Ok(cwd) => runner::execute(declared, cwd.path(), &locations.home, progress),
         Err(e) => runner::Outcome {
             result: RunResult::Failed,
             exit: None,
-            detail: Some(format!("cannot prepare {}: {e}", cwd.display())),
+            detail: Some(format!("cannot prepare command directory: {e}")),
         },
     };
     let after = disk::free_bytes(&locations.home);

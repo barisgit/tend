@@ -163,8 +163,11 @@ impl OpenFiles {
             .args(["-nP", "-w", "-F", "fn"])
             .output()
             .map_err(|e| format!("cannot run lsof: {e}"))?;
-        if output.stdout.is_empty() {
-            return Err(format!("lsof listed nothing ({})", output.status));
+        if !output.status.success() || output.stdout.is_empty() {
+            return Err(format!(
+                "lsof listing unavailable or incomplete ({})",
+                output.status
+            ));
         }
         let mut open = Self {
             files: Vec::new(),

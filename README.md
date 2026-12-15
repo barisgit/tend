@@ -1,8 +1,8 @@
 # tend
 
-tend is a personal macOS tool, with server support planned later, for restic backups, cleanup of rebuildable clutter, and scheduled repository upkeep.
+tend is a macOS and Linux server tool for restic backups, cleanup of rebuildable clutter, and scheduled repository upkeep.
 
-Status: third slice. Foreground and scheduled backups, repository upkeep (forget, prune,
+Foreground and scheduled backups, repository upkeep (forget, prune,
 rotating check, restore drill), alerts, status and cleanup work: rules in `mode = "delete"` remove their
 would-delete findings and due delete-mode commands prune tools' own stores, by hand or hourly
 from the daemon. Design and its reasons:
@@ -15,8 +15,8 @@ from the daemon. Design and its reasons:
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
 | `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, next run and failures; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
-| `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd runs it |
-| `tend agent print [--program PATH]` | Prints the LaunchAgent plist; installs nothing |
+| `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd or systemd runs it |
+| `tend agent print [--program PATH]` | Prints a systemd user unit on Linux or a LaunchAgent plist on macOS; installs nothing |
 | `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules and runs the due `mode = "delete"` commands; `--rule` plans that rule alone, without commands; `--dry-run` stops after the plan. Exit 1 when a rule failed, a removal did not finish or a command or its `due` failed, 75 when another cleanup runs |
 
 Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
@@ -26,13 +26,15 @@ on stdout. When another tend process holds the destination or the cleanup, `back
 
 ## Install
 
-macOS with restic 0.19.1 or later on `PATH`:
+Use Git, `lsof` and `ps` (procps on Linux). Backups also need restic 0.19.1 or later.
+Linux artifact deletion requires kernel 5.6+ with `openat2` available. Install from this checkout for
+Linux or scheduled commands; the published 0.1.0 predates both.
 
 ```sh
-cargo install --locked tend-backup --root ~/.local   # ~/.local/bin/tend
+cargo install --locked --path . --root ~/.local   # ~/.local/bin/tend
 ```
 
-The launchd agent below expects that path; rerun the command to upgrade. Keep an offline copy of
+The service below expects that path; rerun the command to upgrade. Keep an offline copy of
 each repository password: tend cannot recover a lost Keychain item or password file, and without
 it restic cannot open the repository.
 
@@ -115,10 +117,9 @@ low-disk episode; `seconds("7d")` converts a period for your own function. A `du
 is that command's error, shown in the plan and `tend status`; it does not stop the config
 loading. Whatever `due` says, a failed or timed-out run backs off (15 min, 1 h, then 6 h).
 `argv[0]` resolves to
-an absolute path on tend's `PATH` (`check-config` fails when it does not; the daemon's `PATH` is
-restic's directory plus system directories, so write an absolute or `~/` path for tools
-elsewhere). The command runs with no shell, in an empty directory of tend's
-(`$TMPDIR/tend-command-<pid>`, removed after the run), with only `PATH` and `HOME`; anything it
+an absolute path on tend's `PATH` (`check-config` fails when it does not; the service may have a narrower
+`PATH` than your shell, so use an absolute or `~/` path for tools outside it). The command runs with no shell, in an empty directory of tend's
+(a private `tend-command-*` temp directory, removed after the run), with only `PATH` and `HOME`; anything it
 started is killed when it exits, and the whole command after `timeout` (default `"10m"`) or when
 tend is stopped.
 
@@ -148,7 +149,7 @@ and never wait for each other.
 | Drill | Weekly, after the check: per set, 30 random backed-up files unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
 | Cleanup | Hourly, and early (at most every 10 min) when free space drops below 20 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 14 to 3 idle days (G4's 24 h stays) and the power hold does not apply |
-| Hold | On battery below 30 %, new work waits |
+| Hold | On macOS, on battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume
 drops below 20 GiB. A worker whose restic progress (files and bytes for a backup, progress lines
@@ -157,7 +158,7 @@ upload keeps moving and is never killed. A check that loses the network mid-read
 failure, not damage. Workers a daemon killed outright left running are stopped by the next
 daemon at start.
 
-Alerts arrive as macOS notifications, at most once a day per condition, and `tend status` lists
+Alerts go to the Linux journal or macOS notifications, at most once a day per condition, and `tend status` lists
 the same conditions under "needs you":
 
 | Alert | Raised when |
@@ -179,6 +180,37 @@ tend status                  # from a second shell: next backup, forget/prune/ch
 ```
 
 Remove `/tmp/tend-try` when done.
+
+### Linux server: preview first
+
+[examples/server.star](examples/server.star) scans `~/code` and `~/work` in **suggest** mode.
+It selects builds idle for 14 days, 7 below 75 GiB free, or 3 below 50 GiB. Those are example
+policy thresholds, not changes to the daemon's 20 GiB trigger. Review the roots and machine name.
+No backup destination is required. With no sets, no path has backup coverage protection.
+
+```sh
+~/.local/bin/tend --config examples/server.star check-config
+~/.local/bin/tend --config examples/server.star clean --dry-run --all
+```
+
+Run as the owner of the builds, not root. `lsof` can only see accessible processes; don't enable
+deletes on trees shared across users or mount namespaces. Keep state and cleanup on the same
+filesystem. For backups use `password_file` (mode 0600, outside the backed-up roots), not Keychain.
+
+To schedule, save the reviewed config as `~/.config/tend/config.star` first. The service uses
+that default config, not the preview's `--config`. Check its `PATH` for any custom tools.
+
+```sh
+mkdir -p ~/.config/systemd/user
+~/.local/bin/tend agent print > ~/.config/systemd/user/tend.service
+systemctl --user daemon-reload
+systemctl --user enable --now tend.service
+journalctl --user -u tend.service -f
+```
+
+For unattended operation after logout, check `loginctl show-user "$USER" -p Linger`;
+ask the administrator to enable lingering if needed. After upgrading the binary, run
+`systemctl --user restart tend.service`. To stop and disable it: `systemctl --user disable --now tend.service`.
 
 ### Run it under launchd
 
@@ -202,7 +234,7 @@ launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
 
 ```sh
 just setup   # hook, prerequisites (cargo, just, restic >= 0.19.1, git), crates
-just ci      # formatting, Clippy, quality baseline, tests; GitHub Actions runs it on macOS
+just ci      # formatting, Clippy, quality baseline, tests; GitHub Actions runs it on Linux and macOS
 ```
 
 ## License

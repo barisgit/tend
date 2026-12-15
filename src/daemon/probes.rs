@@ -37,6 +37,10 @@ impl WakeDetector {
 
 /// The power source from `pmset -g batt`; unknown when pmset cannot run.
 pub fn power() -> Power {
+    // Linux support targets headless servers, not battery-powered laptops.
+    if cfg!(target_os = "linux") {
+        return Power::Ac;
+    }
     Command::new("pmset")
         .args(["-g", "batt"])
         .output()

@@ -230,6 +230,10 @@ impl<'a> Validator<'a> {
         decls
             .into_iter()
             .map(|d| {
+                if cfg!(target_os = "linux") && matches!(d.password, Password::Keychain { .. }) {
+                    self.errors.push(Diagnostic::error(Code::InvalidPassword,
+                        format!("destination {}: keychain is macOS-only; use password_file on Linux", d.name)));
+                }
                 if let Password::Keychain { service } = &d.password
                     && (service.is_empty() || service.contains(['\'', '"', '\\']))
                 {

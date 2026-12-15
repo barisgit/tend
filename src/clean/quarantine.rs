@@ -13,6 +13,8 @@
 //! bytes; `detail`, its last output line or why it failed). Commands leave nothing to recover;
 //! their runs are what their `due` sees as `ctx.last_run`, and what failure backoff counts.
 
+mod rename;
+
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -24,10 +26,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use rustix::fs::{
-    AtFlags, CWD, Dev, Dir, FileType, Mode, OFlags, RenameFlags, fstat, openat, renameat_with,
-    statat, unlinkat,
-};
+use rustix::fs::{AtFlags, CWD, Dev, Dir, FileType, Mode, OFlags, fstat, openat, statat, unlinkat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
@@ -213,7 +212,7 @@ impl Quarantine {
         self.append(&id, intent)
             .map_err(|e| format!("cannot write the ledger: {e:#}"))?;
         let held = self.dir.join(&id);
-        if let Err(e) = rename_checked(path, &held) {
+        if let Err(e) = rename::into_quarantine(path, &held) {
             let why = format!("cannot move into the quarantine: {e}");
             let _ = self.append(&id, Event::Failed { why: why.clone() });
             return Err(why);
@@ -236,7 +235,7 @@ impl Quarantine {
                 .map(|file| format!("{} was open", file.display())),
         };
         let (result, freed, detail, event) = if let Some(why) = busy {
-            match rename_noreplace(&moved.held, &moved.path) {
+            match rename::restore(&moved.held, &moved.path) {
                 Ok(()) => (
                     ActionResult::Restored,
                     0,
@@ -466,22 +465,6 @@ fn ends_torn(file: &mut File) -> std::io::Result<bool> {
     Ok(last[0] != b'\n')
 }
 
-/// Renames `from` into the quarantine at `to`, refusing when any component of `from`'s parent
-/// is a symlink (`O_NOFOLLOW_ANY`): the path the checks judged is the one that moves.
-fn rename_checked(from: &Path, to: &Path) -> std::io::Result<()> {
-    let (Some(parent), Some(name)) = (from.parent(), from.file_name()) else {
-        return Err(std::io::Error::other("no parent directory"));
-    };
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW_ANY | OFlags::CLOEXEC;
-    let parent = openat(CWD, parent, flags, Mode::empty())?;
-    renameat_with(&parent, name, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
-}
-
-/// Renames without replacing anything at `to` (`renameatx_np` with `RENAME_EXCL`).
-fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
-}
-
 #[derive(Default)]
 struct Removal {
     freed: u64,
@@ -530,7 +513,22 @@ fn remove_at(dir: BorrowedFd, name: &OsStr, path: &Path, dev: Option<Dev>, remov
         return removal.error(path, &"another filesystem; left in place");
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let child = match openat(dir, name, flags, Mode::empty()) {
+    // A bind mount can share st_dev with its parent. Never descend across it.
+    #[cfg(target_os = "linux")]
+    let opened = if dev.is_some() {
+        rustix::fs::openat2(
+            dir,
+            name,
+            flags,
+            Mode::empty(),
+            rustix::fs::ResolveFlags::NO_XDEV,
+        )
+    } else {
+        openat(dir, name, flags, Mode::empty())
+    };
+    #[cfg(target_os = "macos")]
+    let opened = openat(dir, name, flags, Mode::empty());
+    let child = match opened {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return,
         Err(e) => return removal.error(path, &e),

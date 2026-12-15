@@ -14,6 +14,7 @@ pub struct Locations {
     pub state_dir: PathBuf,
     /// The daemon's log under launchd (the `LaunchAgent`'s stdout and stderr), which the
     /// daemon rotates.
+    #[cfg(target_os = "macos")]
     pub log_file: PathBuf,
 }
 
@@ -30,6 +31,7 @@ impl Locations {
             config.unwrap_or_else(|| xdg("XDG_CONFIG_HOME", ".config").join("tend/config.star"));
         let state_dir = xdg("XDG_STATE_HOME", ".local/state").join("tend");
         Ok(Self {
+            #[cfg(target_os = "macos")]
             log_file: home.join("Library/Logs/tend.log"),
             home,
             config_file,

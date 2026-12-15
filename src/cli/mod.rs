@@ -4,6 +4,7 @@
 //! snapshot but is incomplete; 75 a destination was skipped because another tend process (the
 //! daemon) is working on it; 130 interrupted.
 
+#[cfg_attr(target_os = "linux", path = "systemd.rs")]
 mod agent;
 mod backup;
 mod check;
@@ -193,8 +194,7 @@ enum Command {
     },
     /// Run the scheduler in the foreground until SIGTERM or Ctrl-C.
     ///
-    /// Backups when due, forget, weekly prune and check, alerts. launchd runs it through
-    /// `tend agent print`.
+    /// Backups when due, forget, weekly prune and check, alerts. See `tend agent print` for service setup.
     #[command(
         after_help = "Examples:\n  tend daemon\n  tend daemon --config /tmp/tend-try/config.star"
     )]
@@ -206,7 +206,7 @@ enum Command {
         #[arg(long, hide = true, value_name = "SECONDS", default_value_t = crate::daemon::DEFAULT_STALL.as_secs())]
         stall: u64,
     },
-    /// The `LaunchAgent` that keeps `tend daemon` running.
+    /// The user service that keeps `tend daemon` running.
     #[command(subcommand)]
     Agent(AgentCommand),
     /// Internal: one destination's due work, started by the daemon.
@@ -231,13 +231,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum AgentCommand {
-    /// Print the `LaunchAgent` plist; install it yourself (see README). Installs nothing.
+    /// Print a systemd user unit (Linux) or `LaunchAgent` plist (macOS). Installs nothing.
     #[command(
-        after_help = "Examples:\n  tend agent print\n  tend agent print --program ~/.local/bin/tend > ~/Library/LaunchAgents/tend.daemon.plist"
+        after_help = "Examples:\n  tend agent print\n  tend agent print --program ~/.local/bin/tend"
     )]
     Print {
-        /// The tend binary launchd starts. Keep it at a fixed path: Full Disk Access is
-        /// granted per path.
+        /// Absolute path to the tend binary the service starts.
         #[arg(long, value_name = "PATH", default_value = "~/.local/bin/tend")]
         program: String,
     },

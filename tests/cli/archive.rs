@@ -472,3 +472,26 @@ fn archive_protects_the_password_needed_to_restore() {
     write(&s.path("config.star"), &config);
     assert_eq!(preview(&s)["reason"], "protected tend path");
 }
+
+#[test]
+fn archive_resolves_repository_and_password_from_the_callers_directory() {
+    let s = project();
+    let config = s
+        .read("config.star")
+        .replace(s.path("repo").to_str().unwrap(), "repo")
+        .replace(s.path("password").to_str().unwrap(), "password");
+    write(&s.path("config.star"), &config);
+    for args in [
+        ["init", "dest"],
+        ["archive", "--apply"],
+        ["restore", "code/demo.tend"],
+    ] {
+        let output = s.command(&args).current_dir(s.path("")).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            super::fixture::describe(&output)
+        );
+    }
+    assert_eq!(s.read("code/demo/note"), "preserve me");
+}

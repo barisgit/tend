@@ -46,13 +46,15 @@ impl Restic<'_> {
         exclude: &Path,
         progress: &mut dyn FnMut(),
     ) -> anyhow::Result<String> {
+        let base = std::env::current_dir()?;
+        let exclude = base.join(exclude);
         let (output, _) = self.archive_output(
             || {
-                let mut cmd = self.command();
+                let mut cmd = self.command_from(&base);
                 cmd.current_dir(path)
                     .env("PWD", path)
                     .args(["backup", "--exclude-file"]);
-                cmd.arg(exclude).args([
+                cmd.arg(&exclude).args([
                     "--json",
                     "--force",
                     "--one-file-system",

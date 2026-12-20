@@ -30,6 +30,16 @@ fn field(hash: &mut Hasher, bytes: &[u8]) {
     hash.update(bytes);
 }
 
+fn sorted_paths(dir: &Path, progress: &mut dyn FnMut()) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        paths.push(entry?.path());
+        progress();
+    }
+    paths.sort_unstable();
+    Ok(paths)
+}
+
 /// The preview needs only metadata. On apply hash every selected file, including the Git
 /// database. `omit` holds directories relative to `root`; each must exist. `progress` is
 /// called for every entry and every chunk hashed, never on a timer.
@@ -52,11 +62,7 @@ pub(super) fn measure(
     let mut found = 0;
     let mut pending = vec![(root.to_owned(), false)];
     while let Some((dir, inside)) = pending.pop() {
-        let mut paths = fs::read_dir(dir)?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<Result<Vec<_>, _>>()?;
-        paths.sort_unstable();
-        for path in paths {
+        for path in sorted_paths(&dir, progress)? {
             progress();
             let rel = path.strip_prefix(root)?;
             let meta = path.symlink_metadata()?;
@@ -213,6 +219,9 @@ mod tests {
         }
         let mut ticks = 0;
         measure(temp.path(), false, &BTreeSet::new(), &mut || ticks += 1).unwrap();
-        assert!(ticks >= 60, "{ticks}");
+        assert!(
+            ticks >= 120,
+            "enumeration and metadata for 60 entries: {ticks}"
+        );
     }
 }

@@ -225,7 +225,7 @@ impl<'a> Walker<'a> {
         let mut dir = root.to_path_buf();
         let mut rescue: Option<Reason> = None;
         for component in relative.components() {
-            let entries = read_dir_sorted(&dir).map_err(|_| Chain::Unreadable)?;
+            let entries = read_dir_sorted(&dir, self.progress).map_err(|_| Chain::Unreadable)?;
             (self.progress)();
             let (next, kept_rescue) = self.enter(&dir, &entries, &layers, rescue.as_ref());
             let kept_rescue = kept_rescue.cloned();
@@ -266,7 +266,7 @@ impl<'a> Walker<'a> {
         rescue: Option<&Reason>,
         out: &mut Vec<Excluded>,
     ) -> Visit {
-        let entries = match read_dir_sorted(dir) {
+        let entries = match read_dir_sorted(dir, self.progress) {
             Ok(entries) => entries,
             Err(e) => {
                 self.report
@@ -483,9 +483,16 @@ fn excluded(path: PathBuf, is_dir: bool, bytes: u64, reason: Reason) -> Excluded
     }
 }
 
-fn read_dir_sorted(dir: &Path) -> std::io::Result<Vec<(OsString, FileType)>> {
+fn read_dir_sorted(
+    dir: &Path,
+    progress: &mut dyn FnMut(),
+) -> std::io::Result<Vec<(OsString, FileType)>> {
     let mut entries = fs::read_dir(dir)?
-        .map(|entry| entry.and_then(|e| Ok((e.file_name(), e.file_type()?))))
+        .map(|entry| {
+            let e = entry?;
+            progress();
+            Ok((e.file_name(), e.file_type()?))
+        })
         .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Ok(entries)

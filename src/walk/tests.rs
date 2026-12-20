@@ -366,12 +366,12 @@ fn a_walk_reports_progress_for_every_entry_it_reads_or_measures() {
     assert_eq!(excluded(&full, &root), ["cache"]);
     assert!(full.entries >= 40, "{}", full.entries);
     assert!(
-        ticks >= full.entries + 40,
+        ticks >= 2 * full.entries + 40,
         "{ticks} ticks for {} entries and 40 measured",
         full.entries
     );
     let mut ticks = 0;
     let part = super::walk_under(&set, state, &root.join("src"), &mut || ticks += 1);
     assert!(part.errors.is_empty(), "{:?}", part.errors);
-    assert!(ticks >= 40 && ticks >= part.entries, "{ticks}");
+    assert!(ticks >= 80 && ticks >= 2 * part.entries, "{ticks}");
 }

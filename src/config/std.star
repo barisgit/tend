@@ -1,4 +1,5 @@
-# tend's standard library, embedded in the binary: the artifact table, std_idle and std_every.
+# tend's standard library, embedded in the binary: the artifact table, std_keep, std_idle and
+# std_every.
 #
 # Load from config.star with `load("std.star", "std_artifacts", "std_every")`.
 # A row finds a candidate directory named one of `dirs` whose parent holds every file in
@@ -32,6 +33,10 @@ std_artifacts = [
         signatures = ["pyvenv.cfg"],
     ),
 ]
+
+# Opt-in keep lines for `backup_set(keep = std_keep)`: back up local environment files even
+# where git ignores them. Archive also needs these files in the backup, or it blocks.
+std_keep = [".env", ".env.*"]
 
 # The standard idle threshold, for `rule(evaluate = std_idle)`: a candidate untouched for 7
 # days, or 2 days while free space is below 50 GiB. The engine's own 24 h idle guard (G4)

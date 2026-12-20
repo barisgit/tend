@@ -20,11 +20,11 @@ pub struct BackupRequest<'a> {
 pub struct Progress {
     #[serde(default)]
     pub percent_done: f64,
-    #[serde(default)]
+    #[serde(default, alias = "bytes_restored")]
     pub bytes_done: u64,
     #[serde(default)]
     pub total_bytes: u64,
-    #[serde(default)]
+    #[serde(default, alias = "files_restored")]
     pub files_done: u64,
     #[serde(default)]
     pub total_files: u64,

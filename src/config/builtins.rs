@@ -127,17 +127,22 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
     }
 
     /// Declares a backup set: roots walked with one filter, backed up to each destination.
+    /// `exclude` lines only drop paths; `keep` lines only keep paths git ignores.
     fn backup_set(
         #[starlark(require = named)] name: &str,
         #[starlark(require = named)] roots: UnpackList<String>,
         #[starlark(require = named)] to: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] keep: UnpackList<String>,
+        #[starlark(require = named)] archive_after: Option<&str>,
         eval: &mut Evaluator,
     ) -> anyhow::Result<String> {
         store(eval, "backup_set")?.sets.borrow_mut().push(SetDecl {
             name: name.to_owned(),
             roots: roots.items,
             exclude: exclude.items,
+            keep: keep.items,
+            archive_after: archive_after.map(str::to_owned),
             to: to.items,
         });
         Ok(name.to_owned())

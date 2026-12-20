@@ -28,6 +28,19 @@ use crate::upkeep;
 /// Progress events are sent at most this often; the watchdog needs only whether they move.
 const EVENT_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Only supervised archive runs share stdout with the watchdog. A silent restic call
+/// remains subject to the same stall deadline as any other worker activity.
+pub fn archive_progress() -> impl FnMut() {
+    let supervised = std::env::var_os(super::children::ARCHIVE_ENV).as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    let mut reporter = Reporter::default();
+    move || {
+        if supervised {
+            reporter.tick();
+        }
+    }
+}
+
 /// Runs what is due for `destination`. `stop` is set when the daemon asks the worker to end
 /// (SIGTERM): restic received the same signal, so the current task ends as interrupted.
 pub fn run(

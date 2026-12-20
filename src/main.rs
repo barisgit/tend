@@ -2,6 +2,7 @@
 //!
 //! Composition root: parses the command line and hands it to the CLI layer.
 
+mod archive;
 mod backup;
 mod clean;
 mod cli;

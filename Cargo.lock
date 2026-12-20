@@ -1764,6 +1764,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "blake3",
  "clap",
  "ignore",
  "jiff",

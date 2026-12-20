@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 # Every dependency names the need it serves.
 [dependencies]
+# Compare every archived file and Git object with verified restore copies before eviction.
+blake3 = "1"
 # CLI parsing and help generated from one definition per command.
 clap = { version = "4.6", features = ["derive"] }
 # Colour in human output and help: styles, and streams that drop them for pipes, NO_COLOR and

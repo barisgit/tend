@@ -1,7 +1,8 @@
 //! The filter for one directory: set `exclude`, layered `.resticignore` and `.gitignore`.
 //!
 //! Precedence, highest first: tend's state directory, the set's `exclude` lines (drop only),
-//! `.resticignore` files deepest first (a `!` line keeps a path git ignores), then the current
+//! `.resticignore` files deepest first (a `!` line keeps a path git ignores), the set's `keep`
+//! lines (keep only, like `!` lines of a `.resticignore` at the root), then the current
 //! repository's `.gitignore` files deepest first and its `info/exclude`. `.gitignore` layering
 //! restarts at each nested repository, as git treats it as a boundary; `.resticignore` lines
 //! are statements about backup and carry across.
@@ -31,6 +32,7 @@ pub(super) enum Decision {
 #[derive(Clone)]
 pub(super) struct Layers {
     exclude: Rc<Gitignore>,
+    keep: Rc<Gitignore>,
     resticignore: Vec<Rc<Gitignore>>,
     gitignore: Vec<Rc<Gitignore>>,
     info_exclude: Option<Rc<Gitignore>>,
@@ -43,21 +45,33 @@ pub(super) struct Layers {
 }
 
 impl Layers {
-    /// Layers for a root: only the set's `exclude` lines, anchored at the root.
-    pub fn root(root: &Path, exclude_lines: &[String]) -> (Self, Vec<String>) {
-        let mut builder = GitignoreBuilder::new(root);
+    /// Layers for a root: only the set's `exclude` and `keep` lines, anchored at the root.
+    pub fn root(
+        root: &Path,
+        exclude_lines: &[String],
+        keep_lines: &[String],
+    ) -> (Self, Vec<String>) {
         let mut errors = Vec::new();
-        for line in exclude_lines {
-            if let Err(e) = builder.add_line(None, line) {
-                errors.push(format!("exclude line {line:?}: {e}"));
+        let mut build = |what: &str, lines: &mut dyn Iterator<Item = String>| {
+            let mut builder = GitignoreBuilder::new(root);
+            for line in lines {
+                if let Err(e) = builder.add_line(None, &line) {
+                    errors.push(format!("{what} line {line:?}: {e}"));
+                }
             }
-        }
-        let exclude = builder.build().unwrap_or_else(|e| {
-            errors.push(format!("exclude lines: {e}"));
-            Gitignore::empty()
-        });
+            builder.build().unwrap_or_else(|e| {
+                errors.push(format!("{what} lines: {e}"));
+                Gitignore::empty()
+            })
+        };
+        let exclude = build("exclude", &mut exclude_lines.iter().cloned());
+        let keep = build(
+            "keep",
+            &mut keep_lines.iter().map(|line| format!("!{line}")),
+        );
         let layers = Self {
             exclude: Rc::new(exclude),
+            keep: Rc::new(keep),
             resticignore: Vec::new(),
             gitignore: Vec::new(),
             info_exclude: None,
@@ -128,6 +142,9 @@ impl Layers {
             if let Match::Whitelist(_) = file.matched(path, is_dir) {
                 return Decision::Keep;
             }
+        }
+        if let Match::Whitelist(_) = self.keep.matched(path, is_dir) {
+            return Decision::Keep;
         }
         let git_files = self.gitignore.iter().rev().chain(&self.info_exclude);
         for file in git_files {

@@ -3,7 +3,7 @@
 #
 # Paths may start with ~/. Roots must exist. Nothing here is a product default.
 
-load("std.star", "std_artifacts", "std_every", "std_idle")
+load("std.star", "std_artifacts", "std_every", "std_idle", "std_keep")
 
 # Passed to restic as --host, so a replacement Mac continues the same history.
 machine = "mbp"
@@ -22,11 +22,15 @@ scratch = destination(
 )
 
 # Roots are walked with layered .gitignore and .resticignore; `exclude` lines (gitignore
-# syntax, relative to each root) can only drop paths.
+# syntax, relative to each root) can only drop paths. `keep` lines only keep what git ignores,
+# in every repository of the set (std_keep: .env and .env.*); opt-in.
 backup_set(
     name = "project",
+    # Opt-in only for roots ABOVE repositories. This authorizes daily checkout removal.
+    # archive_after = "60d",
     roots = ["~/Programming_local/Projects/kiq"],
     exclude = [".DS_Store"],
+    keep = std_keep,
     to = [scratch],
 )
 

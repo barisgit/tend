@@ -4,11 +4,13 @@
 //! age of each destination's last success) and starts one worker process per destination
 //! with due work, so destinations never wait for each other and a stuck upload never stalls
 //! scheduling. A cleanup worker runs hourly and at once on low disk, beside the destinations'
-//! workers and never waiting for them (`schedule::cleanup_due`). Passes run every `poll`, at once on wake from sleep and when free disk space
+//! workers (`schedule::cleanup_due`). An opted-in daily archive gets an exclusive slot after
+//! due backups drain, before another cleanup can start. Passes run every `poll`, at once on wake from sleep and when free disk space
 //! drops below the low-disk level; triggers that arrive together coalesce into one pass. The
 //! watchdog ([`children`]) kills workers whose restic progress stalls. Alerts are delivered as
 //! log entries and, on macOS, notifications, at most daily per condition.
 
+mod archive;
 mod children;
 #[cfg(target_os = "macos")]
 mod log_rotation;
@@ -22,7 +24,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::bail;
 use jiff::Timestamp;
@@ -35,8 +37,9 @@ use crate::schedule::{self, Alert, CleanTrigger, DestinationRecords, Task};
 use crate::state::{DaemonRecord, Lock, LockError, StateDir};
 use crate::upkeep;
 pub use children::STOP_GRACE;
-use children::{CLEANUP, Children};
+use children::{ARCHIVE, CLEANUP, Children};
 use probes::WakeDetector;
+pub use worker::archive_progress;
 
 /// Default time between passes.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(60);
@@ -98,6 +101,8 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         children: Children::new(options.stall),
         waiting: false,
         cleanup_spawned: None,
+        draining: false,
+        killed_archive: None,
     };
     log(&format!(
         "daemon started (pid {}, config {}, pass every {}s)",
@@ -127,6 +132,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
             low_disk = low;
         }
         daemon.record_hung(&mut ended, options.stall);
+        daemon.record_killed_archive();
         if Instant::now() >= next_pass {
             daemon.pass();
             next_pass = Instant::now() + options.poll;
@@ -136,6 +142,9 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
     log("stopping: asking workers to end");
     daemon.children.stop_all();
     daemon.record_workers();
+    if daemon.record_killed_archive() {
+        log("archive: the killed worker's failure is not recorded: cleanup is still locked");
+    }
     log("daemon stopped");
     Ok(ExitCode::SUCCESS)
 }
@@ -150,6 +159,10 @@ struct Daemon<'a> {
     waiting: bool,
     /// When this daemon last started a cleanup worker.
     cleanup_spawned: Option<Timestamp>,
+    /// A due archive is waiting for the current batch of workers to finish.
+    draining: bool,
+    /// When the watchdog killed the archive worker whose failure is not yet recorded.
+    killed_archive: Option<SystemTime>,
 }
 
 impl Daemon<'_> {
@@ -168,6 +181,12 @@ impl Daemon<'_> {
             Ok(config) => {
                 self.record.blocked = None;
                 let mut alerts = self.schedule(&config, now);
+                self.archive(&config, now);
+                match self.state.archive_error(config.archiving_enabled()) {
+                    Ok(Some(message)) => alerts.push(Alert::archive_error(&message)),
+                    Ok(None) => (),
+                    Err(e) => log(&format!("cannot read archive status: {e:#}")),
+                }
                 alerts.extend(self.clean(&config, now, disk::is_low(free)));
                 (alerts, true)
             }
@@ -215,7 +234,7 @@ impl Daemon<'_> {
             .filter(|r| !schedule::plan(r.destination, &r.pairs, &r.upkeep, now).is_empty())
             .map(|r| r.destination.name.as_str())
             .collect();
-        if !due.is_empty() {
+        if !due.is_empty() && !self.draining && !self.children.is_running(ARCHIVE) {
             let power = probes::power();
             let allowed = power.allows_work();
             if allowed == self.waiting {
@@ -244,6 +263,36 @@ impl Daemon<'_> {
         schedule::alerts(&records, now)
     }
 
+    fn archive(&mut self, config: &Config, now: Timestamp) {
+        if self.children.is_running(ARCHIVE) {
+            return;
+        }
+        let slot = archive::reserve(
+            &self.locations.state_dir,
+            now,
+            config.archiving_enabled(),
+            || probes::power().allows_work(),
+            self.children.busy(),
+        );
+        self.draining = matches!(slot, Ok(archive::Slot::Drain));
+        match slot {
+            Ok(archive::Slot::Start) => {
+                let args = [
+                    OsStr::new("--config"),
+                    self.locations.config_file.as_os_str(),
+                    OsStr::new("archive"),
+                    OsStr::new("--apply"),
+                ];
+                match self.children.spawn(ARCHIVE, &args) {
+                    Ok(()) => log("archive: worker started"),
+                    Err(e) => log(&format!("archive: {e:#}")),
+                }
+            }
+            Err(e) => log(&format!("cannot reserve the daily archive: {e:#}")),
+            Ok(archive::Slot::Free | archive::Slot::Drain) => {}
+        }
+    }
+
     /// Starts the cleanup worker when a pass is due and returns the alerts cleanup raises.
     /// The power gate holds it except under low disk.
     fn clean(&mut self, config: &Config, now: Timestamp, low_disk: bool) -> Vec<Alert> {
@@ -254,9 +303,12 @@ impl Daemon<'_> {
                 return Vec::new();
             }
         };
-        let due = (config.cleans() && !self.children.is_running(CLEANUP))
-            .then(|| schedule::cleanup_due(last.as_ref(), self.cleanup_spawned, low_disk, now))
-            .flatten();
+        let due = (config.cleans()
+            && !self.draining
+            && !self.children.is_running(ARCHIVE)
+            && !self.children.is_running(CLEANUP))
+        .then(|| schedule::cleanup_due(last.as_ref(), self.cleanup_spawned, low_disk, now))
+        .flatten();
         if let Some(trigger) = due
             && (trigger == CleanTrigger::LowDisk || probes::power().allows_work())
         {
@@ -289,8 +341,20 @@ impl Daemon<'_> {
     }
 
     /// Records the task of each worker the watchdog killed, under that destination's lock.
-    fn record_hung(&self, ended: &mut [children::Ended], stall: Duration) {
+    /// A killed archive worker's failure waits for the cleanup lock.
+    fn record_hung(&mut self, ended: &mut [children::Ended], stall: Duration) {
         for end in ended {
+            if end.destination == ARCHIVE {
+                if let Some(at) = end.killed {
+                    self.killed_archive = Some(at);
+                    if self.record_killed_archive() {
+                        log(
+                            "archive: cleanup is locked; the killed worker's failure is recorded once it is free",
+                        );
+                    }
+                }
+                continue;
+            }
             let Some((task, started)) = end.hung.take() else {
                 continue;
             };
@@ -312,5 +376,23 @@ impl Daemon<'_> {
                 ));
             }
         }
+    }
+
+    /// Records a killed archive worker's failure when the cleanup lock is free, unless a newer
+    /// pass recorded its result first. Returns whether it is still waiting for the lock.
+    fn record_killed_archive(&mut self) -> bool {
+        let Some(at) = self.killed_archive else {
+            return false;
+        };
+        match archive::record_killed(self.state, at) {
+            Ok(archive::Killed::Busy) => return true,
+            Ok(archive::Killed::Recorded) => {}
+            Ok(archive::Killed::Superseded) => {
+                log("archive: a newer pass recorded its result over the killed worker's failure");
+            }
+            Err(e) => log(&format!("cannot record archive failure: {e:#}")),
+        }
+        self.killed_archive = None;
+        false
     }
 }

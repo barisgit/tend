@@ -6,6 +6,7 @@
 //! exact exclude file. A command that finds the repository locked clears only provably
 //! dead locks of this Mac's own restic processes, then runs once more.
 
+mod archive;
 mod backup;
 mod drill;
 mod locks;
@@ -25,6 +26,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::config::{Destination, Password};
 use crate::locations::Locations;
 
+pub use archive::InvalidArchive;
 pub use backup::{BackupRequest, BackupRun, Progress, Summary};
 pub use drill::{Halt, SnapshotFile};
 pub use maintain::{CHECK_BUCKETS, CheckResult, TaskResult};
@@ -57,7 +59,9 @@ pub enum Repository {
 impl Repository {
     /// A repository string without a backend prefix (`sftp:`, `rclone:`, ...) is a local path.
     pub fn parse(repo: &str, locations: &Locations) -> Self {
-        if repo.starts_with('/') || repo.starts_with('~') {
+        if let Some(path) = repo.strip_prefix("local:") {
+            Self::Local(PathBuf::from(path))
+        } else if repo.starts_with(['/', '~']) || !repo.contains(':') {
             Self::Local(locations.expand(repo))
         } else {
             Self::Remote
@@ -116,13 +120,23 @@ impl<'a> Restic<'a> {
     }
 
     fn command(&self) -> Command {
+        self.command_from(std::path::Path::new(""))
+    }
+
+    /// Anchor local paths before an archive changes the child's working directory.
+    fn command_from(&self, base: &std::path::Path) -> Command {
         let mut command = Command::new("restic");
         for name in OVERRIDDEN_ENV {
             command.env_remove(name);
         }
         command.arg("-r").arg(
             match Repository::parse(&self.destination.repo, self.locations) {
-                Repository::Local(path) => path.into_os_string(),
+                Repository::Local(path) if self.destination.repo.starts_with("local:") => {
+                    let mut repo = std::ffi::OsString::from("local:");
+                    repo.push(base.join(path));
+                    repo
+                }
+                Repository::Local(path) => base.join(path).into_os_string(),
                 Repository::Remote => self.destination.repo.clone().into(),
             },
         );
@@ -132,7 +146,7 @@ impl<'a> Restic<'a> {
             )),
             Password::File { path } => command
                 .arg("--password-file")
-                .arg(self.locations.expand(path)),
+                .arg(base.join(self.locations.expand(path))),
         };
         command
     }

@@ -1,4 +1,4 @@
-//! The daemon's workers: one child process per destination plus the cleanup worker, their
+//! The daemon's workers: one child process per destination plus cleanup and archive, their
 //! event pipes and the watchdog.
 //!
 //! launchd restarts a crashed daemon but not a hung child, so the daemon watches each worker's
@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context as _;
 use jiff::Timestamp;
@@ -25,6 +25,8 @@ use crate::state::WorkerPid;
 
 /// The cleanup worker's label; destination names cannot contain brackets.
 pub const CLEANUP: &str = "[cleanup]";
+pub const ARCHIVE: &str = "[archive]";
+pub(super) const ARCHIVE_ENV: &str = "TEND_ARCHIVE_WORKER";
 
 /// How long `stop_all` waits for workers to record an interrupted attempt before killing them.
 pub const STOP_GRACE: Duration = Duration::from_secs(30);
@@ -33,6 +35,8 @@ pub const STOP_GRACE: Duration = Duration::from_secs(30);
 pub struct Ended {
     pub destination: String,
     pub hung: Option<(Task, Timestamp)>,
+    /// When the watchdog killed it; whatever recorded state after this is newer.
+    pub killed: Option<SystemTime>,
 }
 
 struct Worker {
@@ -40,10 +44,10 @@ struct Worker {
     task: Option<(Task, Timestamp)>,
     counter: Option<u64>,
     last_advance: Instant,
-    killed: bool,
+    killed: Option<SystemTime>,
 }
 
-/// The running workers, keyed by label: the destination name, or [`CLEANUP`].
+/// The running workers, keyed by destination name, [`CLEANUP`] or [`ARCHIVE`].
 pub struct Children {
     stall: Duration,
     workers: BTreeMap<String, Worker>,
@@ -66,6 +70,10 @@ impl Children {
         self.workers.contains_key(destination)
     }
 
+    pub fn busy(&self) -> bool {
+        !self.workers.is_empty()
+    }
+
     /// The running workers, labelled by destination, for the daemon record.
     pub fn running(&self) -> Vec<WorkerPid> {
         self.workers
@@ -81,7 +89,11 @@ impl Children {
     /// reaches restic and rule processes.
     pub fn spawn(&mut self, destination: &str, args: &[&OsStr]) -> anyhow::Result<()> {
         let exe = std::env::current_exe().context("cannot find the tend binary")?;
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        if destination == ARCHIVE {
+            command.env(ARCHIVE_ENV, "1");
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -95,6 +107,7 @@ impl Children {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 if let Ok(event) = serde_json::from_str(&line)
+                    && (name != ARCHIVE || matches!(event, WorkerEvent::Progress { .. }))
                     && sender.send((name.clone(), event)).is_err()
                 {
                     break;
@@ -108,7 +121,7 @@ impl Children {
                 task: None,
                 counter: None,
                 last_advance: Instant::now(),
-                killed: false,
+                killed: None,
             },
         );
         Ok(())
@@ -135,17 +148,18 @@ impl Children {
             }
         }
         for (destination, worker) in &mut self.workers {
-            if !worker.killed && worker.last_advance.elapsed() > self.stall {
-                let task = worker
-                    .task
-                    .as_ref()
-                    .map_or_else(|| "startup".to_owned(), |(task, _)| task.to_string());
+            if worker.killed.is_none() && worker.last_advance.elapsed() > self.stall {
+                let task = match &worker.task {
+                    Some((task, _)) => task.to_string(),
+                    None if destination == ARCHIVE => "archive".to_owned(),
+                    None => "startup".to_owned(),
+                };
                 log(&format!(
                     "{destination}: {task} made no progress for {}s; killing it",
                     self.stall.as_secs()
                 ));
+                worker.killed = Some(SystemTime::now());
                 signal(&worker.child, Signal::KILL);
-                worker.killed = true;
             }
         }
         self.reap()
@@ -178,12 +192,15 @@ impl Children {
                 Err(e) => format!("unknown ({e})"),
             };
             // 0: done; 75: another tend process held the destination and the worker said so.
-            if !worker.killed && !matches!(status.as_str(), "exit status: 0" | "exit status: 75") {
+            if worker.killed.is_none()
+                && !matches!(status.as_str(), "exit status: 0" | "exit status: 75")
+            {
                 log(&format!("{destination}: worker ended with {status}"));
             }
             ended.push(Ended {
                 destination: destination.clone(),
-                hung: worker.killed.then(|| worker.task.take()).flatten(),
+                killed: worker.killed,
+                hung: worker.killed.and_then(|_| worker.task.take()),
             });
             false
         });

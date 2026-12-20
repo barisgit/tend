@@ -327,7 +327,7 @@ fn a_walk_under_one_kept_directory_agrees_with_the_full_walk() {
     let mut checked = 0;
     while let Some(next) = dirs.pop() {
         if coverage.covers(&next) && !full.excluded.iter().any(|e| e.path == next) {
-            let part = super::walk_under(&set, state, &next);
+            let part = super::walk_under(&set, state, &next, &mut || {});
             assert!(part.errors.is_empty(), "{:?}", part.errors);
             assert_eq!(
                 under(&part, &next),
@@ -344,9 +344,34 @@ fn a_walk_under_one_kept_directory_agrees_with_the_full_walk() {
         }
     }
     assert!(checked >= 5, "{checked}");
-    let excluded = super::walk_under(&set, state, &root.join("data/inner"));
+    let excluded = super::walk_under(&set, state, &root.join("data/inner"), &mut || {});
     assert!(
         !excluded.errors.is_empty(),
         "a dropped directory is no selection"
     );
+}
+
+#[test]
+fn a_walk_reports_progress_for_every_entry_it_reads_or_measures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for i in 0..40 {
+        write(&root.join(format!("src/f{i}")), "kept");
+        write(&root.join(format!("cache/c{i}")), "dropped and measured");
+    }
+    let set = set(&root, &["cache"], &[]);
+    let state = Path::new("/nonexistent-state");
+    let mut ticks = 0;
+    let full = super::walk_with_progress(&set, state, &mut || ticks += 1);
+    assert_eq!(excluded(&full, &root), ["cache"]);
+    assert!(full.entries >= 40, "{}", full.entries);
+    assert!(
+        ticks >= full.entries + 40,
+        "{ticks} ticks for {} entries and 40 measured",
+        full.entries
+    );
+    let mut ticks = 0;
+    let part = super::walk_under(&set, state, &root.join("src"), &mut || ticks += 1);
+    assert!(part.errors.is_empty(), "{:?}", part.errors);
+    assert!(ticks >= 40 && ticks >= part.entries, "{ticks}");
 }

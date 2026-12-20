@@ -129,25 +129,41 @@ impl WalkReport {
 
 /// Walks every root of `set`, never selecting anything under `state_dir`.
 pub fn walk(set: &BackupSet, state_dir: &Path) -> WalkReport {
-    walker::walk(set, state_dir, false, None)
+    walker::walk(set, state_dir, false, None, &mut || {})
+}
+
+/// [`walk`], calling `progress` as entries are read and measured, so a watchdog sees a long
+/// walk move while one blocked on a single directory stays still.
+pub fn walk_with_progress(
+    set: &BackupSet,
+    state_dir: &Path,
+    progress: &mut dyn FnMut(),
+) -> WalkReport {
+    walker::walk(set, state_dir, false, None, progress)
 }
 
 /// The selection of one directory the set keeps, as [`walk`] reports it at and below `dir`,
-/// without walking the rest of the set. Errors when the set does not keep `dir`.
-pub fn walk_under(set: &BackupSet, state_dir: &Path, dir: &Path) -> WalkReport {
-    walker::walk_under(set, state_dir, dir)
+/// without walking the rest of the set. Errors when the set does not keep `dir`. `progress`
+/// is called as in [`walk_with_progress`].
+pub fn walk_under(
+    set: &BackupSet,
+    state_dir: &Path,
+    dir: &Path,
+    progress: &mut dyn FnMut(),
+) -> WalkReport {
+    walker::walk_under(set, state_dir, dir, progress)
 }
 
 /// [`walk`], also measuring what is backed up: `included_bytes` and `included`.
 pub fn walk_measured(set: &BackupSet, state_dir: &Path) -> WalkReport {
-    walker::walk(set, state_dir, true, None)
+    walker::walk(set, state_dir, true, None, &mut || {})
 }
 
 /// Up to `count` regular files the set backs up, drawn uniformly at random from those
 /// `accept` admits. Files inside `.git` are not walked, so never drawn.
 pub fn sample(set: &BackupSet, state_dir: &Path, count: usize, accept: Accept) -> Vec<PathBuf> {
     let mut sampler = sample::Sampler::new(count, accept);
-    walker::walk(set, state_dir, false, Some(&mut sampler));
+    walker::walk(set, state_dir, false, Some(&mut sampler), &mut || {});
     sampler.into_chosen()
 }
 

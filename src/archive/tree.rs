@@ -31,7 +31,8 @@ fn field(hash: &mut Hasher, bytes: &[u8]) {
 }
 
 /// The preview needs only metadata. On apply hash every selected file, including the Git
-/// database. `omit` holds directories relative to `root`; each must exist.
+/// database. `omit` holds directories relative to `root`; each must exist. `progress` is
+/// called for every entry and every chunk hashed, never on a timer.
 pub(super) fn measure(
     root: &Path,
     contents: bool,
@@ -56,6 +57,7 @@ pub(super) fn measure(
             .collect::<Result<Vec<_>, _>>()?;
         paths.sort_unstable();
         for path in paths {
+            progress();
             let rel = path.strip_prefix(root)?;
             let meta = path.symlink_metadata()?;
             ensure!(meta.dev() == top.dev(), "nested filesystem");
@@ -200,5 +202,17 @@ mod tests {
             measure(&full, true, &omit, &mut || {}).is_err(),
             "a vanished omission"
         );
+    }
+
+    #[test]
+    fn a_metadata_only_measure_reports_progress_for_every_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            fs::create_dir_all(temp.path().join(format!("d{i}"))).unwrap();
+            fs::write(temp.path().join(format!("d{i}/f")), "x").unwrap();
+        }
+        let mut ticks = 0;
+        measure(temp.path(), false, &BTreeSet::new(), &mut || ticks += 1).unwrap();
+        assert!(ticks >= 60, "{ticks}");
     }
 }

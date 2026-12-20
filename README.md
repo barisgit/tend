@@ -181,7 +181,9 @@ must never be uploaded outside the backup roots.
 The isolated Git check ignores global Git configuration. A file ignored only by your
 global ignore list counts as untracked. Open files, modified or untracked files, nested repositories,
 stashes, linked worktrees, local-only objects and ambiguous Git state block removal. Use only private trees
-where the daemon can see your processes. HTTPS requiring credential helpers and custom SSH
+where the daemon can see your processes. **Avoid concurrent writers.** Open-file checks
+before and after the final hash are not a write lock. An undetected writer can change an
+already checked file before removal and lose that edit. HTTPS requiring credential helpers and custom SSH
 aliases may fail the live check: tend does not execute project hooks or credential helpers.
 
 Once enabled in the live config, the daemon tries daily when power permits, **regardless of

@@ -284,12 +284,12 @@ pub fn run(cli: Cli) -> ExitCode {
     };
     let state = StateDir::new(locations.state_dir.clone());
     let result = match command {
-        Command::Archive { apply, json, .. } => {
-            load(&locations).map(|c| archive::run(&c, &locations, &state, apply, json))
-        }
-        Command::Restore { marker, json } => {
-            load(&locations).map(|c| archive::restore(&c, &locations, &state, &marker, json))
-        }
+        Command::Archive { apply, json, .. } => with_config(&locations, "archive", json, |c| {
+            archive::run(c, &locations, &state, apply, json)
+        }),
+        Command::Restore { marker, json } => with_config(&locations, "restore", json, |c| {
+            archive::restore(c, &locations, &state, &marker, json)
+        }),
         Command::CheckConfig { json } => Ok(check_config::run(&locations, json)),
         Command::Init { destination, json } => {
             load(&locations).and_then(|c| backup::init(&c, &locations, &destination, json))
@@ -344,6 +344,24 @@ pub fn run(cli: Cli) -> ExitCode {
     result.unwrap_or_else(|e| {
         output::error(format_args!("{e:#}"));
         ExitCode::FAILURE
+    })
+}
+
+fn with_config(
+    locations: &Locations,
+    command: &str,
+    json: bool,
+    run: impl FnOnce(&Config) -> ExitCode,
+) -> anyhow::Result<ExitCode> {
+    if !json {
+        return load(locations).map(|config| run(&config));
+    }
+    Ok(match config::load(locations) {
+        Ok(config) => run(&config),
+        Err(errors) => {
+            output::print_json(command, false, &errors, ());
+            ExitCode::FAILURE
+        }
     })
 }
 

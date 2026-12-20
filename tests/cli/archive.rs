@@ -1,5 +1,6 @@
 //! Archiving leaves a durable pointer, never a partial or overwritten checkout.
 use super::fixture::{Sandbox, assert_success, cargo_project, git, write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::{fs, path::Path, process::Command};
 
 fn age(path: &Path) {
@@ -45,6 +46,8 @@ fn project() -> Sandbox {
 #[test]
 fn archive_round_trip_preserves_git_and_never_overwrites() {
     let s = project();
+    let head = s.path("code/demo/.git/HEAD");
+    fs::set_permissions(&head, fs::Permissions::from_mode(0o444)).unwrap();
     let marker = s.path("code/demo.tend");
     let restore = ["restore", "--", marker.to_str().unwrap()];
     let plan = s.tend_json(&["archive", "--dry-run", "--json"]);
@@ -72,6 +75,7 @@ fn archive_round_trip_preserves_git_and_never_overwrites() {
     write(&marker, &saved);
     assert_success(&s, &restore);
     assert_eq!(s.read("code/demo/note"), "preserve me");
+    assert_eq!(head.metadata().unwrap().permissions().mode() & 0o777, 0o444);
     git(&s.path("code/demo"), &["fsck", "--full"]);
     assert!(!marker.exists());
     let plan = s.tend_json(&["archive", "--dry-run", "--json"]);
@@ -494,4 +498,75 @@ fn archive_resolves_repository_and_password_from_the_callers_directory() {
         );
     }
     assert_eq!(s.read("code/demo/note"), "preserve me");
+}
+
+#[test]
+fn archive_commands_report_missing_config_in_json() {
+    let s = Sandbox::new();
+    for args in [
+        ["archive", "--dry-run", "--json"],
+        ["restore", "demo.tend", "--json"],
+    ] {
+        let report = s.tend_json(&args);
+        assert_eq!(report["command"], args[0]);
+        assert_eq!(report["ok"], false);
+        assert!(report["diagnostics"][0]["code"].is_string());
+    }
+}
+
+#[test]
+fn only_a_regular_file_can_be_a_cache_signature() {
+    let (s, repo) = rust_project();
+    config(&s, ", keep = [\".env\"]");
+    let tag = repo.join("target/CACHEDIR.TAG");
+    fs::rename(&tag, s.path("tag")).unwrap();
+    std::os::unix::fs::symlink(s.path("tag"), &tag).unwrap();
+    age(&repo);
+    let entry = preview(&s);
+    assert_eq!(entry["verdict"], "blocked", "{entry}");
+    fs::remove_file(&tag).unwrap();
+    assert!(Command::new("mkfifo").arg(&tag).status().unwrap().success());
+    age(&repo);
+    assert_eq!(preview(&s)["verdict"], "blocked");
+}
+
+#[test]
+fn a_writer_finishing_at_the_first_held_open_file_scan_keeps_the_checkout() {
+    let s = project();
+    s.init_repo("repo");
+    s.fake_tool(
+        "lsof",
+        &format!(
+            r#"
+for file in '{}/state/tend/archives'/receipt-*/checkout/note; do
+    if test -f "$file"; then echo edited > "$file"; fi
+done
+printf 'fcwd\nn/\n'
+"#,
+            s.path("").display()
+        ),
+    );
+    let report = s.tend_json(&["archive", "--apply", "--json"]);
+    assert_eq!(report["data"]["failed"], 1, "{report}");
+    assert_eq!(s.read("code/demo/note"), "edited\n");
+    assert!(!s.path("code/demo.tend").exists());
+}
+
+#[test]
+fn restore_never_publishes_over_an_interrupted_retirement() {
+    let s = project();
+    s.init_repo("repo");
+    assert_success(&s, &["archive", "--apply"]);
+    let held = "state/tend/archives/receipt-interrupted/checkout/note";
+    write(&s.path(held), "newer original");
+    write(
+        &s.path("state/tend/archives/receipt-interrupted/path"),
+        s.path("code/demo").to_str().unwrap(),
+    );
+    let marker = s.path("code/demo.tend");
+    let result = s.tend(&["restore", marker.to_str().unwrap()]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("interrupted archive"));
+    assert!(marker.exists() && !s.path("code/demo").exists());
+    assert_eq!(s.read(held), "newer original");
 }

@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context as _;
 use jiff::Timestamp;
@@ -35,7 +35,8 @@ pub const STOP_GRACE: Duration = Duration::from_secs(30);
 pub struct Ended {
     pub destination: String,
     pub hung: Option<(Task, Timestamp)>,
-    pub killed: bool,
+    /// When the watchdog killed it; whatever recorded state after this is newer.
+    pub killed: Option<SystemTime>,
 }
 
 struct Worker {
@@ -43,7 +44,7 @@ struct Worker {
     task: Option<(Task, Timestamp)>,
     counter: Option<u64>,
     last_advance: Instant,
-    killed: bool,
+    killed: Option<SystemTime>,
 }
 
 /// The running workers, keyed by destination name, [`CLEANUP`] or [`ARCHIVE`].
@@ -120,7 +121,7 @@ impl Children {
                 task: None,
                 counter: None,
                 last_advance: Instant::now(),
-                killed: false,
+                killed: None,
             },
         );
         Ok(())
@@ -147,7 +148,7 @@ impl Children {
             }
         }
         for (destination, worker) in &mut self.workers {
-            if !worker.killed && worker.last_advance.elapsed() > self.stall {
+            if worker.killed.is_none() && worker.last_advance.elapsed() > self.stall {
                 let task = match &worker.task {
                     Some((task, _)) => task.to_string(),
                     None if destination == ARCHIVE => "archive".to_owned(),
@@ -157,8 +158,8 @@ impl Children {
                     "{destination}: {task} made no progress for {}s; killing it",
                     self.stall.as_secs()
                 ));
+                worker.killed = Some(SystemTime::now());
                 signal(&worker.child, Signal::KILL);
-                worker.killed = true;
             }
         }
         self.reap()
@@ -191,13 +192,15 @@ impl Children {
                 Err(e) => format!("unknown ({e})"),
             };
             // 0: done; 75: another tend process held the destination and the worker said so.
-            if !worker.killed && !matches!(status.as_str(), "exit status: 0" | "exit status: 75") {
+            if worker.killed.is_none()
+                && !matches!(status.as_str(), "exit status: 0" | "exit status: 75")
+            {
                 log(&format!("{destination}: worker ended with {status}"));
             }
             ended.push(Ended {
                 destination: destination.clone(),
                 killed: worker.killed,
-                hung: worker.killed.then(|| worker.task.take()).flatten(),
+                hung: worker.killed.and_then(|_| worker.task.take()),
             });
             false
         });

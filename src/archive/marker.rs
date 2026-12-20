@@ -54,6 +54,11 @@ fn idle(
 ) -> Result<tree::Measure> {
     let measure = tree::measure(path, true, omit, progress)?;
     ensure!(measure.idle >= after, "project changed");
+    ensure_closed(path)?;
+    Ok(measure)
+}
+
+fn ensure_closed(path: &Path) -> Result<()> {
     ensure!(
         OpenFiles::snapshot()
             .map_err(anyhow::Error::msg)?
@@ -61,7 +66,7 @@ fn idle(
             .is_none(),
         "project in use"
     );
-    Ok(measure)
+    Ok(())
 }
 
 /// The checkout as selected and measured: what every later check must still find.
@@ -95,9 +100,9 @@ impl Session<'_> {
         let head = git::inspect(path, true)?;
         let omit = selection::omit(path, discards)?;
         let measure = idle(path, after, &omit, progress)?;
-        // Select again after measuring: a change before this shows here, one after it
-        // changes a fingerprint that every later check compares.
-        let report = walk_checkout(set, &self.locations.state_dir, path)?;
+        // Confirm the selection after measuring, then compare fingerprints again
+        // after backup and inside the private hold.
+        let report = walk_checkout(set, &self.locations.state_dir, path, progress)?;
         let open = OpenFiles::snapshot().map_err(anyhow::Error::msg)?;
         let again = Selection::of(&report, path, judge, &open);
         ensure!(
@@ -271,6 +276,9 @@ impl Marker {
             File::open(&receipt)?.sync_all()?;
             File::open(parent)?.sync_all()?;
             ensure!(fs::read(&marker)? == data, "marker changed");
+            // Catch descriptors carried across rename before reading any held file.
+            // Neither this nor the scan after hashing is a write lock.
+            ensure_closed(&held)?;
             selected
                 .check(&held, progress)
                 .context("held checkout changed")?;
@@ -293,7 +301,11 @@ impl Marker {
 /// The cleanup lock excludes any active verification or restore. Never sweep a
 /// receipt: its checkout can be the original, including edits made during the move.
 pub(super) fn prepare(locations: &crate::locations::Locations) -> Result<()> {
-    let dir = locations.state_dir.join("archives");
+    check_receipts(&locations.state_dir.join("archives"), None)
+}
+
+/// Restore inspects only holds for its target; only archive may sweep abandoned scratch.
+fn check_receipts(dir: &Path, target: Option<&Path>) -> Result<()> {
     if !dir.try_exists()? {
         return Ok(());
     }
@@ -307,14 +319,25 @@ pub(super) fn prepare(locations: &crate::locations::Locations) -> Result<()> {
         let name = name.to_string_lossy();
         if name.starts_with("receipt-") {
             let held = item.path().join("checkout");
+            if !held.try_exists()? {
+                continue;
+            }
+            let original = item.path().join("path");
             ensure!(
-                !held.try_exists()?,
+                target.is_some_and(|path| fs::read(&original)
+                    .is_ok_and(|bytes| bytes != path.as_os_str().as_encoded_bytes())),
                 "interrupted archive; inspect original at {}",
                 held.display()
             );
-        } else if name.starts_with(".tend-exclude-") && item.file_type()?.is_file() {
+        } else if target.is_none()
+            && name.starts_with(".tend-exclude-")
+            && item.file_type()?.is_file()
+        {
             fs::remove_file(item.path())?;
-        } else if name.starts_with(".tend-archive-") && item.file_type()?.is_dir() {
+        } else if target.is_none()
+            && name.starts_with(".tend-archive-")
+            && item.file_type()?.is_dir()
+        {
             // Scratch is never the original, but do not follow a mounted replacement.
             ensure!(
                 item.metadata()?.dev() == dir.metadata()?.dev(),
@@ -354,11 +377,7 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
 
 /// Idle counts file times only; a restored project starts a fresh period.
 fn fresh(checkout: &Path) -> Result<()> {
-    let now = std::time::SystemTime::now();
-    File::options()
-        .write(true)
-        .open(checkout.join(".git/HEAD"))?
-        .set_modified(now)?;
+    File::open(checkout.join(".git/HEAD"))?.set_modified(std::time::SystemTime::now())?;
     Ok(())
 }
 
@@ -399,6 +418,7 @@ pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
     );
     let parent = path.parent().context("missing parent")?;
     let dir = session.locations.state_dir.join("archives");
+    check_receipts(&dir, Some(&target))?;
     fs::create_dir_all(&dir)?;
     ensure!(
         dir.metadata()?.dev() == parent.metadata()?.dev(),
@@ -430,18 +450,33 @@ pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
                 fresh(temp.path())?;
                 clean::publish(temp.path(), &target)?;
                 let _ = temp.keep();
-                File::open(parent)?.sync_all()?;
-                let current = path.symlink_metadata()?;
-                ensure!(
-                    current.ino() == meta.ino()
-                        && current.dev() == meta.dev()
-                        && fs::read(&path)? == original,
-                    "restored, marker replaced; left in place"
-                );
-                fs::remove_file(path)?;
+                finish_restore(parent, &path, &meta, &original).with_context(|| {
+                    format!(
+                        "checkout restored at {}; could not finish marker cleanup",
+                        target.display()
+                    )
+                })?;
                 return Ok(target);
             }
         }
     }
     bail!("no usable archive copy: {}", errors.join("; "))
+}
+
+fn finish_restore(
+    parent: &Path,
+    marker: &Path,
+    meta: &fs::Metadata,
+    original: &[u8],
+) -> Result<()> {
+    let directory = File::open(parent)?;
+    directory.sync_all()?;
+    let current = marker.symlink_metadata()?;
+    ensure!(
+        current.ino() == meta.ino() && current.dev() == meta.dev() && fs::read(marker)? == original,
+        "marker replaced; left in place"
+    );
+    fs::remove_file(marker)?;
+    directory.sync_all()?;
+    Ok(())
 }

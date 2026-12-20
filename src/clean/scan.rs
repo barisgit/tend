@@ -162,10 +162,19 @@ pub fn signature(candidate: &Path, signatures: &[String]) -> Option<String> {
 }
 
 fn valid_cachedir_tag(path: &Path) -> bool {
+    use rustix::fs::{Mode, OFlags, open};
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let Ok(fd) = open(path, flags, Mode::empty()) else {
+        return false;
+    };
+    let mut file = File::from(fd);
     let mut header = [0u8; CACHEDIR_HEADER.len()];
-    File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .is_ok_and(|()| header == CACHEDIR_HEADER)
+    file.metadata().is_ok_and(|meta| meta.is_file())
+        && file.read_exact(&mut header).is_ok()
+        && header == CACHEDIR_HEADER
 }
 
 /// Walks a subtree without following symlinks or leaving its filesystem.

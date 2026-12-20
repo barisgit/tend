@@ -27,6 +27,7 @@ pub(super) fn walk(
     state_dir: &Path,
     measure: bool,
     mut sampler: Option<&mut Sampler>,
+    progress: &mut dyn FnMut(),
 ) -> WalkReport {
     let start = Instant::now();
     let mut folders = Vec::new();
@@ -50,6 +51,7 @@ pub(super) fn walk(
             measure,
             folders: Vec::new(),
             sampler: sampler.as_deref_mut(),
+            progress: &mut *progress,
             report: &mut report,
         };
         walker.add_enclosing_tracked(root);
@@ -77,7 +79,12 @@ fn split_unnameable(report: &mut WalkReport) {
 /// The walk of `dir` alone, with the filter in force where it lies under one of the set's
 /// roots: what a full walk reports at and below a directory it keeps. A `dir` the set
 /// drops, or a path to it that cannot be read, is an error, never an empty selection.
-pub(super) fn walk_under(set: &BackupSet, state_dir: &Path, dir: &Path) -> WalkReport {
+pub(super) fn walk_under(
+    set: &BackupSet,
+    state_dir: &Path,
+    dir: &Path,
+    progress: &mut dyn FnMut(),
+) -> WalkReport {
     let start = Instant::now();
     let mut report = WalkReport {
         roots: vec![dir.to_owned()],
@@ -97,7 +104,7 @@ pub(super) fn walk_under(set: &BackupSet, state_dir: &Path, dir: &Path) -> WalkR
             .push(format!("root {} is missing", root.display()));
         return report;
     };
-    let mut walker = Walker::new(state_dir, meta.dev(), &mut report);
+    let mut walker = Walker::new(state_dir, meta.dev(), &mut report, progress);
     walker.add_enclosing_tracked(root);
     let mut out = Vec::new();
     match walker.chain(root, layers, dir) {
@@ -136,7 +143,8 @@ fn chain_covers(set: &BackupSet, root: &Path, state_dir: &Path, target: &Path) -
         return true;
     };
     let mut report = WalkReport::default();
-    let mut walker = Walker::new(state_dir, meta.dev(), &mut report);
+    let mut quiet = || {};
+    let mut walker = Walker::new(state_dir, meta.dev(), &mut report, &mut quiet);
     walker.add_enclosing_tracked(root);
     match walker.chain(root, layers, target) {
         Err(Chain::Unreadable) => true,
@@ -170,6 +178,9 @@ struct Walker<'a> {
     folders: Vec<(PathBuf, u64)>,
     /// Offered every kept file outside `.git`, when sampling.
     sampler: Option<&'a mut Sampler>,
+    /// Called for every entry read, so a supervised caller's watchdog sees a long walk move
+    /// and a walk blocked on one directory stays stalled.
+    progress: &'a mut dyn FnMut(),
     report: &'a mut WalkReport,
 }
 
@@ -184,7 +195,12 @@ struct Visit {
 }
 
 impl<'a> Walker<'a> {
-    fn new(state_dir: &'a Path, dev: u64, report: &'a mut WalkReport) -> Self {
+    fn new(
+        state_dir: &'a Path,
+        dev: u64,
+        report: &'a mut WalkReport,
+        progress: &'a mut dyn FnMut(),
+    ) -> Self {
         Self {
             state_dir,
             dev,
@@ -192,6 +208,7 @@ impl<'a> Walker<'a> {
             measure: false,
             folders: Vec::new(),
             sampler: None,
+            progress,
             report,
         }
     }
@@ -209,6 +226,7 @@ impl<'a> Walker<'a> {
         let mut rescue: Option<Reason> = None;
         for component in relative.components() {
             let entries = read_dir_sorted(&dir).map_err(|_| Chain::Unreadable)?;
+            (self.progress)();
             let (next, kept_rescue) = self.enter(&dir, &entries, &layers, rescue.as_ref());
             let kept_rescue = kept_rescue.cloned();
             layers = next;
@@ -270,6 +288,7 @@ impl<'a> Walker<'a> {
         };
         for (name, file_type) in entries {
             self.report.entries += 1;
+            (self.progress)();
             let path = dir.join(&name);
             if name == ".git" {
                 visit.kept = true;
@@ -368,7 +387,11 @@ impl<'a> Walker<'a> {
                 visit.kept = true;
             }
             Decision::DropForBackup(reason) => {
-                let bytes = if is_dir { du(&path) } else { file_bytes(&path) };
+                let bytes = if is_dir {
+                    du_reporting(&path, self.progress)
+                } else {
+                    file_bytes(&path)
+                };
                 visit.bytes += bytes;
                 out.push(excluded(path, is_dir, bytes, reason));
             }
@@ -438,10 +461,10 @@ impl<'a> Walker<'a> {
     }
 
     /// Allocated bytes of a kept path, or 0 when not measuring.
-    fn kept_size(&self, path: &Path, is_dir: bool) -> u64 {
+    fn kept_size(&mut self, path: &Path, is_dir: bool) -> u64 {
         match (self.measure, is_dir) {
             (false, _) => 0,
-            (true, true) => du(path),
+            (true, true) => du_reporting(path, self.progress),
             (true, false) => file_bytes(path),
         }
     }
@@ -474,6 +497,11 @@ fn file_bytes(path: &Path) -> u64 {
 
 /// Allocated bytes under `dir` on its own filesystem; unreadable parts count as zero.
 pub(crate) fn du(dir: &Path) -> u64 {
+    du_reporting(dir, &mut || {})
+}
+
+/// [`du`], calling `progress` for every entry measured.
+fn du_reporting(dir: &Path, progress: &mut dyn FnMut()) -> u64 {
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return 0;
     };
@@ -485,6 +513,7 @@ pub(crate) fn du(dir: &Path) -> u64 {
             continue;
         };
         for entry in entries.flatten() {
+            progress();
             let Ok(meta) = entry.metadata() else { continue };
             if meta.dev() != dev {
                 continue;

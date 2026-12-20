@@ -96,7 +96,9 @@ root may hold it.
   boundaries and exclusions, and the archive is the set's selection of the checkout. Archive is not a cleanup rule: it needs every destination,
   online Git evidence and an independent restore of the whole repository. An exclusive daily
   worker drains existing work, takes the cleanup lock and locks each participating destination
-  without waiting. Its attempt timestamp survives restarts. A watchdog sees real restic progress.
+  without waiting. Its attempt timestamp survives restarts. The watchdog sees entries visited,
+  bytes hashed and restic progress. If cleanup holds the lock after a watchdog kill, the
+  daemon retries the alert until it obtains the lock or a newer archive result supersedes it.
 - Preview checks tracking refs in an isolated Git view. Apply checks live origin tips twice.
   The newest file mtime in the tree, including Git metadata, sets the age; directory times
   are ignored because cleanup's deletions touch them, and this is not last access. Restore
@@ -116,10 +118,13 @@ root may hold it.
   uploading everything keeps large ignored files out of the repository; the user removes them
   or keeps them in backup (`.resticignore`, `keep`). Archive gains no delete power cleanup
   lacks beyond its own whole-checkout removal.
-- Apply measures, then selects again with a walk of the checkout alone (`walk_under`), so a
-  change before the re-selection shows there and one after it changes a fingerprint: the
+- Apply measures, then selects again with a walk of the checkout alone (`walk_under`).
+  Two fingerprints guard retirement: the
   BLAKE3 digest of the selection, and a metadata fingerprint (name, mode, size, inode, mtime,
   ctime) of every discarded subtree, compared after the backup and on the held checkout.
+  Open-file scans bracket the held hash to catch writers that retained descriptors across
+  the rename. They do not exclude writes: a writer missed by both scans can edit a file
+  after it was hashed and lose that edit when the held checkout is removed.
   Like backup, archive gives restic exact exclusions, not an immutable source tree. Files
   created after selection can enter the snapshot. Verification protects retirement, not
   confidentiality: a mismatch leaves the checkout in place and the snapshot in retention.
@@ -136,7 +141,9 @@ root may hold it.
   cleanup recovery: surface it for inspection; only abandoned verification scratch is disposable.
 - Restore takes the configured destinations from the set, not from arbitrary URLs in a marker.
   Require a matching machine, full archive ID and digest, verify in staging, then publish to
-  the marker's sibling without replacement. A touched `.git/HEAD` prevents immediate eviction.
+  the marker's sibling without replacement. An interrupted hold for that path blocks restore.
+  Publication precedes marker removal: if both exist after a crash, inspect the checkout
+  instead of retrying over it. A touched `.git/HEAD` prevents immediate eviction.
   Finder is a confirmation front end for the same CLI, not a second restore implementation.
 
 ## Cleanup

@@ -6,6 +6,7 @@
 //! | `dests/<dest>/sets/<set>.json`, `.exclude` | work on that destination (`dests/<dest>/lock`) |
 //! | `dests/<dest>/upkeep.json` | work on that destination (`dests/<dest>/lock`) |
 //! | `dests/<dest>/drill/` (scratch, removed after each drill) | the restore drill (`dests/<dest>/lock`) |
+//! | `archive-error.json` | archive pass or watchdog (`clean/lock`) |
 //! | `daemon.json` | the daemon (`daemon.lock`) |
 //! | `clean/last.json`, `clean/ledger.jsonl`, `clean/quarantine/` (`Locations::quarantine_dir`) | a real cleanup pass (`clean/lock`) |
 //!
@@ -18,6 +19,7 @@ mod records;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::Context as _;
 use serde::Serialize;
@@ -28,6 +30,13 @@ pub use records::{
     DrillRecord, DrillVerdict, PairRecord, Retry, RuleFailure, SetDrill, SetRecord, SnapshotRef,
     TaskError, TaskRecord, UpkeepRecord, Verifier, WorkerPid,
 };
+
+/// Use the same clock as the watchdog, not the filesystem's coarse modification time.
+#[derive(Serialize, serde::Deserialize)]
+struct ArchiveOutcome {
+    recorded: SystemTime,
+    error: Option<String>,
+}
 
 /// The state directory.
 #[derive(Debug, Clone)]
@@ -177,14 +186,37 @@ impl StateDir {
         if !enabled {
             return Ok(None);
         }
-        Ok(read_json::<String>(&self.root.join("archive-error.json"))?.filter(|s| !s.is_empty()))
+        Ok(
+            read_json::<ArchiveOutcome>(&self.root.join("archive-error.json"))?
+                .and_then(|r| r.error),
+        )
     }
 
     pub fn record_archive(&self, _lock: &Lock, error: Option<&str>) -> anyhow::Result<()> {
         write_json(
             &self.root.join("archive-error.json"),
-            &error.unwrap_or_default(),
+            &ArchiveOutcome {
+                recorded: SystemTime::now(),
+                error: error.map(str::to_owned),
+            },
         )
+    }
+
+    /// Records the failure of an archive pass that ended at `ended` without recording its
+    /// own result, unless a pass recorded after that: a late report never hides a newer one.
+    /// Returns whether it was recorded.
+    pub fn record_archive_ended(
+        &self,
+        lock: &Lock,
+        error: &str,
+        ended: SystemTime,
+    ) -> anyhow::Result<bool> {
+        let path = self.root.join("archive-error.json");
+        if read_json::<ArchiveOutcome>(&path)?.is_some_and(|r| r.recorded >= ended) {
+            return Ok(false);
+        }
+        self.record_archive(lock, Some(error))?;
+        Ok(true)
     }
 
     /// Locks cleanup; fails at once when another tend process is cleaning.

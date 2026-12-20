@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::bail;
 use jiff::Timestamp;
@@ -102,6 +102,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         waiting: false,
         cleanup_spawned: None,
         draining: false,
+        killed_archive: None,
     };
     log(&format!(
         "daemon started (pid {}, config {}, pass every {}s)",
@@ -131,6 +132,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
             low_disk = low;
         }
         daemon.record_hung(&mut ended, options.stall);
+        daemon.record_killed_archive();
         if Instant::now() >= next_pass {
             daemon.pass();
             next_pass = Instant::now() + options.poll;
@@ -140,6 +142,9 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
     log("stopping: asking workers to end");
     daemon.children.stop_all();
     daemon.record_workers();
+    if daemon.record_killed_archive() {
+        log("archive: the killed worker's failure is not recorded: cleanup is still locked");
+    }
     log("daemon stopped");
     Ok(ExitCode::SUCCESS)
 }
@@ -156,6 +161,8 @@ struct Daemon<'a> {
     cleanup_spawned: Option<Timestamp>,
     /// A due archive is waiting for the current batch of workers to finish.
     draining: bool,
+    /// When the watchdog killed the archive worker whose failure is not yet recorded.
+    killed_archive: Option<SystemTime>,
 }
 
 impl Daemon<'_> {
@@ -334,13 +341,16 @@ impl Daemon<'_> {
     }
 
     /// Records the task of each worker the watchdog killed, under that destination's lock.
-    fn record_hung(&self, ended: &mut [children::Ended], stall: Duration) {
+    /// A killed archive worker's failure waits for the cleanup lock.
+    fn record_hung(&mut self, ended: &mut [children::Ended], stall: Duration) {
         for end in ended {
-            if end.killed && end.destination == ARCHIVE {
-                if let Ok(lock) = self.state.lock_clean() {
-                    let cause = "watchdog stopped the archive worker; inspect state/archives for interrupted holds";
-                    if let Err(e) = self.state.record_archive(&lock, Some(cause)) {
-                        log(&format!("cannot record archive failure: {e}"));
+            if end.destination == ARCHIVE {
+                if let Some(at) = end.killed {
+                    self.killed_archive = Some(at);
+                    if self.record_killed_archive() {
+                        log(
+                            "archive: cleanup is locked; the killed worker's failure is recorded once it is free",
+                        );
                     }
                 }
                 continue;
@@ -366,5 +376,23 @@ impl Daemon<'_> {
                 ));
             }
         }
+    }
+
+    /// Records a killed archive worker's failure when the cleanup lock is free, unless a newer
+    /// pass recorded its result first. Returns whether it is still waiting for the lock.
+    fn record_killed_archive(&mut self) -> bool {
+        let Some(at) = self.killed_archive else {
+            return false;
+        };
+        match archive::record_killed(self.state, at) {
+            Ok(archive::Killed::Busy) => return true,
+            Ok(archive::Killed::Recorded) => {}
+            Ok(archive::Killed::Superseded) => {
+                log("archive: a newer pass recorded its result over the killed worker's failure");
+            }
+            Err(e) => log(&format!("cannot record archive failure: {e:#}")),
+        }
+        self.killed_archive = None;
+        false
     }
 }

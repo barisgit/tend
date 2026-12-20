@@ -88,8 +88,7 @@ impl Session<'_> {
             let Some(after) = set.archive_after else {
                 continue;
             };
-            let report = walk::walk(set, &self.locations.state_dir);
-            progress();
+            let report = walk::walk_with_progress(set, &self.locations.state_dir, progress);
             if !report.work_trees.is_empty() {
                 let open = OpenFiles::snapshot().map_err(anyhow::Error::msg)?;
                 let scan = Scan {
@@ -102,7 +101,7 @@ impl Session<'_> {
                     open,
                 };
                 for path in &report.work_trees {
-                    let mut entry = scan.inspect(path);
+                    let mut entry = scan.inspect(path, progress);
                     if apply && entry.verdict == "candidate" {
                         match self.archive(set, path, after, &entry.discards, &judge, progress) {
                             Ok(()) => {
@@ -138,8 +137,13 @@ impl Session<'_> {
 }
 
 /// A complete walk of the checkout alone, for when the set's walk cannot be used.
-fn walk_checkout(set: &BackupSet, state_dir: &Path, path: &Path) -> Result<walk::WalkReport> {
-    let report = walk::walk_under(set, state_dir, path);
+fn walk_checkout(
+    set: &BackupSet,
+    state_dir: &Path,
+    path: &Path,
+    progress: &mut dyn FnMut(),
+) -> Result<walk::WalkReport> {
+    let report = walk::walk_under(set, state_dir, path, progress);
     ensure!(
         report.errors.is_empty(),
         "incomplete selection walk: {}",
@@ -159,7 +163,7 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-    fn inspect(&self, path: &Path) -> Entry {
+    fn inspect(&self, path: &Path, progress: &mut dyn FnMut()) -> Entry {
         let mut entry = Entry {
             path: path.to_owned(),
             bytes: 0,
@@ -178,7 +182,7 @@ impl Scan<'_> {
             );
             return entry;
         }
-        match self.eligible(path, &mut entry) {
+        match self.eligible(path, &mut entry, progress) {
             Ok(()) => {
                 entry.verdict = "candidate";
                 entry.reason = "needs live remote and archive verification".into();
@@ -188,7 +192,7 @@ impl Scan<'_> {
         entry
     }
 
-    fn eligible(&self, path: &Path, entry: &mut Entry) -> Result<()> {
+    fn eligible(&self, path: &Path, entry: &mut Entry, progress: &mut dyn FnMut()) -> Result<()> {
         safe_path(self.set, self.judge.protected, path)?;
         ensure!(
             Some(path.symlink_metadata()?.dev()) == self.judge.protected.quarantine_dev,
@@ -208,7 +212,7 @@ impl Scan<'_> {
         let report = if self.report.errors.is_empty() {
             self.report
         } else {
-            scoped = walk_checkout(self.set, self.state_dir, path)?;
+            scoped = walk_checkout(self.set, self.state_dir, path, progress)?;
             &scoped
         };
         let selection = Selection::of(report, path, self.judge, &self.open);
@@ -221,7 +225,7 @@ impl Scan<'_> {
         );
         ensure!(self.open.under(path).is_none(), "in use");
         let omit = selection::omit(path, &entry.discards)?;
-        let measure = tree::measure(path, false, &omit, &mut || {})?;
+        let measure = tree::measure(path, false, &omit, progress)?;
         entry.bytes = measure.bytes;
         ensure!(measure.idle >= self.after, "recent activity");
         git::inspect(path, false)?;

@@ -6,6 +6,7 @@
 
 #[cfg_attr(target_os = "linux", path = "systemd.rs")]
 mod agent;
+mod archive;
 mod backup;
 mod check;
 mod check_config;
@@ -97,6 +98,30 @@ fn apply_color(choice: ColorChoice) {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Preview or archive inactive, fully pushed repositories in opted-in backup sets.
+    #[command(
+        after_help = "Examples:\n  tend archive --dry-run --json\n  tend archive --apply\n\nOnly sets with archive_after participate. Apply verifies every copy, then removes the checkout."
+    )]
+    Archive {
+        /// Inspect local evidence without contacting remotes or changing repositories.
+        #[arg(long, required_unless_present = "apply", conflicts_with = "apply")]
+        dry_run: bool,
+        /// Write and verify all archives, then replace eligible projects with .tend files.
+        #[arg(long)]
+        apply: bool,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a verified archive beside its marker, never overwriting an existing path.
+    #[command(after_help = "Example:\n  tend restore ~/code/demo.tend")]
+    Restore {
+        /// Path to a .tend marker.
+        marker: PathBuf,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Back up one set (or every set) in the foreground, once per destination.
     #[command(
         after_help = "Examples:\n  tend backup\n  tend backup code\n  tend backup code --dest scratch --json\n\n\
@@ -259,6 +284,12 @@ pub fn run(cli: Cli) -> ExitCode {
     };
     let state = StateDir::new(locations.state_dir.clone());
     let result = match command {
+        Command::Archive { apply, json, .. } => {
+            load(&locations).map(|c| archive::run(&c, &locations, &state, apply, json))
+        }
+        Command::Restore { marker, json } => {
+            load(&locations).map(|c| archive::restore(&c, &locations, &state, &marker, json))
+        }
         Command::CheckConfig { json } => Ok(check_config::run(&locations, json)),
         Command::Init { destination, json } => {
             load(&locations).and_then(|c| backup::init(&c, &locations, &destination, json))

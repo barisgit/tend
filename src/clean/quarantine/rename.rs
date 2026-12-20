@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// Renames `from` into the quarantine at `to`, refusing when any component of `from`'s parent
 /// is a symlink (including intermediate components): the path the checks judged is the one that moves.
-pub(super) fn into_quarantine(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn into_quarantine(from: &Path, to: &Path) -> std::io::Result<()> {
     let (Some(parent), Some(name)) = (from.parent(), from.file_name()) else {
         return Err(std::io::Error::other("no parent directory"));
     };
@@ -25,7 +25,7 @@ pub(super) fn into_quarantine(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Renames without replacing anything at `to`.
-pub(super) fn restore(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn restore(from: &Path, to: &Path) -> std::io::Result<()> {
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
 }
 

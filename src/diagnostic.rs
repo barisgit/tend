@@ -33,6 +33,7 @@ pub enum Code {
     CommandUnresolved,
     InvalidPassword,
     InvalidEvery,
+    InvalidArchiveAfter,
     InvalidKeep,
     SecretUnavailable,
     RepositoryNotInitialised,
@@ -40,6 +41,8 @@ pub enum Code {
     ResticTooOld,
     /// Another tend process holds the destination or the cleanup.
     Busy,
+    ArchiveFailed,
+    RestoreFailed,
 }
 
 impl Code {
@@ -63,12 +66,15 @@ impl Code {
             Self::CommandUnresolved => "command-unresolved",
             Self::InvalidPassword => "invalid-password",
             Self::InvalidEvery => "invalid-every",
+            Self::InvalidArchiveAfter => "invalid-archive-after",
             Self::InvalidKeep => "invalid-keep",
             Self::SecretUnavailable => "secret-unavailable",
             Self::RepositoryNotInitialised => "repository-not-initialised",
             Self::ResticMissing => "restic-missing",
             Self::ResticTooOld => "restic-too-old",
             Self::Busy => "busy",
+            Self::ArchiveFailed => "archive-failed",
+            Self::RestoreFailed => "restore-failed",
         }
     }
 }

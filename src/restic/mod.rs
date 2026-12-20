@@ -6,6 +6,7 @@
 //! exact exclude file. A command that finds the repository locked clears only provably
 //! dead locks of this Mac's own restic processes, then runs once more.
 
+mod archive;
 mod backup;
 mod drill;
 mod locks;
@@ -25,6 +26,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::config::{Destination, Password};
 use crate::locations::Locations;
 
+pub use archive::InvalidArchive;
 pub use backup::{BackupRequest, BackupRun, Progress, Summary};
 pub use drill::{Halt, SnapshotFile};
 pub use maintain::{CHECK_BUCKETS, CheckResult, TaskResult};

@@ -2,6 +2,8 @@
 //! repositories in a temporary directory. Needs `git` and `restic` on PATH.
 
 #[cfg(test)]
+mod archive;
+#[cfg(test)]
 mod clean;
 #[cfg(test)]
 mod commands;
@@ -112,7 +114,7 @@ fn busy_commands_report_the_envelope_and_exit_75() {
     let root = sandbox.path("data");
     write(&root.join("file.txt"), "data");
     sandbox.config(&format!(
-        "backup_set(name = \"data\", roots = [\"{}\"], to = [dest])\n",
+        "backup_set(name = \"data\", roots = [\"{}\"], to = [dest], archive_after = \"60d\")\n",
         root.display()
     ));
     let _held: Vec<fs::File> = ["state/tend/dests/dest/lock", "state/tend/clean/lock"]
@@ -134,6 +136,12 @@ fn busy_commands_report_the_envelope_and_exit_75() {
         report
     };
 
+    for args in [["archive", "--apply"], ["restore", "demo.tend"]] {
+        run(&[args[0], args[1], "--json"]);
+        let output = sandbox.tend(&args);
+        assert_eq!(output.status.code(), Some(75), "{}", describe(&output));
+        assert_eq!(output.stdout, b"");
+    }
     let backup = run(&["backup", "--json"]);
     assert_eq!(backup["data"]["skipped"][0]["destination"], "dest");
     let check = run(&["check", "dest", "--json"]);

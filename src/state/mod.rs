@@ -172,6 +172,21 @@ impl StateDir {
         self.root.join("clean")
     }
 
+    /// Failed archive attempts remain visible until the next successful pass.
+    pub fn archive_error(&self, enabled: bool) -> anyhow::Result<Option<String>> {
+        if !enabled {
+            return Ok(None);
+        }
+        Ok(read_json::<String>(&self.root.join("archive-error.json"))?.filter(|s| !s.is_empty()))
+    }
+
+    pub fn record_archive(&self, _lock: &Lock, error: Option<&str>) -> anyhow::Result<()> {
+        write_json(
+            &self.root.join("archive-error.json"),
+            &error.unwrap_or_default(),
+        )
+    }
+
     /// Locks cleanup; fails at once when another tend process is cleaning.
     pub fn lock_clean(&self) -> Result<Lock, LockError> {
         try_lock(&self.clean_dir().join("lock"), "cleanup")

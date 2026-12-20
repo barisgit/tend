@@ -8,12 +8,14 @@ the primary concern. The README lists what works today.
 ## Backup
 
 - restic is the engine: it owns encryption, deduplication and repository operations. Backups need
-  no tend-specific format, metadata or index; plain `restic restore` restores them, and tend has
-  no restore command.
+  no tend-specific format, metadata or index; plain `restic restore` restores them. `tend restore` handles archive markers only.
 - `machine` in `config.star` is passed to restic as `--host`, not the OS hostname, so a
   replacement machine continues the same snapshot history.
 - Roots and exclusions are user configuration, with layered `.gitignore` and `.resticignore`;
-  `.resticignore` can re-include ignored files such as `.env`. Cloud sync is not a backup.
+  `.resticignore` can re-include ignored files such as `.env`. A set's `keep` lines do the same
+  for every repository in the set, like `!` lines of a `.resticignore` at each root: below
+  `exclude` and every `.resticignore`, above `.gitignore`. They are opt-in (`std_keep` is
+  `.env`, `.env.*`), so no default changes what existing sets back up. Cloud sync is not a backup.
 - A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
   commits, stashes and local branches survive. Git state feeds status and cleanup guards, never
   skips history.
@@ -87,6 +89,55 @@ and ledger). One lock per destination, so its upkeep never overlaps its backup a
 never wait on each other. `drill/` is the drill's scratch restore, removed after each drill and
 by the next one when a drill was killed; every walk excludes the state directory and no backup
 root may hold it.
+
+## Archive and restore
+
+- A set opts in with `archive_after` (minimum 24 h). The selection walk supplies repository
+  boundaries and exclusions, and the archive is the set's selection of the checkout. Archive is not a cleanup rule: it needs every destination,
+  online Git evidence and an independent restore of the whole repository. An exclusive daily
+  worker drains existing work, takes the cleanup lock and locks each participating destination
+  without waiting. Its attempt timestamp survives restarts. A watchdog sees real restic progress.
+- Preview checks tracking refs in an isolated Git view. Apply checks live origin tips twice.
+  The newest file mtime in the tree, including Git metadata, sets the age; directory times
+  are ignored because cleanup's deletions touch them, and this is not last access. Restore
+  touches `.git/HEAD` so a restored project starts a fresh period. The walk reports set
+  drops inside a folded gitignored directory separately. A drop inside an already verified
+  discard belongs to that artifact. On a partial walk, re-walk each checkout independently
+  and still report the incomplete set.
+  Unsupported states fail closed; modified or untracked work blocks.
+- Of what the set excludes in a checkout, only a directory `std_artifacts` recognizes and the
+  cleanup engine would remove (row, markers, signature, G1 including tracked files and nested
+  repositories, G3, G4) is discarded: excluded from the archive by exact restic exclude lines
+  and removed with the checkout. Only the embedded table, never a user row, so a config edit
+  cannot widen what archive discards. Everything else excluded blocks with its path and size:
+  ignored media, `.DS_Store`, `.env`, set `exclude` and `.resticignore` drops, unnameable paths
+  and drops inside folded ignored directories outside verified discards. A file backup keeps inside an
+  artifact keeps the artifact from folding, so its excluded siblings block. Blocking instead of
+  uploading everything keeps large ignored files out of the repository; the user removes them
+  or keeps them in backup (`.resticignore`, `keep`). Archive gains no delete power cleanup
+  lacks beyond its own whole-checkout removal.
+- Apply measures, then selects again with a walk of the checkout alone (`walk_under`), so a
+  change before the re-selection shows there and one after it changes a fingerprint: the
+  BLAKE3 digest of the selection, and a metadata fingerprint (name, mode, size, inode, mtime,
+  ctime) of every discarded subtree, compared after the backup and on the held checkout.
+  Like backup, archive gives restic exact exclusions, not an immutable source tree. Files
+  created after selection can enter the snapshot. Verification protects retirement, not
+  confidentiality: a mismatch leaves the checkout in place and the snapshot in retention.
+  A missing checkpointed snapshot is proven by a warning-free listing of the machine's
+  archives, never inferred from an empty lookup, so a flaky backend keeps its checkpoint.
+- Archive backups use only `tend:archive`, never a `set:` tag. Normal forget cannot select them;
+  prune preserves referenced packs. Per-tree, per-destination ID checkpoints let retries reuse
+  a copy after another target failed. No automatic archive expiry or snapshot deletion.
+- Each copy is restored into private staging and reread with progress for the watchdog.
+  A BLAKE3 fingerprint covers sorted relative names, modes, file contents and link targets of
+  the selection, not extended metadata; the marker lists the discarded artifacts. Persist a receipt
+  and a sibling marker before the no-replace rename into the receipt. Check the held tree and
+  open files again before descriptor-relative removal. Never feed an interrupted checkout to
+  cleanup recovery: surface it for inspection; only abandoned verification scratch is disposable.
+- Restore takes the configured destinations from the set, not from arbitrary URLs in a marker.
+  Require a matching machine, full archive ID and digest, verify in staging, then publish to
+  the marker's sibling without replacement. A touched `.git/HEAD` prevents immediate eviction.
+  Finder is a confirmation front end for the same CLI, not a second restore implementation.
 
 ## Cleanup
 

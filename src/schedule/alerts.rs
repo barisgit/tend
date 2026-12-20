@@ -34,6 +34,8 @@ pub enum AlertKind {
     RuleError,
     /// A delete-mode command failed or timed out in runs in a row.
     CommandError,
+    /// A repository could not be archived safely.
+    ArchiveError,
     /// Free space stayed below the low-disk level after a cleanup pass.
     LowDisk,
 }
@@ -47,6 +49,7 @@ impl AlertKind {
             Self::ConfigInvalid => "config-invalid",
             Self::RuleError => "rule-error",
             Self::CommandError => "command-error",
+            Self::ArchiveError => "archive-error",
             Self::LowDisk => "low-disk",
         }
     }
@@ -68,6 +71,16 @@ impl Alert {
             kind,
             message,
         }
+    }
+
+    pub fn archive_error(message: &str) -> Self {
+        Self::new(
+            AlertKind::ArchiveError,
+            "repositories",
+            format!(
+                "Archive failed: {message}. Inspect the log and preview with tend archive --dry-run. The next successful apply clears this alert."
+            ),
+        )
     }
 
     pub fn config_invalid(detail: &str) -> Self {

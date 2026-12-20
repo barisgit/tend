@@ -1,4 +1,4 @@
-//! The daemon's workers: one child process per destination plus the cleanup worker, their
+//! The daemon's workers: one child process per destination plus cleanup and archive, their
 //! event pipes and the watchdog.
 //!
 //! launchd restarts a crashed daemon but not a hung child, so the daemon watches each worker's
@@ -25,6 +25,8 @@ use crate::state::WorkerPid;
 
 /// The cleanup worker's label; destination names cannot contain brackets.
 pub const CLEANUP: &str = "[cleanup]";
+pub const ARCHIVE: &str = "[archive]";
+pub(super) const ARCHIVE_ENV: &str = "TEND_ARCHIVE_WORKER";
 
 /// How long `stop_all` waits for workers to record an interrupted attempt before killing them.
 pub const STOP_GRACE: Duration = Duration::from_secs(30);
@@ -33,6 +35,7 @@ pub const STOP_GRACE: Duration = Duration::from_secs(30);
 pub struct Ended {
     pub destination: String,
     pub hung: Option<(Task, Timestamp)>,
+    pub killed: bool,
 }
 
 struct Worker {
@@ -43,7 +46,7 @@ struct Worker {
     killed: bool,
 }
 
-/// The running workers, keyed by label: the destination name, or [`CLEANUP`].
+/// The running workers, keyed by destination name, [`CLEANUP`] or [`ARCHIVE`].
 pub struct Children {
     stall: Duration,
     workers: BTreeMap<String, Worker>,
@@ -66,6 +69,10 @@ impl Children {
         self.workers.contains_key(destination)
     }
 
+    pub fn busy(&self) -> bool {
+        !self.workers.is_empty()
+    }
+
     /// The running workers, labelled by destination, for the daemon record.
     pub fn running(&self) -> Vec<WorkerPid> {
         self.workers
@@ -81,7 +88,11 @@ impl Children {
     /// reaches restic and rule processes.
     pub fn spawn(&mut self, destination: &str, args: &[&OsStr]) -> anyhow::Result<()> {
         let exe = std::env::current_exe().context("cannot find the tend binary")?;
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        if destination == ARCHIVE {
+            command.env(ARCHIVE_ENV, "1");
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -95,6 +106,7 @@ impl Children {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 if let Ok(event) = serde_json::from_str(&line)
+                    && (name != ARCHIVE || matches!(event, WorkerEvent::Progress { .. }))
                     && sender.send((name.clone(), event)).is_err()
                 {
                     break;
@@ -136,10 +148,11 @@ impl Children {
         }
         for (destination, worker) in &mut self.workers {
             if !worker.killed && worker.last_advance.elapsed() > self.stall {
-                let task = worker
-                    .task
-                    .as_ref()
-                    .map_or_else(|| "startup".to_owned(), |(task, _)| task.to_string());
+                let task = match &worker.task {
+                    Some((task, _)) => task.to_string(),
+                    None if destination == ARCHIVE => "archive".to_owned(),
+                    None => "startup".to_owned(),
+                };
                 log(&format!(
                     "{destination}: {task} made no progress for {}s; killing it",
                     self.stall.as_secs()
@@ -183,6 +196,7 @@ impl Children {
             }
             ended.push(Ended {
                 destination: destination.clone(),
+                killed: worker.killed,
                 hung: worker.killed.then(|| worker.task.take()).flatten(),
             });
             false

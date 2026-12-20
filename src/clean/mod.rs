@@ -16,14 +16,13 @@ mod quarantine;
 mod scan;
 
 use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::bail;
 use serde::Serialize;
 
-use crate::config::{Config, Mode, Rule};
+use crate::config::{Artifact, Config, Mode, Password, Rule};
 use crate::locations::Locations;
 use crate::restic::Repository;
 use crate::walk::{self, Coverage};
@@ -31,8 +30,9 @@ use crate::walk::{self, Coverage};
 pub use act::{Busy, run};
 pub use command::{Ran, Run, RunResult, RunVerdict};
 pub use evaluate::{serve as serve_rule, serve_due};
-use guards::{OpenFiles, Protected};
+pub(crate) use guards::{OpenFiles, Protected};
 pub use quarantine::{Action, ActionResult};
+pub(crate) use quarantine::{hold, publish, remove_verified};
 use scan::Candidate;
 
 /// The engine's verdict on one finding, as if its rule were in delete mode.
@@ -177,6 +177,7 @@ fn plan_rules(
     plan.walk_errors = reports.into_iter().flat_map(|r| r.errors).collect();
     let protected = protected(config, locations);
     let open = OpenFiles::snapshot();
+    let open = open.as_ref().map_err(String::as_str);
     for rule in rules {
         let candidates = scan::scan(&rule.roots, &rule.table);
         match select(rule, candidates, locations, ctx, now) {
@@ -184,7 +185,7 @@ fn plan_rules(
                 .findings
                 .extend(selected.into_iter().map(|(candidate, why)| {
                     let covered = coverage.covers(&candidate.path);
-                    let verdict = verdict(&candidate, covered, &protected, &open, now);
+                    let verdict = verdict(&candidate, covered, &protected, open, now);
                     finding(rule, candidate, why, covered, verdict)
                 })),
             Err(e) => plan.rule_errors.push(RuleError {
@@ -197,29 +198,59 @@ fn plan_rules(
 }
 
 /// What G1 protects for `config`: home, every root, the quarantine and tend's own files.
-fn protected(config: &Config, locations: &Locations) -> Protected {
+pub(crate) fn protected(config: &Config, locations: &Locations) -> Protected {
     let roots = config
         .sets
         .iter()
         .flat_map(|s| s.roots.iter())
         .chain(config.rules.iter().flat_map(|r| r.roots.iter()))
         .cloned();
-    let own = [locations.state_dir.clone(), locations.config_file.clone()]
-        .into_iter()
-        .chain(config.destinations.iter().filter_map(|d| {
-            match Repository::parse(&d.repo, locations) {
-                Repository::Local(path) => Some(fs::canonicalize(&path).unwrap_or(path)),
-                Repository::Remote => None,
-            }
-        }));
+    let mut own = vec![locations.state_dir.clone(), locations.config_file.clone()];
+    for destination in &config.destinations {
+        if let Repository::Local(path) = Repository::parse(&destination.repo, locations) {
+            own.push(path);
+        }
+        if let Password::File { path } = &destination.password {
+            own.push(locations.expand(path));
+        }
+    }
     Protected::new(&locations.home, roots, &locations.quarantine_dir(), own)
+}
+
+/// Whether the engine would remove `path` as an artifact of `table` were a delete-mode rule
+/// to find it uncovered: a row's directory beside its markers with a valid signature inside,
+/// passing G1, G3 and G4. `Ok` names the row; `Err` says why not. Coverage and consent stay
+/// the caller's.
+pub(crate) fn regenerable(
+    path: &Path,
+    table: &[Artifact],
+    protected: &Protected,
+    open: &OpenFiles,
+    now: SystemTime,
+) -> Result<String, String> {
+    let candidate =
+        scan::candidate(path, table).ok_or_else(|| "not a standard artifact".to_owned())?;
+    let verdict = verdict(&candidate, false, protected, Ok(open), now);
+    match &verdict {
+        Verdict::WouldDelete => Ok(candidate.artifact),
+        Verdict::SuggestNoSignature => Err(format!(
+            "{} without the signature its tool writes",
+            candidate.artifact
+        )),
+        Verdict::Blocked { detail, .. } => Err(format!(
+            "{} {}: {detail}",
+            candidate.artifact,
+            verdict.label()
+        )),
+        Verdict::SuggestCovered => Err(format!("{} is backed up", candidate.artifact)),
+    }
 }
 
 fn verdict(
     candidate: &Candidate,
     covered: bool,
     protected: &Protected,
-    open: &Result<OpenFiles, String>,
+    open: Result<&OpenFiles, &str>,
     now: SystemTime,
 ) -> Verdict {
     let blocked = |guard, detail| Verdict::Blocked { guard, detail };
@@ -234,7 +265,7 @@ fn verdict(
     }
     let busy = match open {
         Ok(open) => open.g3(candidate),
-        Err(e) => Err(e.clone()),
+        Err(e) => Err(e.to_owned()),
     };
     if let Err(detail) = busy {
         return blocked(Guard::G3, detail);

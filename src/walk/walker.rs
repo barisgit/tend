@@ -20,10 +20,10 @@ use super::layers::{self, Decision, Layers};
 use super::repo::{self, Repo};
 use super::sample::Sampler;
 use super::{Excluded, Reason, WalkReport, exclude_file, included};
+use crate::config::BackupSet;
 
 pub(super) fn walk(
-    roots: &[PathBuf],
-    exclude: &[String],
+    set: &BackupSet,
     state_dir: &Path,
     measure: bool,
     mut sampler: Option<&mut Sampler>,
@@ -31,11 +31,11 @@ pub(super) fn walk(
     let start = Instant::now();
     let mut folders = Vec::new();
     let mut report = WalkReport {
-        roots: roots.to_vec(),
+        roots: set.roots.clone(),
         ..WalkReport::default()
     };
-    for root in roots {
-        let (layers, errors) = Layers::root(root, exclude);
+    for root in &set.roots {
+        let (layers, errors) = Layers::root(root, &set.exclude, &set.keep);
         report.errors.extend(errors);
         let Ok(meta) = fs::symlink_metadata(root) else {
             report
@@ -60,72 +60,102 @@ pub(super) fn walk(
         report.excluded.extend(out);
     }
     report.included = included::largest(&folders, &report.roots, report.included_bytes);
+    split_unnameable(&mut report);
+    report.duration = start.elapsed();
+    report
+}
+
+fn split_unnameable(report: &mut WalkReport) {
     let (nameable, unnameable): (Vec<_>, Vec<_>) = report
         .excluded
         .drain(..)
         .partition(|e| exclude_file::line(&e.path).is_some());
     report.excluded = nameable;
     report.unnameable = unnameable.into_iter().map(|e| e.path).collect();
+}
+
+/// The walk of `dir` alone, with the filter in force where it lies under one of the set's
+/// roots: what a full walk reports at and below a directory it keeps. A `dir` the set
+/// drops, or a path to it that cannot be read, is an error, never an empty selection.
+pub(super) fn walk_under(set: &BackupSet, state_dir: &Path, dir: &Path) -> WalkReport {
+    let start = Instant::now();
+    let mut report = WalkReport {
+        roots: vec![dir.to_owned()],
+        ..WalkReport::default()
+    };
+    let Some(root) = set.roots.iter().find(|root| dir.starts_with(root)) else {
+        report
+            .errors
+            .push(format!("{} is outside the set", dir.display()));
+        return report;
+    };
+    let (layers, errors) = Layers::root(root, &set.exclude, &set.keep);
+    report.errors.extend(errors);
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        report
+            .errors
+            .push(format!("root {} is missing", root.display()));
+        return report;
+    };
+    let mut walker = Walker::new(state_dir, meta.dev(), &mut report);
+    walker.add_enclosing_tracked(root);
+    let mut out = Vec::new();
+    match walker.chain(root, layers, dir) {
+        Ok((layers, rescue)) => {
+            walker.visit(dir, &layers, rescue.as_ref(), &mut out);
+        }
+        Err(Chain::Unreadable) => walker
+            .report
+            .errors
+            .push(format!("cannot read the path to {}", dir.display())),
+        Err(Chain::Dropped) => walker
+            .report
+            .errors
+            .push(format!("{} is not backed up", dir.display())),
+    }
+    report.excluded = out;
+    split_unnameable(&mut report);
     report.duration = start.elapsed();
     report
 }
 
-/// Whether the walk of `roots` would back up `dir` or anything under it, deciding only the
+/// Whether the walk of the set would back up `dir` or anything under it, deciding only the
 /// directories from the root down to `dir` and, when git ignores `dir`, what its subtree
 /// rescues. Agrees with a full walk's [`super::Coverage`]; anything this cannot read counts
 /// as covered: coverage recomputed at action time fails closed.
-pub(super) fn covers(roots: &[PathBuf], exclude: &[String], state_dir: &Path, dir: &Path) -> bool {
-    roots
+pub(super) fn covers(set: &BackupSet, state_dir: &Path, dir: &Path) -> bool {
+    set.roots
         .iter()
         .filter(|root| dir.starts_with(root))
-        .any(|root| chain_covers(root, exclude, state_dir, dir))
+        .any(|root| chain_covers(set, root, state_dir, dir))
 }
 
-fn chain_covers(root: &Path, exclude: &[String], state_dir: &Path, target: &Path) -> bool {
-    let (mut layers, _) = Layers::root(root, exclude);
+fn chain_covers(set: &BackupSet, root: &Path, state_dir: &Path, target: &Path) -> bool {
+    let (layers, _) = Layers::root(root, &set.exclude, &set.keep);
     let Ok(meta) = fs::symlink_metadata(root) else {
         return true;
     };
     let mut report = WalkReport::default();
-    let mut walker = Walker {
-        state_dir,
-        dev: meta.dev(),
-        tracked: HashSet::new(),
-        measure: false,
-        folders: Vec::new(),
-        sampler: None,
-        report: &mut report,
-    };
+    let mut walker = Walker::new(state_dir, meta.dev(), &mut report);
     walker.add_enclosing_tracked(root);
-    let Ok(relative) = target.strip_prefix(root) else {
-        return true;
-    };
-    let mut dir = root.to_path_buf();
-    let mut rescue: Option<Reason> = None;
-    for component in relative.components() {
-        let Ok(entries) = read_dir_sorted(&dir) else {
-            return true;
-        };
-        let (next, kept_rescue) = walker.enter(&dir, &entries, &layers, rescue.as_ref());
-        let kept_rescue = kept_rescue.cloned();
-        layers = next;
-        let child = dir.join(component);
-        if walker.is_mount(&child) {
-            return false;
-        }
-        rescue = match walker.decide(&child, true, &layers, kept_rescue.as_ref()) {
-            Decision::Keep => None,
-            Decision::DropForBackup(_) => return false,
-            Decision::DropForGit(reason) => Some(reason),
-        };
-        dir = child;
+    match walker.chain(root, layers, target) {
+        Err(Chain::Unreadable) => true,
+        Err(Chain::Dropped) => false,
+        // Inside a directory git ignores, only nested repositories and tracked files are kept.
+        Ok((layers, rescue)) => rescue.is_none_or(|reason| {
+            walker
+                .visit(target, &layers, Some(&reason), &mut Vec::new())
+                .kept
+        }),
     }
-    // Inside a directory git ignores, only nested repositories and tracked files are kept.
-    rescue.is_none_or(|reason| {
-        walker
-            .visit(target, &layers, Some(&reason), &mut Vec::new())
-            .kept
-    })
+}
+
+/// Why the path from a root down to a directory ends before it.
+enum Chain {
+    /// A directory on the way could not be read.
+    Unreadable,
+    /// The set drops the directory or an ancestor, or it lies on another filesystem.
+    Dropped,
 }
 
 struct Walker<'a> {
@@ -153,7 +183,49 @@ struct Visit {
     kept_bytes: u64,
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
+    fn new(state_dir: &'a Path, dev: u64, report: &'a mut WalkReport) -> Self {
+        Self {
+            state_dir,
+            dev,
+            tracked: HashSet::new(),
+            measure: false,
+            folders: Vec::new(),
+            sampler: None,
+            report,
+        }
+    }
+
+    /// The layers in force for `target`'s children and the git reason when `target` lies
+    /// inside a directory git ignores, deciding each directory from `root` down.
+    fn chain(
+        &mut self,
+        root: &Path,
+        mut layers: Layers,
+        target: &Path,
+    ) -> Result<(Layers, Option<Reason>), Chain> {
+        let relative = target.strip_prefix(root).map_err(|_| Chain::Dropped)?;
+        let mut dir = root.to_path_buf();
+        let mut rescue: Option<Reason> = None;
+        for component in relative.components() {
+            let entries = read_dir_sorted(&dir).map_err(|_| Chain::Unreadable)?;
+            let (next, kept_rescue) = self.enter(&dir, &entries, &layers, rescue.as_ref());
+            let kept_rescue = kept_rescue.cloned();
+            layers = next;
+            let child = dir.join(component);
+            if self.is_mount(&child) {
+                return Err(Chain::Dropped);
+            }
+            rescue = match self.decide(&child, true, &layers, kept_rescue.as_ref()) {
+                Decision::Keep => None,
+                Decision::DropForBackup(_) => return Err(Chain::Dropped),
+                Decision::DropForGit(reason) => Some(reason),
+            };
+            dir = child;
+        }
+        Ok((layers, rescue))
+    }
+
     /// A root inside a repository still keeps that repository's tracked files.
     fn add_enclosing_tracked(&mut self, root: &Path) {
         if root.join(".git").symlink_metadata().is_ok() {
@@ -309,6 +381,13 @@ impl Walker<'_> {
                     visit.kept = true;
                 } else {
                     visit.bytes += inner.bytes;
+                    // Folding hides the set's own drops inside; archive must still see them.
+                    self.report.dropped_in_ignored.extend(
+                        below
+                            .into_iter()
+                            .filter(|e| !matches!(e.reason, Reason::Gitignore { .. }))
+                            .map(|e| e.path),
+                    );
                     out.push(excluded(path, true, inner.bytes, reason));
                 }
             }
@@ -326,6 +405,7 @@ impl Walker<'_> {
 
     fn enter_repository(&mut self, work_tree: &Path, layers: &Layers) -> Layers {
         self.report.repositories += 1;
+        self.report.work_trees.push(work_tree.to_owned());
         let repo = Repo::open(work_tree);
         self.tracked.extend(repo.tracked_ignored);
         if let Some(error) = &repo.git_error {

@@ -16,13 +16,13 @@ use crate::locations::canonical;
 /// A candidate must be untouched this long (G4).
 pub const IDLE: Duration = Duration::from_hours(24);
 
-/// Paths G1 never lets a candidate be, contain or lie inside. Every path is canonical, so a
-/// state directory reached through a symlink (`/tmp` is `/private/tmp`) still matches.
+/// Paths G1 never lets a candidate be, contain or lie inside. Protect both the configured
+/// path and its canonical target so retiring a checkout cannot break a symlink to a key.
 pub struct Protected {
     pub home: PathBuf,
     /// Set and rule roots: a candidate may not be one or an ancestor of one.
     pub roots: Vec<PathBuf>,
-    /// tend's quarantine, state directory, config file and local restic repositories.
+    /// Quarantine, state, config, password files and local restic repositories.
     pub own: Vec<PathBuf>,
     /// Device of the quarantine: a rename into it works only on the same filesystem.
     pub quarantine_dev: Option<u64>,
@@ -44,7 +44,7 @@ impl Protected {
             home: canonical(home),
             roots: roots.into_iter().map(|r| canonical(&r)).collect(),
             own: std::iter::once(quarantine)
-                .chain(own.into_iter().map(|o| canonical(&o)))
+                .chain(own.into_iter().flat_map(|path| [canonical(&path), path]))
                 .collect(),
             quarantine_dev,
         }
@@ -115,6 +115,8 @@ fn tracked_files(path: &Path) -> Result<(), String> {
         .arg("-C")
         .arg(work_tree)
         .args(["--literal-pathspecs", "-c", "core.precomposeunicode=false"])
+        // As in the walk: a repository's config must not start a monitor process.
+        .args(["-c", "core.fsmonitor=false"])
         .args(["ls-files", "-z", "--"])
         .args(spellings(relative.as_os_str()))
         .output()

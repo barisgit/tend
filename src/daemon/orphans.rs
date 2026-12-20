@@ -23,7 +23,7 @@ pub fn stop(recorded: &[WorkerPid]) {
         .iter()
         .filter_map(|worker| {
             let pid = Pid::from_raw(i32::try_from(worker.pid).ok()?)?;
-            is_worker(pid, &prefix).then(|| {
+            is_worker(pid, &prefix, &worker.label).then(|| {
                 log(&format!(
                     "orphaned worker {} (pid {}) from a previous daemon; stopping it",
                     worker.label, worker.pid
@@ -50,8 +50,8 @@ pub fn stop(recorded: &[WorkerPid]) {
 
 /// Guards against pid reuse: the process leads its own group (workers start with
 /// `process_group(0)`) and its command line is this binary running `worker` or
-/// `clean-worker`.
-fn is_worker(pid: Pid, exe_prefix: &str) -> bool {
+/// `clean-worker`, or the recorded daemon archive invocation.
+fn is_worker(pid: Pid, exe_prefix: &str, label: &str) -> bool {
     if getpgid(Some(pid)).ok() != Some(pid) {
         return false;
     }
@@ -63,8 +63,13 @@ fn is_worker(pid: Pid, exe_prefix: &str) -> bool {
         return false;
     };
     let command = String::from_utf8_lossy(&output.stdout);
-    command.starts_with(exe_prefix)
-        && (command.contains(" worker ") || command.contains(" clean-worker "))
+    let Some(args) = command.strip_prefix(exe_prefix) else {
+        return false;
+    };
+    if label == super::children::ARCHIVE {
+        return args.starts_with("--config ") && args.trim_end().ends_with(" archive --apply");
+    }
+    args.contains(" worker ") || args.contains(" clean-worker ")
 }
 
 fn alive(group: Pid) -> bool {

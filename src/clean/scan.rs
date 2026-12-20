@@ -82,15 +82,39 @@ fn visit<'t>(
             continue;
         }
         let path = dir.join(name);
-        let row = table
-            .iter()
-            .find(|row| row.dirs.iter().any(|d| d == name) && row.markers.iter().all(|m| has(m)));
-        if let Some(row) = row {
+        if let Some(row) = row(table, name, has) {
             found.push((path, dir.to_path_buf(), row));
         } else if fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == dev) {
             stack.push(path);
         }
     }
+}
+
+/// The first row naming `dir` whose markers `has` finds beside it.
+fn row<'t>(table: &'t [Artifact], dir: &str, has: impl Fn(&str) -> bool) -> Option<&'t Artifact> {
+    table
+        .iter()
+        .find(|row| row.dirs.iter().any(|d| d == dir) && row.markers.iter().all(|m| has(m)))
+}
+
+/// `path` as a measured candidate of `table`: a real directory some row names, beside that
+/// row's markers. The same match as [`scan`], for one known path.
+pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
+    if !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let project = path.parent()?;
+    let name = path.file_name()?.to_str()?;
+    let row = row(table, name, |marker| {
+        project.join(marker).symlink_metadata().is_ok()
+    })?;
+    Some(Candidate {
+        signature: signature(path, &row.signatures),
+        measure: measure(path),
+        path: path.to_owned(),
+        project: project.to_owned(),
+        artifact: row.name.clone(),
+    })
 }
 
 /// Measures candidates on a few threads; subtree walks dominate a clean pass.

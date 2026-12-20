@@ -30,14 +30,20 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.status.success(), "git {args:?}: {status:?}");
 }
 
-fn walk(root: &Path, exclude: &[&str]) -> WalkReport {
-    let set = BackupSet {
+fn set(root: &Path, exclude: &[&str], keep: &[&str]) -> BackupSet {
+    let lines = |lines: &[&str]| lines.iter().map(|s| (*s).to_owned()).collect();
+    BackupSet {
         name: "t".to_owned(),
         roots: vec![root.to_path_buf()],
-        exclude: exclude.iter().map(|s| (*s).to_owned()).collect(),
+        archive_after: None,
+        exclude: lines(exclude),
+        keep: lines(keep),
         to: vec![],
-    };
-    super::walk(&set, Path::new("/nonexistent-state"))
+    }
+}
+
+fn walk(root: &Path, exclude: &[&str]) -> WalkReport {
+    super::walk(&set(root, exclude, &[]), Path::new("/nonexistent-state"))
 }
 
 fn excluded(report: &WalkReport, root: &Path) -> Vec<String> {
@@ -179,12 +185,7 @@ fn coverage_now_agrees_with_a_full_walk_for_every_directory() {
     let exclude = ["*.tmp", "src/"];
     let report = walk(&root, &exclude);
     let coverage = Coverage::new([&report]);
-    let set = BackupSet {
-        name: "t".to_owned(),
-        roots: vec![root.clone()],
-        exclude: exclude.iter().map(|s| (*s).to_owned()).collect(),
-        to: vec![],
-    };
+    let set = set(&root, &exclude, &[]);
     let mut dirs = vec![root.clone()];
     let mut checked = 0;
     while let Some(next) = dirs.pop() {
@@ -267,4 +268,85 @@ fn a_byte_order_mark_does_not_cost_the_first_line() {
     let report = walk(&root, &[]);
     assert!(report.excluded.is_empty(), "{:?}", report.excluded);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+#[test]
+fn keep_lines_rescue_what_git_ignores_but_never_what_the_set_drops() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root.join(".gitignore"), ".env*\nsecret/\n");
+    write(&root.join(".env"), "kept");
+    write(&root.join("app/.env.local"), "kept");
+    write(&root.join("secret/.env"), "inside an ignored directory");
+    write(&root.join("dropped/.env"), "set exclude");
+    write(&root.join("deeper/.resticignore"), ".env\n");
+    write(&root.join("deeper/.env"), "resticignore drop");
+    let report = super::walk(
+        &set(&root, &["dropped/.env"], &[".env", ".env.*"]),
+        Path::new("/nonexistent-state"),
+    );
+    assert_eq!(
+        excluded(&report, &root),
+        ["deeper/.env", "dropped/.env", "secret"]
+    );
+    assert_eq!(
+        excluded(&walk(&root, &[]), &root),
+        [
+            ".env",
+            "app/.env.local",
+            "deeper/.env",
+            "dropped/.env",
+            "secret"
+        ],
+        "keep is opt-in"
+    );
+}
+
+#[test]
+fn a_walk_under_one_kept_directory_agrees_with_the_full_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fixture(dir.path());
+    write(&root.join("vendor/lib/out/deep/x.o"), "o");
+    write(&root.join("vendor/lib/.DS_Store"), "finder");
+    let set = set(&root, &["*.tmp", ".DS_Store"], &[]);
+    let state = Path::new("/nonexistent-state");
+    let full = super::walk(&set, state);
+    let coverage = Coverage::new([&full]);
+    let under = |report: &WalkReport, dir: &Path| {
+        let mut paths: Vec<_> = report
+            .excluded
+            .iter()
+            .filter(|e| e.path.starts_with(dir) && e.path != dir)
+            .map(|e| (e.path.clone(), e.reason.clone()))
+            .collect();
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+        paths
+    };
+    let mut dirs = vec![root.clone()];
+    let mut checked = 0;
+    while let Some(next) = dirs.pop() {
+        if coverage.covers(&next) && !full.excluded.iter().any(|e| e.path == next) {
+            let part = super::walk_under(&set, state, &next);
+            assert!(part.errors.is_empty(), "{:?}", part.errors);
+            assert_eq!(
+                under(&part, &next),
+                under(&full, &next),
+                "{}",
+                next.display()
+            );
+            checked += 1;
+        }
+        for entry in fs::read_dir(&next).unwrap().flatten() {
+            if entry.file_type().unwrap().is_dir() && entry.file_name() != ".git" {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    assert!(checked >= 5, "{checked}");
+    let excluded = super::walk_under(&set, state, &root.join("data/inner"));
+    assert!(
+        !excluded.errors.is_empty(),
+        "a dropped directory is no selection"
+    );
 }

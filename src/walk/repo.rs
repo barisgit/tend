@@ -60,7 +60,14 @@ pub(super) fn tracked_ignored(dir: &Path) -> Result<HashSet<PathBuf>, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["ls-files", "-ci", "--exclude-standard", "-z"])
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "-ci",
+            "--exclude-standard",
+            "-z",
+        ])
         .output()
         .map_err(|e| format!("cannot run git in {}: {e}", dir.display()))?;
     if !output.status.success() {

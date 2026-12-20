@@ -1,8 +1,25 @@
-//! A destination's schedule settings: `every` and `keep`. Nothing else about scheduling
-//! is configurable: prune and check cadences and the power gate are fixed.
+//! Backup schedule, retention and minimum archive age. Prune and check cadences are fixed.
+
+use crate::diagnostic::{Code, Diagnostic};
+use std::time::Duration;
 
 use jiff::SignedDuration;
 use serde::Serialize;
+
+/// Archiving retires a checkout; never accept an interval under one day.
+pub(super) fn archive_age(set: &str, text: &str) -> Result<Duration, Diagnostic> {
+    parse_duration(text)
+        .and_then(|d| Duration::try_from(d).ok())
+        .filter(|age| *age >= Duration::from_hours(24))
+        .ok_or_else(|| {
+            Diagnostic::error(
+                Code::InvalidArchiveAfter,
+                format!(
+                    "backup set {set}: archive_after = {text:?} must be a duration of at least 24h"
+                ),
+            )
+        })
+}
 
 /// Backup interval when `every` is omitted.
 pub const DEFAULT_EVERY: SignedDuration = SignedDuration::from_hours(24);

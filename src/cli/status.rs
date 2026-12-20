@@ -99,6 +99,12 @@ pub fn run(
         needs_you: [
             schedule::alerts(&records, now),
             schedule::cleanup_alerts(cleanup.as_ref()),
+            state
+                .archive_error(config.archiving_enabled())?
+                .as_deref()
+                .map(Alert::archive_error)
+                .into_iter()
+                .collect(),
         ]
         .concat(),
     };

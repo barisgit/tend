@@ -11,12 +11,15 @@ pub mod contained;
 mod eval;
 mod policy;
 mod store;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ignore::gitignore::GitignoreBuilder;
 use jiff::SignedDuration;
@@ -27,7 +30,7 @@ use crate::locations::Locations;
 
 pub use check::check;
 pub use command::{DEFAULT_TIMEOUT, DeclaredCommand};
-pub(crate) use eval::{ConfigFunction, call as call_function};
+pub(crate) use eval::{ConfigFunction, call as call_function, std_artifacts};
 pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
 
 /// A validated configuration: names are unique, references resolve, roots exist and are
@@ -69,7 +72,12 @@ pub struct BackupSet {
     pub roots: Vec<PathBuf>,
     /// Gitignore-syntax lines relative to each root; they can only drop paths.
     pub exclude: Vec<String>,
+    /// Patterns, written without `!`, that keep what git ignores, like `!` lines of a
+    /// `.resticignore` at each root.
+    pub keep: Vec<String>,
     pub to: Vec<String>,
+    /// Explicit opt-in to archiving; omission never authorizes an archive.
+    pub archive_after: Option<Duration>,
 }
 
 /// A cleanup rule: artifact-table candidates under `roots`, optionally filtered by `evaluate`.
@@ -120,6 +128,10 @@ impl Mode {
 }
 
 impl Config {
+    pub fn archiving_enabled(&self) -> bool {
+        self.sets.iter().any(|set| set.archive_after.is_some())
+    }
+
     pub fn destination(&self, name: &str) -> Option<&Destination> {
         self.destinations.iter().find(|d| d.name == name)
     }
@@ -339,10 +351,18 @@ impl<'a> Validator<'a> {
                 let roots = self.roots(&format!("backup set {}", set.name), &set.roots);
                 self.outside_quarantine(&set.name, &roots);
                 self.excludes(&set.name, &set.exclude);
+                self.keeps(&set.name, &set.keep);
+                let archive_after = set.archive_after.as_deref().and_then(|text| {
+                    policy::archive_age(&set.name, text)
+                        .map_err(|error| self.errors.push(error))
+                        .ok()
+                });
                 BackupSet {
+                    archive_after,
                     name: set.name,
                     roots,
                     exclude: set.exclude,
+                    keep: set.keep,
                     to: set.to,
                 }
             })
@@ -519,6 +539,27 @@ impl<'a> Validator<'a> {
                     Code::InvalidExclude,
                     format!("backup set {set}: exclude line {line:?}: {e}"),
                 ));
+            }
+        }
+    }
+
+    /// Each keep line is one pattern the walk applies as a `!` line; it cannot drop anything.
+    fn keeps(&mut self, set: &str, lines: &[String]) {
+        let mut builder = GitignoreBuilder::new(Path::new("/"));
+        for line in lines {
+            let text = line.trim();
+            let problem = if text != line {
+                Some("must not have surrounding whitespace".to_owned())
+            } else if text.is_empty() || text.starts_with(['#', '!']) {
+                Some("must be a pattern, written without `!`".to_owned())
+            } else {
+                let parsed = builder.add_line(None, &format!("!{line}"));
+                parsed.err().map(|e| e.to_string())
+            };
+            if let Some(problem) = problem {
+                let message = format!("backup set {set}: keep line {line:?} {problem}");
+                self.errors
+                    .push(Diagnostic::error(Code::InvalidKeep, message));
             }
         }
     }

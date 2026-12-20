@@ -15,6 +15,8 @@ from the daemon. Design and its reasons:
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
 | `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, next run and failures; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
+| `tend archive --dry-run` | Offline preview of inactive repositories in opted-in sets; `--apply` verifies origin and every archived copy, then replaces eligible checkouts with `.tend` markers |
+| `tend restore PATH.tend` | Verify and restore one archived checkout beside its marker, without overwriting existing files |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd or systemd runs it |
 | `tend agent print [--program PATH]` | Prints a systemd user unit on Linux or a LaunchAgent plist on macOS; installs nothing |
 | `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules and runs the due `mode = "delete"` commands; `--rule` plans that rule alone, without commands; `--dry-run` stops after the plan. Exit 1 when a rule failed, a removal did not finish or a command or its `due` failed, 75 when another cleanup runs |
@@ -133,6 +135,72 @@ tend is stopped.
 A run writes `command-start` and `command-end` to the ledger and reports freed space as the change
 in free bytes around it, which is approximate.
 
+## Archive inactive Git repositories
+
+Archiving is off by default. **Enabling it authorizes automatic removal of checkouts**,
+not just build outputs. First test a copy of your config, not the one the daemon reloads.
+In that copy, add `archive_after` to the appropriate set, for example:
+
+```python
+backup_set(name = "code", roots = ["~/Programming_local"], to = [onedrive], archive_after = "60d")
+```
+
+```sh
+tend --config /tmp/my-preview.star archive --dry-run
+```
+
+Keep the root above the repositories. The offline preview checks local origin-tracking
+branches; it cannot prove the remote is reachable or its tags match. A candidate is not a
+promise of space. Idle means no file, including under `.git`, was **modified** recently;
+directory times are ignored, so cleanup removing `node_modules` does not reset the clock.
+Reading a file or copying a tree with preserved timestamps may leave it looking idle.
+
+Archive uses the backup set's selection. Tend discards an excluded directory only if
+`std_artifacts` recognizes it and cleanup's safety checks pass. Other exclusions block
+archiving, including ignored videos, `.DS_Store` and `.env`. The preview shows why:
+
+```text
+blocked  1.2 GiB  ~/Programming_local/demo  2 excluded path(s) block archive: back them up or remove them
+  discard  840 MiB  target  cargo-target
+  blocks   310 MiB  clip.mp4  ~/Programming_local/demo/.gitignore *.mp4; not a standard artifact
+  blocks   4.0 KiB  .env  ~/Programming_local/demo/.gitignore .env; not a standard artifact
+```
+
+Remove a blocker, or have backup keep it: a `!` line in a `.resticignore`, or the set's
+`keep` lines, which re-include what git ignores in every repository of the set
+(`keep = std_keep` is `.env` and `.env.*`; opt in with `load("std.star", "std_keep")`).
+Keep lines change the normal backup too and never override `exclude` or `.resticignore`.
+They do not reach inside an ignored parent directory. A path excluded inside an already
+verified discard goes with that artifact.
+
+**Exclusions are not a privacy boundary.** Restic reads the live checkout. An ignored file
+created after the final scan can reach a permanent snapshot. If the restored copy differs
+from the selection, tend keeps the checkout but does not erase the upload. Keep files that
+must never be uploaded outside the backup roots.
+
+The isolated Git check ignores global Git configuration. A file ignored only by your
+global ignore list counts as untracked. Open files, modified or untracked files, nested repositories,
+stashes, linked worktrees, local-only objects and ambiguous Git state block removal. Use only private trees
+where the daemon can see your processes. HTTPS requiring credential helpers and custom SSH
+aliases may fail the live check: tend does not execute project hooks or credential helpers.
+
+Once enabled in the live config, the daemon tries daily when power permits, **regardless of
+free space**. `tend archive --apply` runs it now. All local branches and tags must match
+`origin` live. Keep password files outside checkouts. Each destination must accept a separate archive of the selection, including `.git`,
+and restore it successfully for comparison before the original moves. A restored checkout lacks
+the discarded artifacts (listed in the marker's `discarded`); rebuild them. Plan for space for
+one full restore plus at least 1 GiB spare on the state volume. Archive snapshots carry only
+`tend:archive`, outside normal set retention, and persist even after restore. Don't run an
+unfiltered `restic forget` against that repository.
+
+For `~/Programming_local/demo.tend`, run `tend restore ~/Programming_local/demo.tend` or
+open it with the optional [Finder handler](macos/README.md). Restore needs the same machine
+name, set, root and at least one configured destination with the original snapshot; the set
+need no longer enable archiving. It tries other copies on error. The marker is removed only
+after the complete checkout is published. Only open markers you trust. If one goes missing,
+look for its `path` and `marker.json` in `~/.local/state/tend/archives/receipt-*` or recover
+it from an ordinary backup. Keep any interrupted `checkout` there until you have inspected it.
+
 ## The daemon
 
 `tend daemon` decides per (set, destination) what is due from the age of its last complete
@@ -148,7 +216,7 @@ and never wait for each other.
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
 | Drill | Weekly, after the check: per set, 30 random backed-up files unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
-| Cleanup | Hourly, and early (at most every 10 min) when free space drops below 50 GiB; a separate worker that never waits for backups or the network. Under low disk `std_idle` drops from 7 to 2 idle days (G4's 24 h stays) and the power hold does not apply |
+| Cleanup | Hourly, and early (at most every 10 min) when free space drops below 50 GiB; a separate worker that yields to a daily archive pass. Under low disk `std_idle` drops from 7 to 2 idle days (G4's 24 h stays) and the power hold does not apply |
 | Hold | On macOS, on battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume
@@ -163,6 +231,7 @@ the same conditions under "needs you":
 
 | Alert | Raised when |
 |---|---|
+| `archive-error` | An archive pass failed. Check the log and the receipt before retrying; an interrupted original is never automatically discarded |
 | `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index` (or `restic repair packs <ids>` for the damaged packs `restic check --read-data` names), `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
 | `failing` | Two or more failures in a row of a backup, forget, prune or check, other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |

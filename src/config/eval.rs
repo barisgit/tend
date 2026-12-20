@@ -58,6 +58,8 @@ pub(super) struct SetDecl {
     pub name: String,
     pub roots: Vec<String>,
     pub exclude: Vec<String>,
+    pub keep: Vec<String>,
+    pub archive_after: Option<String>,
     pub to: Vec<String>,
 }
 
@@ -284,6 +286,15 @@ fn std_module(globals: &Globals) -> anyhow::Result<FrozenModule> {
         drop(eval);
         module.freeze().map_err(|e| anyhow!("{e:?}"))
     })
+}
+
+/// The embedded `std_artifacts` table. Archive leaves out exactly these artifacts, never a
+/// user's own rows: a config edit must not widen what an archive discards.
+pub fn std_artifacts() -> anyhow::Result<Vec<Artifact>> {
+    let module = std_module(&globals())?;
+    let table = module.get("std_artifacts").map_err(|e| anyhow!("{e:?}"))?;
+    let json = table.value().to_json_value()?;
+    Ok(serde_json::from_value(json)?)
 }
 
 /// Resolves `load("std.star", ...)`; other loads are not supported yet.

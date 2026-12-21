@@ -5,7 +5,7 @@
 //! up more). The same report answers coverage for cleanup: a path is covered when some
 //! set's roots contain it and no excluded path is it or an ancestor.
 //!
-//! Kept regardless of `.gitignore`: `.git` entries (never descended), nested repositories
+//! Kept regardless of `.gitignore`: `.git` entries (descended only to sample), nested repositories
 //! under ignored directories, tracked files that match an ignore line, and what a `.resticignore`
 //! `!` line or the set's `keep` lines name. Kept regardless of anything except a set statement
 //! (`exclude` or `.resticignore`): nothing; those lines are the user's word about backup. Git
@@ -170,11 +170,18 @@ pub fn walk_measured(set: &BackupSet, state_dir: &Path) -> WalkReport {
     walker::walk(set, state_dir, true, None, &mut || {})
 }
 
-/// Up to `count` regular files the set backs up, drawn uniformly at random from those
-/// `accept` admits. Files inside `.git` are not walked, so never drawn.
-pub fn sample(set: &BackupSet, state_dir: &Path, count: usize, accept: Accept) -> Vec<PathBuf> {
+/// Up to `count` regular files the set backs up outside `.git` and up to `count` inside, each
+/// drawn uniformly at random from those `accept` admits. `progress` is called as in
+/// [`walk_with_progress`].
+pub fn sample(
+    set: &BackupSet,
+    state_dir: &Path,
+    count: usize,
+    accept: Accept,
+    progress: &mut dyn FnMut(),
+) -> Vec<PathBuf> {
     let mut sampler = sample::Sampler::new(count, accept);
-    walker::walk(set, state_dir, false, Some(&mut sampler), &mut || {});
+    walker::walk(set, state_dir, false, Some(&mut sampler), progress);
     sampler.into_chosen()
 }
 

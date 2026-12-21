@@ -176,7 +176,7 @@ struct Walker<'a> {
     measure: bool,
     /// Every visited directory and `.git` with the allocated bytes backed up below it.
     folders: Vec<(PathBuf, u64)>,
-    /// Offered every kept file outside `.git`, when sampling.
+    /// Offered every kept file, when sampling; only then is `.git` descended into.
     sampler: Option<&'a mut Sampler>,
     /// Called for every entry read, so a supervised caller's watchdog sees a long walk move
     /// and a walk blocked on one directory stays stalled.
@@ -292,6 +292,11 @@ impl<'a> Walker<'a> {
             let path = dir.join(&name);
             if name == ".git" {
                 visit.kept = true;
+                if let Some(sampler) = self.sampler.as_deref_mut()
+                    && file_type.is_dir()
+                {
+                    sampler.offer_git(&path, self.dev, self.progress);
+                }
                 let bytes = self.kept_size(&path, file_type.is_dir());
                 if bytes > 0 {
                     visit.kept_bytes += bytes;

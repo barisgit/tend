@@ -217,7 +217,7 @@ and never wait for each other.
 | Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest, and the last snapshot that held a root since removed from the set (below) and those a `selection-shrunk` alert names |
 | Prune | Weekly, once every set going to the destination has a snapshot |
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
-| Drill | Weekly, after the check: per set, 30 random backed-up files unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
+| Drill | Weekly, after the check: per set, 30 random backed-up files, and 30 from inside `.git` directories, unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
 | Cleanup | Hourly, and early (at most every 10 min) when free space drops below 50 GiB; a separate worker that yields to a daily archive pass. Under low disk `std_idle` drops from 7 to 2 idle days (G4's 24 h stays) and the power hold does not apply |
 | Hold | On macOS, on battery below 30 %, new work waits |
@@ -249,7 +249,7 @@ the same conditions under "needs you":
 | Alert | Raised when |
 |---|---|
 | `archive-error` | An archive pass failed. Check the log and the receipt before retrying; an interrupted original is never automatically discarded |
-| `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index` (or `restic repair packs <ids>` for the damaged packs `restic check --read-data` names), `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
+| `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. A drilled file that cannot be tested again (path too long, unreadable, no longer in the last snapshot) holds it until the file changes or is gone. Repair: `restic repair index` (or `restic repair packs <ids>` for the damaged packs `restic check --read-data` names), `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
 | `failing` | Two or more failures in a row of a backup, forget, prune or check, or of the comparison behind `selection-shrunk` (such as an ignore file with an invalid line), other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |
 | `selection-shrunk` | A rule change (an ignore line, `exclude`, `keep` or a removed root) dropped paths the previous snapshot holds. Names examples, what decided and that snapshot, which has them and is kept while the alert lasts. Shown for 7 days, or until the paths are backed up again and nothing under them is excluded. Changes made before the first backup with this version are not reported |

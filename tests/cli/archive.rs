@@ -287,18 +287,30 @@ fn only_standard_artifacts_are_discarded_and_keep_lines_unblock() {
 #[test]
 fn an_archive_without_its_artifacts_restores_what_backup_keeps() {
     let (s, repo) = rust_project();
-    config(&s, ", keep = [\".env\"]");
+    config(&s, ", keep = [\".env\"], exclude = [\"/demo/.DS_Store\"]");
+    write(&repo.join(".DS_Store"), "finder metadata");
+    write(&repo.join("folder/.DS_Store"), "kept by the set");
+    age(&repo);
+    let entry = preview(&s);
+    assert_eq!(entry["verdict"], "candidate", "{entry}");
+    assert_eq!(items(&entry, "discards", &repo)[0].0, ".DS_Store");
     s.init_repo("repo");
     let report = s.tend_json(&["archive", "--apply", "--json"]);
     let marker = s.path("code/demo.tend");
     assert!(marker.is_file() && !repo.exists(), "{report}");
     let uploaded = s.snapshot_paths();
     assert!(uploaded.contains(Path::new("/.env")), "{uploaded:?}");
+    assert!(!uploaded.contains(Path::new("/.DS_Store")), "{uploaded:?}");
+    assert!(
+        uploaded.contains(Path::new("/folder/.DS_Store")),
+        "{uploaded:?}"
+    );
     assert!(
         !uploaded.iter().any(|p| p.starts_with("/target")),
         "{uploaded:?}"
     );
     assert!(s.read("code/demo.tend").contains("\"target\""));
+    assert!(!s.read("code/demo.tend").contains(".DS_Store"));
     assert_success(&s, &["restore", "--", marker.to_str().unwrap()]);
     assert_eq!(s.read("code/demo/.env"), "SECRET=kept");
     assert_eq!(
@@ -306,7 +318,27 @@ fn an_archive_without_its_artifacts_restores_what_backup_keeps() {
         Path::new("Cargo.toml")
     );
     assert!(!repo.join("target").exists());
+    assert!(!repo.join(".DS_Store").exists());
+    assert_eq!(s.read("code/demo/folder/.DS_Store"), "kept by the set");
     git(&repo, &["fsck", "--full"]);
+}
+
+#[test]
+fn the_finder_exception_is_only_for_excluded_untracked_regular_files() {
+    let s = project();
+    let repo = s.path("code/demo");
+    config(&s, ", exclude = [\".DS_Store\"]");
+    write(&repo.join("tracked/.DS_Store"), "tracked data");
+    write(&repo.join("dir/.DS_Store/data"), "nested data");
+    commit(&repo, &["tracked/.DS_Store"]);
+    std::os::unix::fs::symlink("note", repo.join(".DS_Store")).unwrap();
+    age(&repo);
+    let entry = preview(&s);
+    assert_eq!(entry["verdict"], "blocked", "{entry}");
+    let blockers = items(&entry, "blockers", &repo);
+    let names: Vec<_> = blockers.iter().map(|b| b.0.as_str()).collect();
+    assert_eq!(names, [".DS_Store", "dir/.DS_Store", "tracked/.DS_Store"]);
+    assert!(items(&entry, "discards", &repo).is_empty(), "{entry}");
 }
 
 #[test]
@@ -343,20 +375,16 @@ fn every_other_exclusion_blocks_with_its_path_and_size() {
         )
     };
     let (found, discards) = blockers(&s);
-    assert!(discards.is_empty(), "{discards:?}");
+    assert_eq!(discards.len(), 1, "{discards:?}");
+    assert_eq!(discards[0].0, ".DS_Store");
     let names: Vec<&str> = found.iter().map(|b| b.0.as_str()).collect();
     assert_eq!(
         names,
-        [
-            ".DS_Store",
-            "clip.mp4",
-            "node_modules/.package-lock.json",
-            "target"
-        ],
+        ["clip.mp4", "node_modules/.package-lock.json", "target"],
         "{found:?}"
     );
-    assert!(found[1].1 >= 1 << 20, "{found:?}");
-    assert!(found[3].2.contains("signature"), "{found:?}");
+    assert!(found[0].1 >= 1 << 20, "{found:?}");
+    assert!(found[2].2.contains("signature"), "{found:?}");
     // A file the backup keeps inside an artifact keeps the artifact too.
     fs::remove_file(repo.join("clip.mp4")).unwrap();
     fs::remove_file(repo.join(".DS_Store")).unwrap();

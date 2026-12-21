@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use super::scan::Candidate;
 use crate::locations::canonical;
+use crate::walk;
 
 /// A candidate must be untouched this long (G4).
 pub const IDLE: Duration = Duration::from_hours(24);
@@ -100,7 +101,7 @@ pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
 /// Unicode normalisation (macOS writes NFD; an index entry made with `core.precomposeunicode`
 /// is NFC, one made on Linux keeps whatever bytes it had). With precomposition off, so git
 /// leaves argv alone, the path is asked under its original, NFC and NFD spellings.
-fn tracked_files(path: &Path) -> Result<(), String> {
+pub(crate) fn tracked_files(path: &Path) -> Result<(), String> {
     let Some(work_tree) = path
         .ancestors()
         .skip(1)
@@ -111,12 +112,8 @@ fn tracked_files(path: &Path) -> Result<(), String> {
     let relative = path
         .strip_prefix(work_tree)
         .map_err(|e| format!("cannot place in {}: {e}", work_tree.display()))?;
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(work_tree)
+    let output = walk::git(work_tree)
         .args(["--literal-pathspecs", "-c", "core.precomposeunicode=false"])
-        // As in the walk: a repository's config must not start a monitor process.
-        .args(["-c", "core.fsmonitor=false"])
         .args(["ls-files", "-z", "--"])
         .args(spellings(relative.as_os_str()))
         .output()

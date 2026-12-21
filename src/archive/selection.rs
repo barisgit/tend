@@ -1,6 +1,6 @@
 //! What an archive leaves out of a work tree. It uploads the backup set's selection; of what
-//! the set excludes there, only standard artifacts that cleanup's engine would remove may be
-//! discarded with the checkout. Anything else excluded blocks until it is backed up or removed.
+//! the set excludes there, standard artifacts that cleanup would remove and untracked Finder
+//! metadata may be discarded. Other exclusions block until backed up or removed.
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -22,7 +22,7 @@ pub struct Item {
 
 #[derive(Debug, Default)]
 pub(super) struct Selection {
-    /// Standard artifacts left out of the archive and removed with the checkout.
+    /// Paths left out of the archive and removed with the checkout.
     pub discards: Vec<Item>,
     pub blockers: Vec<Item>,
 }
@@ -46,7 +46,12 @@ impl Selection {
                 bytes: excluded.bytes,
                 why,
             };
-            match clean::regenerable(&excluded.path, judge.table, judge.protected, open, now) {
+            let discard = if finder_metadata(excluded) {
+                clean::tracked_files(&excluded.path).map(|()| "Finder metadata".to_owned())
+            } else {
+                clean::regenerable(&excluded.path, judge.table, judge.protected, open, now)
+            };
+            match discard {
                 Ok(artifact) => selection.discards.push(item(artifact)),
                 Err(why) => selection
                     .blockers
@@ -80,7 +85,23 @@ impl Selection {
     }
 }
 
-/// The discarded directories relative to `tree`, as [`super::tree::measure`] omits them.
+pub(super) fn finder_metadata_name(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == ".DS_Store")
+}
+
+fn finder_metadata(excluded: &walk::Excluded) -> bool {
+    finder_metadata_name(&excluded.path)
+        && !matches!(
+            excluded.reason,
+            walk::Reason::OtherFilesystem | walk::Reason::StateDir
+        )
+        && excluded
+            .path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file())
+}
+
+/// The discarded paths relative to `tree`, as [`super::tree::measure`] omits them.
 pub(super) fn omit(tree: &Path, discards: &[Item]) -> Result<BTreeSet<PathBuf>> {
     discards
         .iter()

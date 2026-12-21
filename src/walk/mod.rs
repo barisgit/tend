@@ -31,6 +31,7 @@ use crate::config::BackupSet;
 
 pub use exclude_file::line as exact_line;
 pub use included::Included;
+pub(crate) use repo::git;
 pub use sample::Accept;
 pub(crate) use walker::du;
 

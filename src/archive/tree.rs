@@ -1,8 +1,7 @@
 //! Inspect whole work trees, never following links. The fingerprint covers the same
 //! paths, types, permissions, bytes and symlink targets on both sides of a restore.
-//! Omitted subtrees (the standard artifacts an archive leaves out) stay out of it, but
-//! their names, types, sizes, times and inodes get a fingerprint of their own, so a change
-//! inside them between selection and removal is seen too.
+//! Discarded paths stay out of it. Their names, types, sizes, times and inodes get a separate
+//! fingerprint to detect changes between selection and removal.
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -41,7 +40,7 @@ fn sorted_paths(dir: &Path, progress: &mut dyn FnMut()) -> Result<Vec<PathBuf>> 
 }
 
 /// The preview needs only metadata. On apply hash every selected file, including the Git
-/// database. `omit` holds directories relative to `root`; each must exist. `progress` is
+/// database. `omit` holds paths relative to `root`; each must exist. `progress` is
 /// called for every entry and every chunk hashed, never on a timer.
 pub(super) fn measure(
     root: &Path,
@@ -84,7 +83,10 @@ pub(super) fn measure(
             bytes += meta.blocks() * 512;
             let starts = !inside && omit.contains(rel);
             if inside || starts {
-                ensure!(meta.is_dir() || inside, "omitted path is not a directory");
+                ensure!(
+                    !starts || discard_type_matches(rel, &meta),
+                    "discarded path has the wrong type"
+                );
                 found += usize::from(starts);
                 fingerprint(&mut omitted, rel, &meta);
                 if meta.is_dir() {
@@ -118,7 +120,7 @@ pub(super) fn measure(
             }
         }
     }
-    ensure!(found == omit.len(), "an omitted directory is missing");
+    ensure!(found == omit.len(), "an omitted path is missing");
     Ok(Measure {
         bytes,
         logical,
@@ -128,7 +130,15 @@ pub(super) fn measure(
     })
 }
 
-/// Metadata only: an omitted subtree is never read, so its contents could be large.
+fn discard_type_matches(path: &Path, meta: &fs::Metadata) -> bool {
+    if super::selection::finder_metadata_name(path) {
+        meta.is_file()
+    } else {
+        meta.is_dir()
+    }
+}
+
+/// Metadata only: discarded contents can be large and are never read.
 fn fingerprint(hash: &mut Hasher, rel: &Path, meta: &fs::Metadata) {
     field(hash, rel.as_os_str().as_encoded_bytes());
     for value in [

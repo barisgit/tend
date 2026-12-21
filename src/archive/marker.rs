@@ -133,6 +133,8 @@ impl Session<'_> {
             discarded: selected
                 .omit
                 .iter()
+                // Finder metadata needs no rebuild, and many files would overflow the marker.
+                .filter(|p| !selection::finder_metadata_name(p))
                 .map(|p| {
                     p.to_str()
                         .map(str::to_owned)

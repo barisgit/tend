@@ -1,7 +1,7 @@
 //! Opt-in retirement of whole repositories. Preview is offline and non-destructive;
 //! apply independently proves the Git and restic copies before moving any source.
-//! The archive holds the backup set's selection of the checkout; only standard artifacts
-//! may be left out ([`selection`]).
+//! The archive holds the backup set's selection of the checkout. See [`selection`] for
+//! exclusions that allow retirement.
 mod git;
 mod marker;
 mod selection;
@@ -30,7 +30,7 @@ pub struct Entry {
     pub bytes: u64,
     pub verdict: &'static str,
     pub reason: String,
-    /// Standard artifacts the archive leaves out; removed with the checkout.
+    /// Excluded paths removed with the checkout.
     pub discards: Vec<Item>,
     /// Excluded paths that stop the archive until backed up or removed.
     pub blockers: Vec<Item>,

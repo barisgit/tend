@@ -469,3 +469,95 @@ fn std_idle_selects_a_week_normally_and_two_days_under_pressure() {
         assert_eq!(selected[0]["path"], format!("/p{days}/target"));
     }
 }
+
+/// `children(dir)` lists what lies directly in a cache, files too, each with its size and the
+/// age of its newest modification. It only suggests: a real pass leaves everything. Symlinks
+/// are left out and a missing directory has no children.
+#[test]
+fn children_of_a_cache_are_suggested_with_size_and_age_and_never_deleted() {
+    let sandbox = Sandbox::new();
+    let cache = sandbox.path("cache-dir");
+    write(&cache.join("old@1/lib/index.js"), &"x".repeat(50_000));
+    write(&cache.join("old.crate"), "crate");
+    backdate(&cache);
+    write(&cache.join("new@2/index.js"), "x");
+    // Unpacked with an old date inside a directory made today: today counts.
+    write(&cache.join("unpacked@3/index.js"), "x");
+    backdate(&cache.join("unpacked@3"));
+    write(&cache.join("unpacked@3/added.js"), "x");
+    write(&sandbox.path("precious/notes.txt"), "hand-made");
+    symlink(sandbox.path("precious"), cache.join("link")).unwrap();
+    let rule = |arguments: &str| {
+        sandbox.config(&format!(
+            "load(\"std.star\", \"std_idle\")\n\
+             rule(name = \"cache\", scan = children(\"{}\"){arguments})\n\
+             rule(name = \"none\", scan = children(\"{}\"))\n",
+            cache.display(),
+            sandbox.path("no-such-cache").display()
+        ));
+    };
+    let names = |report: &Value| -> Vec<(String, String)> {
+        let mut found: Vec<_> = report["data"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                assert_eq!(f["verdict"], "suggest:no-signature", "{f:#}");
+                let path = Path::new(f["path"].as_str().unwrap());
+                let name = path.strip_prefix(&cache).unwrap().display().to_string();
+                (name, f["why"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let pairs = |expected: &[(&str, &str)]| -> Vec<(String, String)> {
+        let owned = expected
+            .iter()
+            .map(|(name, why)| ((*name).to_owned(), (*why).to_owned()));
+        owned.collect()
+    };
+
+    rule("");
+    let report = sandbox.tend_json(&["clean", "--json"]);
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(
+        names(&report),
+        pairs(&[
+            ("new@2", "modified 0 d ago"),
+            ("old.crate", "modified 30 d ago"),
+            ("old@1", "modified 30 d ago"),
+            ("unpacked@3", "modified 0 d ago"),
+        ])
+    );
+    let bytes = |name: &str| {
+        let all = report["data"]["findings"].as_array().unwrap();
+        let path = cache.join(name).display().to_string();
+        let found = all.iter().find(|f| f["path"] == path.as_str()).unwrap();
+        found["bytes"].as_u64().unwrap()
+    };
+    assert!(bytes("old@1") >= 50_000 && bytes("old.crate") > 0);
+    assert!(cache.join("old@1/lib/index.js").exists());
+    assert!(cache.join("old.crate").exists());
+    assert!(sandbox.path("precious/notes.txt").exists());
+
+    rule(", evaluate = std_idle");
+    let plan = sandbox.tend_json(&["clean", "--dry-run", "--json"]);
+    assert_eq!(
+        names(&plan),
+        pairs(&[("old.crate", "idle 30 d"), ("old@1", "idle 30 d")])
+    );
+}
+
+#[test]
+fn check_config_refuses_to_delete_children() {
+    let sandbox = Sandbox::new();
+    sandbox.config("rule(name = \"cache\", mode = \"delete\", scan = children(\"~/cache\"))\n");
+    let output = sandbox.tend(&["check-config", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let error = &report["diagnostics"][0];
+    assert_eq!(error["code"], "invalid-mode", "{report:#}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("not supported yet"), "{message}");
+}

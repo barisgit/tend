@@ -1,6 +1,7 @@
-//! Finds artifact-table candidates under a rule's roots and measures them.
+//! Finds a rule's candidates under its roots, artifact-table matches or the direct children of
+//! a directory, and measures them.
 //!
-//! The scan stops at candidates and `.git` but continues into siblings, so nested projects
+//! The artifact scan stops at candidates and `.git` but continues into siblings, so nested projects
 //! are found (kondo stops at the first project root). Symlinks and other filesystems are not
 //! entered.
 
@@ -11,19 +12,20 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::SystemTime;
 
-use crate::config::Artifact;
+use crate::config::{Artifact, Scan};
 
 /// `CACHEDIR.TAG` must start with this header (<https://bford.info/cachedir/>).
 const CACHEDIR_HEADER: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
-/// A directory an artifact row matched.
+/// A directory an artifact row matched, or a child of a listed directory.
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub path: PathBuf,
-    /// The directory holding the row's markers.
+    /// The directory holding the row's markers, or the listed directory.
     pub project: PathBuf,
     pub artifact: String,
-    /// The tool-written signature found inside, if any.
+    /// The tool-written signature found inside, if any. Never set for a child: the engine
+    /// deletes nothing without one.
     pub signature: Option<String>,
     pub measure: Measure,
 }
@@ -40,8 +42,17 @@ pub struct Measure {
     pub unreadable: u64,
 }
 
-/// Candidates under `roots` for `table`, measured.
-pub fn scan(roots: &[PathBuf], table: &[Artifact]) -> Vec<Candidate> {
+/// Candidates under `roots`, measured. A missing root has none.
+pub fn scan(roots: &[PathBuf], scan: &Scan) -> Vec<Candidate> {
+    let mut found = match scan {
+        Scan::Artifacts(table) => artifacts(roots, table),
+        Scan::Children => roots.iter().flat_map(|dir| children(dir)).collect(),
+    };
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    measure_all(&found)
+}
+
+fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact]) -> Vec<Found<'t>> {
     let mut found = Vec::new();
     for root in roots {
         let Ok(meta) = fs::symlink_metadata(root) else {
@@ -52,12 +63,28 @@ pub fn scan(roots: &[PathBuf], table: &[Artifact]) -> Vec<Candidate> {
             visit(&dir, meta.dev(), table, &mut stack, &mut found);
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    measure_all(&found)
+    found
 }
 
-/// A matched directory, its project directory and the row that matched.
-type Found<'t> = (PathBuf, PathBuf, &'t Artifact);
+/// Files and directories directly inside `dir`, on its filesystem; symlinks are left out.
+fn children(dir: &Path) -> Vec<Found<'static>> {
+    let (Ok(own), Ok(entries)) = (fs::symlink_metadata(dir), fs::read_dir(dir)) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_str().is_some()
+                && entry
+                    .metadata()
+                    .is_ok_and(|meta| meta.dev() == own.dev() && (meta.is_dir() || meta.is_file()))
+        })
+        .map(|entry| (entry.path(), dir.to_path_buf(), None))
+        .collect()
+}
+
+/// A candidate's path, its project directory and the row that matched; no row for a child.
+type Found<'t> = (PathBuf, PathBuf, Option<&'t Artifact>);
 
 fn visit<'t>(
     dir: &Path,
@@ -83,7 +110,7 @@ fn visit<'t>(
         }
         let path = dir.join(name);
         if let Some(row) = row(table, name, has) {
-            found.push((path, dir.to_path_buf(), row));
+            found.push((path, dir.to_path_buf(), Some(row)));
         } else if fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == dev) {
             stack.push(path);
         }
@@ -129,11 +156,11 @@ fn measure_all(found: &[Found<'_>]) -> Vec<Candidate> {
                     chunk
                         .iter()
                         .map(|(path, project, row)| Candidate {
-                            signature: signature(path, &row.signatures),
+                            signature: row.and_then(|row| signature(path, &row.signatures)),
                             measure: measure(path),
                             path: path.clone(),
                             project: project.clone(),
-                            artifact: row.name.clone(),
+                            artifact: row.map_or("child", |row| &row.name).to_owned(),
                         })
                         .collect::<Vec<_>>()
                 })
@@ -177,7 +204,7 @@ fn valid_cachedir_tag(path: &Path) -> bool {
         && header == CACHEDIR_HEADER
 }
 
-/// Walks a subtree without following symlinks or leaving its filesystem.
+/// Walks a subtree (or takes a lone file) without following symlinks or leaving its filesystem.
 pub fn measure(path: &Path) -> Measure {
     let mut measure = Measure {
         bytes: 0,
@@ -190,7 +217,10 @@ pub fn measure(path: &Path) -> Measure {
     };
     let dev = meta.dev();
     add(&mut measure, &meta);
-    let mut stack = vec![path.to_path_buf()];
+    let mut stack = Vec::new();
+    if meta.is_dir() {
+        stack.push(path.to_path_buf());
+    }
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             measure.unreadable += 1;

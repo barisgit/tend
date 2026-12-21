@@ -1,6 +1,6 @@
 //! Cleanup: rules find candidates, declared commands come due, the engine decides and acts.
 //!
-//! A rule's scan finds artifact-table candidates, its optional Starlark `evaluate` (run in a
+//! A rule's scan finds candidates (artifact-table matches or a directory's children), its optional Starlark `evaluate` (run in a
 //! limited child process, [`evaluate`]) narrows them to findings, and the engine gives each
 //! finding a verdict: G1 path invariants, coverage from the same walk as backup (a covered
 //! path is only suggested), the tool-written signature, G3 busy and G4 idle. [`plan`] stops
@@ -14,6 +14,8 @@ mod evaluate;
 mod guards;
 mod quarantine;
 mod scan;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::bail;
 use serde::Serialize;
 
-use crate::config::{Artifact, Config, Mode, Password, Rule};
+use crate::config::{Artifact, Config, Mode, Password, Rule, Scan};
 use crate::locations::Locations;
 use crate::restic::Repository;
 use crate::walk::{self, Coverage};
@@ -88,7 +90,7 @@ pub struct Finding {
     pub rule: String,
     pub mode: Mode,
     pub path: PathBuf,
-    /// The directory holding the artifact row's markers.
+    /// The directory holding the artifact row's markers, or the one whose children are listed.
     pub project: PathBuf,
     pub artifact: String,
     pub bytes: u64,
@@ -179,7 +181,7 @@ fn plan_rules(
     let open = OpenFiles::snapshot();
     let open = open.as_ref().map_err(String::as_str);
     for rule in rules {
-        let candidates = scan::scan(&rule.roots, &rule.table);
+        let candidates = scan::scan(&rule.roots, &rule.scan);
         match select(rule, candidates, locations, ctx, now) {
             Ok(selected) => plan
                 .findings
@@ -312,7 +314,15 @@ fn select(
     now: SystemTime,
 ) -> anyhow::Result<Vec<(Candidate, String)>> {
     if rule.evaluate.is_none() {
-        return Ok(candidates.into_iter().map(|c| (c, String::new())).collect());
+        let why = |c: &Candidate| match rule.scan {
+            Scan::Artifacts(_) => String::new(),
+            Scan::Children => format!("modified {} d ago", idle_days(c, now)),
+        };
+        let explained = candidates.into_iter().map(|c| {
+            let why = why(&c);
+            (c, why)
+        });
+        return Ok(explained.collect());
     }
     let entries = candidates.iter().map(|c| entry(c, now)).collect();
     let selected = evaluate::evaluate(&locations.config_file, &rule.name, entries, ctx.clone())?;
@@ -333,6 +343,12 @@ fn select(
     Ok(out)
 }
 
+/// Whole days since anything in the candidate was modified.
+fn idle_days(candidate: &Candidate, now: SystemTime) -> u64 {
+    now.duration_since(candidate.measure.newest)
+        .map_or(0, |d| d.as_secs() / 86_400)
+}
+
 fn entry(candidate: &Candidate, now: SystemTime) -> evaluate::Entry {
     let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
     evaluate::Entry {
@@ -344,9 +360,7 @@ fn entry(candidate: &Candidate, now: SystemTime) -> evaluate::Entry {
         artifact: candidate.artifact.clone(),
         project: text(&candidate.project),
         bytes: candidate.measure.bytes,
-        idle_days: now
-            .duration_since(candidate.measure.newest)
-            .map_or(0, |d| d.as_secs() / 86_400),
+        idle_days: idle_days(candidate, now),
         signature: candidate.signature.clone(),
     }
 }

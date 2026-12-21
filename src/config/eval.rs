@@ -14,7 +14,7 @@ use starlark::values::Value;
 
 use super::builtins;
 use super::store::Store;
-use super::{Artifact, Password};
+use super::{Artifact, Password, Scan};
 
 const STD_STAR: &str = include_str!("std.star");
 const STD_NAME: &str = "std.star";
@@ -76,7 +76,7 @@ pub(super) struct CommandDecl {
 pub(super) struct RuleDecl {
     pub name: String,
     pub roots: Vec<String>,
-    pub table: Vec<Artifact>,
+    pub scan: Scan,
     pub mode: String,
     pub evaluate: Option<ConfigFunction>,
 }
@@ -102,7 +102,7 @@ pub(super) struct PendingCommand {
 pub(super) struct PendingRule {
     pub name: String,
     pub roots: Vec<String>,
-    pub table: Vec<Artifact>,
+    pub scan: Scan,
     pub mode: String,
     pub has_evaluate: bool,
 }
@@ -226,7 +226,7 @@ fn finish_rule(module: &FrozenModule, index: usize, rule: PendingRule) -> RuleDe
     RuleDecl {
         name: rule.name,
         roots: rule.roots,
-        table: rule.table,
+        scan: rule.scan,
         mode: rule.mode,
         evaluate,
     }

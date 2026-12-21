@@ -206,7 +206,8 @@ root may hold it.
 
 One `config.star` holds destinations, sets, schedules and rules, with optional `load()` files and
 secret references, never secret values (Keychain items or rclone-managed credentials, resolved at
-runtime). The config lives under `~/.config/tend/`. A deployment tool
+runtime). The config is `$XDG_CONFIG_HOME/tend/config.star`,
+`~/.config/tend/config.star` when that is unset; `--config` overrides both. A deployment tool
 can run `tend check-config` on activation: secret problems are warnings, so a locked keychain
 cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and an upgrade must
 restart the daemon (`launchctl kickstart -k`).

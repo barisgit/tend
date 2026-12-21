@@ -217,7 +217,7 @@ impl<'a> Validator<'a> {
         if machine.trim().is_empty() {
             self.errors.push(
                 Diagnostic::error(Code::MachineMissing, "`machine` is not set")
-                    .hint("add a line such as: machine = \"mbp\""),
+                    .hint("add a line such as: machine = \"laptop\""),
             );
         }
         let destinations = self.destinations(declarations.destinations);

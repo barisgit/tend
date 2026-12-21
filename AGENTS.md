@@ -55,3 +55,5 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
   prints, and the daemon runs in the foreground for trials.
 - Tests and manual runs write only to temporary directories and the restic repositories they
   create; never point a test at real data or a real repository.
+- This repository, its issues and its pull requests are public. Never put details of the user's
+  setup in them: where secrets or backups live, account, machine or project names, personal paths.

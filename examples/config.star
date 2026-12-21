@@ -1,15 +1,15 @@
 # Example tend config: back up one project to a scratch repository in /tmp and plan a
-# cleanup over ~/Programming_local. Copy it, then edit the paths (README "Try it").
+# cleanup over ~/code. Copy it, then edit the paths (README "Try it").
 #
 # Paths may start with ~/. Roots must exist. Nothing here is a product default.
 
 load("std.star", "std_artifacts", "std_every", "std_idle", "std_keep")
 
 # Passed to restic as --host, so a replacement Mac continues the same history.
-machine = "mbp"
+machine = "laptop"
 
 # One destination is one restic repository. For a real one, prefer the Keychain:
-#   password = keychain("tend-onedrive")
+#   password = keychain("restic-password")
 # `every` (default "24h") is how old the last complete backup may get before the daemon backs
 # up again; `keep` is the forget policy after each complete backup (default: everything from
 # the last 48 h, 7 daily, 4 weekly, 12 monthly). Prune and check cadences are fixed (weekly).
@@ -28,7 +28,7 @@ backup_set(
     name = "project",
     # Opt-in only for roots ABOVE repositories. This authorizes daily checkout removal.
     # archive_after = "60d",
-    roots = ["~/Programming_local/Projects/kiq"],
+    roots = ["~/code/my-project"],
     exclude = [".DS_Store"],
     keep = std_keep,
     to = [scratch],
@@ -50,7 +50,7 @@ stm32 = artifact(
 # write mode = "delete" to let tend remove its would-delete findings unattended.
 rule(
     name = "artifacts",
-    scan = artifacts(roots = ["~/Programming_local"], table = std_artifacts + [stm32]),
+    scan = artifacts(roots = ["~/code"], table = std_artifacts + [stm32]),
     evaluate = std_idle,
 )
 

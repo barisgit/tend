@@ -43,7 +43,7 @@ it restic cannot open the repository.
 ## Try it
 
 This backs up one real project into a scratch repository under `/tmp` and plans a cleanup of
-`~/Programming_local`. It reads your files and writes only to `/tmp/tend-try`.
+`~/code`. It reads your files and writes only to `/tmp/tend-try`.
 
 ```sh
 cargo build --release
@@ -142,7 +142,7 @@ not just build outputs. First test a copy of your config, not the one the daemon
 In that copy, add `archive_after` to the appropriate set, for example:
 
 ```python
-backup_set(name = "code", roots = ["~/Programming_local"], to = [onedrive], archive_after = "60d")
+backup_set(name = "code", roots = ["~/code"], to = [offsite], archive_after = "60d")
 ```
 
 ```sh
@@ -161,10 +161,10 @@ files named `.DS_Store`. Other exclusions, such as ignored videos and `.env`, bl
 The preview shows why:
 
 ```text
-blocked  1.2 GiB  ~/Programming_local/demo  2 excluded path(s) block archive: back them up or remove them
+blocked  1.2 GiB  ~/code/demo  2 excluded path(s) block archive: back them up or remove them
   discard  840 MiB  target  cargo-target
-  blocks   310 MiB  clip.mp4  ~/Programming_local/demo/.gitignore *.mp4; not a standard artifact
-  blocks   4.0 KiB  .env  ~/Programming_local/demo/.gitignore .env; not a standard artifact
+  blocks   310 MiB  clip.mp4  ~/code/demo/.gitignore *.mp4; not a standard artifact
+  blocks   4.0 KiB  .env  ~/code/demo/.gitignore .env; not a standard artifact
 ```
 
 Remove a blocker, or have backup keep it: a `!` line in a `.resticignore`, or the set's
@@ -196,7 +196,7 @@ one full restore plus at least 1 GiB spare on the state volume. Archive snapshot
 `tend:archive`, outside normal set retention, and persist even after restore. Don't run an
 unfiltered `restic forget` against that repository.
 
-For `~/Programming_local/demo.tend`, run `tend restore ~/Programming_local/demo.tend` or
+For `~/code/demo.tend`, run `tend restore ~/code/demo.tend` or
 open it with the optional [Finder handler](macos/README.md). Restore needs the same machine
 name, set, root and at least one configured destination with the original snapshot; the set
 need no longer enable archiving. It tries other copies on error. The marker is removed only

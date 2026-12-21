@@ -390,7 +390,7 @@ fn server_config_plans_signed_targets_without_a_repository_or_restic() {
     let project = sandbox.path("home/code/example");
     cargo_project(&project, true);
     backdate(&project.join("target"));
-    let custom = sandbox.path("home/work/units-engineering-target");
+    let custom = sandbox.path("home/work/shared-target");
     fs::create_dir_all(custom.parent().unwrap()).unwrap();
     fs::rename(project.join("target"), &custom).unwrap();
     cargo_project(&project, true);
@@ -409,7 +409,7 @@ fn server_config_plans_signed_targets_without_a_repository_or_restic() {
         assert!(output.status.success(), "{}", describe(&output));
         if args[0] == "clean" {
             let text = String::from_utf8_lossy(&output.stdout);
-            for path in ["code/example/target", "work/units-engineering-target"] {
+            for path in ["code/example/target", "work/shared-target"] {
                 assert!(text.contains(path), "{text}");
             }
         }

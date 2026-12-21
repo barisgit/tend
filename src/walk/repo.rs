@@ -54,20 +54,45 @@ impl Repo {
     }
 }
 
+/// The variables that point git at another repository, index or config
+/// (`git rev-parse --local-env-vars`). A git hook sets some of them for its children.
+const REPOSITORY_ENV: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// `git` in `dir`, asking that directory's own repository whatever tend's environment names.
+pub(crate) fn git(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    for name in REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    // A repository's config must not start a monitor process.
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.fsmonitor=false"]);
+    command
+}
+
 /// Tracked files at or under `dir` that git's ignore files match, as absolute paths. `dir` is
 /// a work tree or a directory inside one. Any git failure is an error: callers fail closed.
 pub(super) fn tracked_ignored(dir: &Path) -> Result<HashSet<PathBuf>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "ls-files",
-            "-ci",
-            "--exclude-standard",
-            "-z",
-        ])
+    let output = git(dir)
+        .args(["ls-files", "-ci", "--exclude-standard", "-z"])
         .output()
         .map_err(|e| format!("cannot run git in {}: {e}", dir.display()))?;
     if !output.status.success() {

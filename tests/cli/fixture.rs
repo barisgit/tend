@@ -63,7 +63,9 @@ impl Sandbox {
             .env("TMPDIR", self.path("tmp"))
             .env("XDG_STATE_HOME", self.path("state"))
             .env("XDG_CONFIG_HOME", self.path("config"))
-            .env("RESTIC_CACHE_DIR", self.path("cache"));
+            .env("RESTIC_CACHE_DIR", self.path("cache"))
+            // As left by a git hook: no command may read another repository's index.
+            .env("GIT_INDEX_FILE", self.path("no-such-index"));
         command
     }
 

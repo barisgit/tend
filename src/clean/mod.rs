@@ -30,7 +30,7 @@ use crate::walk::{self, Coverage};
 pub use act::{Busy, run};
 pub use command::{Ran, Run, RunResult, RunVerdict};
 pub use evaluate::{serve as serve_rule, serve_due};
-pub(crate) use guards::{OpenFiles, Protected};
+pub(crate) use guards::{OpenFiles, Protected, tracked_files};
 pub use quarantine::{Action, ActionResult};
 pub(crate) use quarantine::{hold, publish, remove_verified};
 use scan::Candidate;

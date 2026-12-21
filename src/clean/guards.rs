@@ -100,7 +100,7 @@ pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
 /// Unicode normalisation (macOS writes NFD; an index entry made with `core.precomposeunicode`
 /// is NFC, one made on Linux keeps whatever bytes it had). With precomposition off, so git
 /// leaves argv alone, the path is asked under its original, NFC and NFD spellings.
-fn tracked_files(path: &Path) -> Result<(), String> {
+pub(crate) fn tracked_files(path: &Path) -> Result<(), String> {
     let Some(work_tree) = path
         .ancestors()
         .skip(1)

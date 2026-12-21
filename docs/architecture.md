@@ -107,17 +107,14 @@ root may hold it.
   discard belongs to that artifact. On a partial walk, re-walk each checkout independently
   and still report the incomplete set.
   Unsupported states fail closed; modified or untracked work blocks.
-- Of what the set excludes in a checkout, only a directory `std_artifacts` recognizes and the
-  cleanup engine would remove (row, markers, signature, G1 including tracked files and nested
-  repositories, G3, G4) is discarded: excluded from the archive by exact restic exclude lines
-  and removed with the checkout. Only the embedded table, never a user row, so a config edit
-  cannot widen what archive discards. Everything else excluded blocks with its path and size:
-  ignored media, `.DS_Store`, `.env`, set `exclude` and `.resticignore` drops, unnameable paths
-  and drops inside folded ignored directories outside verified discards. A file backup keeps inside an
-  artifact keeps the artifact from folding, so its excluded siblings block. Blocking instead of
-  uploading everything keeps large ignored files out of the repository; the user removes them
-  or keeps them in backup (`.resticignore`, `keep`). Archive gains no delete power cleanup
-  lacks beyond its own whole-checkout removal.
+- The archive discards excluded directories that the embedded `std_artifacts` table recognizes
+  and that pass cleanup's checks (row, markers, signature, G1 including tracked files and nested
+  repositories, G3, G4). Excluded, untracked regular `.DS_Store` files can also be discarded.
+  An exact restic exclude line keeps each discard out of the archive, and retirement removes it
+  with the checkout. Other exclusions block with their paths and sizes, including ignored media,
+  `.env`, unnameable paths and drops inside folded ignored directories outside verified discards.
+  A file backup keeps inside an artifact keeps the artifact from folding, so its excluded
+  siblings block. The user can remove blockers or keep them in backup (`.resticignore`, `keep`).
 - Apply measures, then selects again with a walk of the checkout alone (`walk_under`).
   Two fingerprints guard retirement: the
   BLAKE3 digest of the selection, and a metadata fingerprint (name, mode, size, inode, mtime,

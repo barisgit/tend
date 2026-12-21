@@ -155,9 +155,10 @@ promise of space. Idle means no file, including under `.git`, was **modified** r
 directory times are ignored, so cleanup removing `node_modules` does not reset the clock.
 Reading a file or copying a tree with preserved timestamps may leave it looking idle.
 
-Archive uses the backup set's selection. Tend discards an excluded directory only if
-`std_artifacts` recognizes it and cleanup's safety checks pass. Other exclusions block
-archiving, including ignored videos, `.DS_Store` and `.env`. The preview shows why:
+Archive uses the backup set's selection. Tend discards excluded directories recognized by
+`std_artifacts` that pass cleanup's safety checks. It also discards excluded, untracked regular
+files named `.DS_Store`. Other exclusions, such as ignored videos and `.env`, block archiving.
+The preview shows why:
 
 ```text
 blocked  1.2 GiB  ~/Programming_local/demo  2 excluded path(s) block archive: back them up or remove them
@@ -179,8 +180,8 @@ from the selection, tend keeps the checkout but does not erase the upload. Keep 
 must never be uploaded outside the backup roots.
 
 The isolated Git check ignores global Git configuration. A file ignored only by your
-global ignore list counts as untracked. Open files, modified or untracked files, nested repositories,
-stashes, linked worktrees, local-only objects and ambiguous Git state block removal. Use only private trees
+global ignore list counts as untracked. Open files, modified or untracked files
+(other than `.DS_Store`), nested repositories, stashes, linked worktrees, local-only objects and ambiguous Git state block removal. Use only private trees
 where the daemon can see your processes. **Avoid concurrent writers.** Open-file checks
 before and after the final hash are not a write lock. An undetected writer can change an
 already checked file before removal and lose that edit. HTTPS requiring credential helpers and custom SSH

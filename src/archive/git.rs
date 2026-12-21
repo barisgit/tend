@@ -205,7 +205,7 @@ fn clean(dir: &Path, path: &Path) -> Result<()> {
             "--ignore-submodules=dirty",
         ],
     )?;
-    // Finder writes `.DS_Store` into any folder it shows; selection still blocks it if excluded.
+    // Finder writes `.DS_Store` into folders it shows. Selection checks excluded paths separately.
     let finder = |e: &[u8]| {
         e.strip_prefix(b"?? ")
             .and_then(|p| p.rsplit(|&b| b == b'/').next())

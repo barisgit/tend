@@ -83,6 +83,8 @@ pub(super) fn reserve(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -110,25 +112,47 @@ mod tests {
         assert_eq!(attempt(true, true, false, 24), Slot::Start);
     }
 
+    /// A child another test is spawning can inherit a dropped lock until it execs, so a lock
+    /// this test released may stay busy for a moment.
+    fn once_released<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(value) = attempt() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "the cleanup lock stayed busy");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_killed_archive_is_recorded_once_cleanup_is_free_unless_a_newer_pass_recorded() {
         let dir = tempfile::tempdir().expect("state");
         let state = StateDir::new(dir.path().to_owned());
         let failed = |state: &StateDir| state.archive_error(true).expect("archive error");
+        let record = |killed| {
+            once_released(|| {
+                Some(record_killed(&state, killed).unwrap()).filter(|k| *k != Killed::Busy)
+            })
+        };
 
         let busy = state.lock_clean().expect("cleanup lock");
         let killed = SystemTime::now();
         assert_eq!(record_killed(&state, killed).unwrap(), Killed::Busy);
         assert_eq!(failed(&state), None);
         drop(busy);
-        assert_eq!(record_killed(&state, killed).unwrap(), Killed::Recorded);
+        assert_eq!(record(killed), Killed::Recorded);
         assert!(failed(&state).is_some_and(|e| e.contains("watchdog")));
 
         let killed = SystemTime::now();
-        let newer = state.lock_clean().expect("cleanup lock");
+        let newer = once_released(|| match state.lock_clean() {
+            Ok(lock) => Some(lock),
+            Err(LockError::Busy(_)) => None,
+            Err(LockError::Io(e)) => panic!("cleanup lock: {e:#}"),
+        });
         state.record_archive(&newer, None).expect("newer pass");
         drop(newer);
-        assert_eq!(record_killed(&state, killed).unwrap(), Killed::Superseded);
+        assert_eq!(record(killed), Killed::Superseded);
         assert_eq!(failed(&state), None, "the newer success stands");
     }
 }

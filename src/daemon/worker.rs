@@ -20,6 +20,7 @@ use crate::cli::output::bytes;
 use crate::config::{Config, Destination};
 use crate::drill;
 use crate::locations::Locations;
+use crate::loss::Comparison;
 use crate::restic::{CheckResult, Halt, Outcome, TaskResult};
 use crate::schedule::{self, Task};
 use crate::state::{Lock, StateDir};
@@ -143,13 +144,18 @@ impl Work<'_> {
         reporter: &mut Reporter,
     ) -> anyhow::Result<()> {
         let mut forget_started = false;
+        let mut compare_started = false;
         let mut on_activity = |activity| match activity {
             Activity::Backup(progress) => reporter.counter(progress.counter()),
             Activity::Upkeep if !forget_started => {
                 forget_started = true;
                 reporter.task(&Task::Forget(set.name.clone()));
             }
-            Activity::Walking | Activity::Upkeep => reporter.tick(),
+            Activity::Comparing if !compare_started => {
+                compare_started = true;
+                reporter.task(&Task::Compare(set.name.clone()));
+            }
+            Activity::Walking | Activity::Comparing | Activity::Upkeep => reporter.tick(),
         };
         let control = Control {
             stop,
@@ -189,9 +195,24 @@ impl Work<'_> {
         {
             let _ = write!(line, " ({cause})");
         }
+        match &result.comparison {
+            Some(Comparison::Answered(Some(lost))) => {
+                let _ = write!(line, "; {} backed-up path(s) dropped by a rule", lost.total);
+            }
+            Some(Comparison::Postponed(cause)) => {
+                let _ = write!(
+                    line,
+                    "; comparison with the last backup postponed ({cause})"
+                );
+            }
+            Some(Comparison::Answered(None)) | None => {}
+        }
         match &result.forget {
             Some(forget) => {
                 let _ = write!(line, "; forget {}", describe(forget));
+            }
+            None if matches!(result.comparison, Some(Comparison::Postponed(_))) => {
+                line.push_str("; forget waits for it");
             }
             None if attempt.outcome == Outcome::Complete => {
                 line.push_str("; forget paused (damaged)");

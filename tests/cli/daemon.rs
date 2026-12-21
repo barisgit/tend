@@ -2,7 +2,7 @@
 //! `osascript` and, for one destination, `restic` itself replaced by scripts on PATH.
 
 use std::fs::{self, File};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -143,6 +143,93 @@ fn a_check_marks_a_destination_damaged_until_a_check_passes() {
     let status = sandbox.tend_json(&["status", "--json"]);
     assert_eq!(destination(&status, "dest")["damaged"], Value::Null);
     assert_eq!(cursor(&sandbox), (3, 1));
+}
+
+/// A lookup of dropped paths that hangs is killed on its own: the backup before it stays
+/// complete and counts no failure.
+#[test]
+fn a_hung_comparison_does_not_fail_the_backup() {
+    let sandbox = Sandbox::new();
+    let config = |exclude: &str| {
+        sandbox.config(&format!(
+            "backup_set(name = \"code\", roots = [\"{}\"], to = [dest], exclude = [{exclude}])\n",
+            sandbox.path("src").display()
+        ));
+        let every = sandbox
+            .read("config.star")
+            .replacen("repo =", "every = \"5s\", repo =", 1);
+        fs::write(sandbox.path("config.star"), every).unwrap();
+    };
+    config("");
+    write(&sandbox.path("src/main.rs"), "fn main() {}");
+    write(&sandbox.path("src/notes/idea.txt"), "idea");
+    sandbox.init_repo("repo");
+    assert_success(&sandbox, &["backup"]);
+    config("\"notes/\"");
+    sandbox.fake_tool(
+        "restic",
+        &format!(
+            "case \" $* \" in *\" ls \"*) exec sleep 600;; esac\nexec '{}' \"$@\"",
+            which("restic").display()
+        ),
+    );
+    sandbox.fake_tool("pmset", "echo \"Now drawing from 'AC Power'\"");
+    sandbox.fake_tool("osascript", "true");
+    let daemon = Daemon::start(&sandbox);
+    wait_for(&daemon, || {
+        daemon
+            .log()
+            .contains("dest: compare code made no progress")
+            .then_some(())
+    });
+    let status = sandbox.tend_json(&["status", "--json"]);
+    daemon.stop();
+    let pair = pair(&status, "dest");
+    assert_eq!(pair["last_attempt"]["outcome"], "complete", "{status:#}");
+    assert_eq!(pair["retry"]["failures"], 0, "{status:#}");
+}
+
+/// The comparison may stall before restic is asked, on its own state file. The backup before it
+/// stays complete and is not due again, so the destination's other sets get their turn.
+#[test]
+fn a_comparison_stalled_on_its_baseline_neither_fails_nor_repeats_the_backup() {
+    let sandbox = Sandbox::new();
+    let set = |name: &str| {
+        let root = sandbox.path(name);
+        write(&root.join("a.txt"), name);
+        format!(
+            "backup_set(name = \"{name}\", roots = [\"{}\"], to = [dest])\n",
+            root.display()
+        )
+    };
+    sandbox.config(&(set("code") + &set("docs")));
+    sandbox.init_repo("repo");
+    // Reading a FIFO nobody writes to blocks, as a hung filesystem does.
+    let sets = sandbox.path("state/tend/dests/dest/sets");
+    fs::create_dir_all(&sets).unwrap();
+    let fifo = Command::new("mkfifo")
+        .arg(sets.join("code.selection"))
+        .status();
+    assert!(fifo.unwrap().success());
+    sandbox.fake_tool("pmset", "echo \"Now drawing from 'AC Power'\"");
+    sandbox.fake_tool("osascript", "true");
+    let daemon = Daemon::start(&sandbox);
+    wait_for(&daemon, || {
+        daemon
+            .log()
+            .contains("dest: backup docs complete")
+            .then_some(())
+    });
+    let status = sandbox.tend_json(&["status", "--json"]);
+    let log = daemon.stop();
+    assert!(log.contains("dest: compare code made no progress"), "{log}");
+    let pairs = status["data"]["pairs"].as_array().unwrap();
+    let code = pairs.iter().find(|pair| pair["set"] == "code").unwrap();
+    assert_eq!(code["last_attempt"]["outcome"], "complete", "{status:#}");
+    assert_eq!(code["retry"]["failures"], 0, "{status:#}");
+    let postponed = &code["comparison_postponed"];
+    assert_eq!(postponed["error"]["failure"], "hung", "{status:#}");
+    assert_eq!(snapshots(&sandbox, "repo"), 2, "one of each set\n{log}");
 }
 
 /// A daemon killed outright leaves its worker running unwatched and holding the destination

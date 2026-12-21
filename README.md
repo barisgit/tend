@@ -229,15 +229,17 @@ upload keeps moving and is never killed. A check that loses the network mid-read
 failure, not damage. Workers a daemon killed outright left running are stopped by the next
 daemon at start.
 
-Alerts go to the Linux journal or macOS notifications, at most once a day per condition, and `tend status` lists
+Alerts go to the Linux journal or macOS notifications, at most once a day per condition
+(`selection-shrunk` once per change), and `tend status` lists
 the same conditions under "needs you":
 
 | Alert | Raised when |
 |---|---|
 | `archive-error` | An archive pass failed. Check the log and the receipt before retrying; an interrupted original is never automatically discarded |
 | `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index` (or `restic repair packs <ids>` for the damaged packs `restic check --read-data` names), `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
-| `failing` | Two or more failures in a row of a backup, forget, prune or check, other than network or lock failures |
+| `failing` | Two or more failures in a row of a backup, forget, prune or check, or of the comparison behind `selection-shrunk` (such as an ignore file with an invalid line), other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |
+| `selection-shrunk` | A rule change (an ignore line, `exclude`, `keep` or a removed root) dropped paths the previous snapshot holds. Names examples, what decided and that snapshot, which has them until retention removes it. Shown for 7 days, or until the paths are backed up again and nothing under them is excluded. Changes made before the first backup with this version are not reported |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
 | `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |

@@ -13,6 +13,8 @@ mod daemon;
 mod drill;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod loss;
 
 use std::collections::BTreeSet;
 use std::fs;

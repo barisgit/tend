@@ -255,6 +255,7 @@ fn an_unreadable_resticignore_turns_git_ignore_files_off_below_it() {
     fs::set_permissions(&resticignore, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(report.excluded.is_empty(), "{:?}", report.excluded);
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert_eq!(report.fell_back.as_ref(), report.errors.first());
 }
 
 #[test]

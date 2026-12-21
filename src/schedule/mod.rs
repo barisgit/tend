@@ -13,7 +13,7 @@ mod power;
 #[cfg(test)]
 mod tests;
 
-pub use alerts::{Alert, DestinationRecords, alerts, repair_steps, to_deliver};
+pub use alerts::{Alert, CHANGE_SHOWN, DestinationRecords, alerts, repair_steps, to_deliver};
 pub use cleanup::{CleanTrigger, cleanup_alerts, cleanup_due};
 pub use commands::{CommandHistory, RunEnd};
 pub use damage::{found, passed};
@@ -32,6 +32,8 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "task", content = "set", rename_all = "kebab-case")]
 pub enum Task {
     Backup(String),
+    /// Looking up what a rule change dropped, after a complete backup.
+    Compare(String),
     Forget(String),
     Prune,
     Check,
@@ -42,6 +44,7 @@ impl fmt::Display for Task {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Backup(set) => write!(f, "backup {set}"),
+            Self::Compare(set) => write!(f, "compare {set}"),
             Self::Forget(set) => write!(f, "forget {set}"),
             Self::Prune => f.write_str("prune"),
             Self::Check => f.write_str("check"),

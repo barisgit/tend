@@ -17,7 +17,7 @@ use jiff::Timestamp;
 
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
-use crate::restic::{Halt, Restic, SnapshotFile};
+use crate::restic::{Halt, Restic, Snapshot, SnapshotFile};
 use crate::scratch::{Scratch, remove_tree};
 use crate::state::{DrillRecord, DrillVerdict, SetDrill, StateDir};
 use crate::walk;
@@ -166,14 +166,14 @@ impl Drill<'_> {
         if sample.is_empty() {
             return Ok(Ok(Some((record, None))));
         }
-        let listing =
-            match self
-                .restic
-                .list(&self.config.machine, &set.name, &sample, on_activity)?
-            {
-                Ok(listing) => listing,
-                Err(halt) => return Ok(Err(halt)),
-            };
+        let latest = Snapshot::Latest {
+            machine: &self.config.machine,
+            set: &set.name,
+        };
+        let listing = match self.restic.list(latest, &sample, on_activity)? {
+            Ok(listing) => listing,
+            Err(halt) => return Ok(Err(halt)),
+        };
         record.snapshot = Some(listing.snapshot.clone());
         let wanted: Vec<&SnapshotFile> = listing
             .files

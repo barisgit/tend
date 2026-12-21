@@ -94,6 +94,10 @@ pub struct WalkReport {
     /// Problems that made the walk back up more than the filter asks (unreadable directories,
     /// ignore files, git failures).
     pub errors: Vec<String>,
+    /// The first of them that came from git or an ignore file: more than the rules ask is
+    /// backed up, so what is excluded says nothing about them. A mount point or a missing root
+    /// is not one.
+    pub fell_back: Option<String>,
     /// Paths that no exclude line can name exactly; backed up instead.
     pub unnameable: Vec<PathBuf>,
     /// Paths the set itself drops (exclude, `.resticignore`, other filesystem) that lie
@@ -111,6 +115,12 @@ pub struct WalkReport {
 }
 
 impl WalkReport {
+    /// Reports a git or ignore-file problem the walk backs up more for.
+    fn fall_back(&mut self, error: String) {
+        self.fell_back.get_or_insert_with(|| error.clone());
+        self.errors.push(error);
+    }
+
     /// The exact `--exclude-file` contents.
     pub fn exclude_file(&self) -> String {
         let mut text = String::new();

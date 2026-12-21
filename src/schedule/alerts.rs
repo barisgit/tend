@@ -11,12 +11,14 @@ use serde::Serialize;
 use super::due;
 use crate::config::{Config, Destination};
 use crate::restic::Outcome;
-use crate::state::{PairRecord, StateDir, TaskRecord, UpkeepRecord};
+use crate::state::{PairRecord, Shrunk, StateDir, TaskRecord, UpkeepRecord};
 
 /// An alert is delivered again after this long while its condition lasts.
 pub const REPEAT: SignedDuration = SignedDuration::from_hours(24);
 /// Consecutive real failures of one task before it alerts.
 const FAILURES_TO_ALERT: u32 = 2;
+/// How long a rule change that dropped backed-up paths stays an alert.
+pub const CHANGE_SHOWN: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// The closed set of alert classes. `as_str` is a stable contract (status `--json`, keys).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -28,6 +30,8 @@ pub enum AlertKind {
     Failing,
     /// No complete backup for two intervals.
     Overdue,
+    /// A rule change took backed-up paths out of the backup.
+    SelectionShrunk,
     /// config.star does not evaluate: nothing is scheduled.
     ConfigInvalid,
     /// A delete-mode cleanup rule failed in passes in a row.
@@ -46,12 +50,19 @@ impl AlertKind {
             Self::Damaged => "damaged",
             Self::Failing => "failing",
             Self::Overdue => "overdue",
+            Self::SelectionShrunk => "selection-shrunk",
             Self::ConfigInvalid => "config-invalid",
             Self::RuleError => "rule-error",
             Self::CommandError => "command-error",
             Self::ArchiveError => "archive-error",
             Self::LowDisk => "low-disk",
         }
+    }
+
+    /// Whether it is delivered again while it lasts. A rule change is an event the user may
+    /// have meant: told once, then only shown.
+    fn repeats(self) -> bool {
+        self != Self::SelectionShrunk
     }
 }
 
@@ -189,6 +200,26 @@ fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> 
     if let Some(alert) = failing(&format!("forget {scope}"), &pair.forget) {
         alerts.push(alert);
     }
+    if let Some(postponed) = &pair.comparison_postponed
+        && postponed.failures >= FAILURES_TO_ALERT
+    {
+        alerts.push(Alert::new(
+            AlertKind::Failing,
+            &format!("compare {scope}"),
+            format!(
+                "Comparing {} -> {} with its last compared backup was postponed {} times, for \
+                 {}h: {}. Until it succeeds, backed-up paths that a rule drops go unnoticed. \
+                 After fixing it run: tend backup {} --dest {}",
+                pair.set,
+                pair.destination,
+                postponed.count,
+                now.duration_since(postponed.since).as_hours(),
+                postponed.error.cause,
+                pair.set,
+                pair.destination
+            ),
+        ));
+    }
     if let Some(age) = due::overdue(pair, destination.every, now) {
         // A complete last attempt explains nothing (the daemon was not running); say only why
         // the last attempt fell short.
@@ -210,7 +241,31 @@ fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> 
             ),
         ));
     }
+    alerts.extend(
+        pair.shrunk
+            .iter()
+            .filter(|change| now.duration_since(change.at) < CHANGE_SHOWN)
+            .map(|change| shrunk(&scope, pair, change)),
+    );
     alerts
+}
+
+/// One alert per change, so a second one is delivered too and hides nothing.
+fn shrunk(scope: &str, pair: &PairRecord, change: &Shrunk) -> Alert {
+    let id: String = change.snapshot.chars().take(8).collect();
+    Alert::new(
+        AlertKind::SelectionShrunk,
+        &format!("{scope}:{id}"),
+        format!(
+            "{} -> {}: {}. If that was not intended, undo the rule and run: \
+             tend backup {} --dest {}",
+            pair.set,
+            pair.destination,
+            change.describe(),
+            pair.set,
+            pair.destination
+        ),
+    )
 }
 
 fn failing(scope: &str, task: &TaskRecord) -> Option<Alert> {
@@ -238,7 +293,8 @@ pub fn to_deliver<'a>(
     let mut due = Vec::new();
     for alert in alerts {
         let last = notified.get(&alert.key);
-        if last.is_none_or(|&at| now.duration_since(at) >= REPEAT) {
+        let repeat = |&at| alert.kind.repeats() && now.duration_since(at) >= REPEAT;
+        if last.is_none_or(repeat) {
             notified.insert(alert.key.clone(), now);
             due.push(alert);
         }

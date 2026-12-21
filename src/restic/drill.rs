@@ -1,5 +1,5 @@
-//! The restore drill's restic commands: `ls` of sampled paths in a set's latest snapshot, and
-//! one batched `restore --verify` of the files worth comparing.
+//! Reading snapshots: `ls` of chosen paths, for the restore drill and for finding what a rule
+//! change dropped, and the drill's one batched `restore --verify`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,10 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::{Failure, Problem, Restic, Stream, Tail, failure, is_network, plain, run_streaming};
+use super::{
+    EXIT_INTERRUPTED, Failure, Problem, Restic, Stream, Tail, failure, is_network, plain,
+    run_streaming,
+};
 use super::{backup::problem, maintain::PROGRESS_FPS};
 
 /// Why a drill command gave no answer about the data: retried like any task, never damage.
@@ -18,15 +21,39 @@ pub enum Halt {
     Interrupted,
 }
 
-/// A set's latest snapshot and what it recorded for the sampled paths it holds.
+impl std::fmt::Display for Halt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Failed { cause, .. } => cause,
+            Self::Interrupted => "interrupted",
+        })
+    }
+}
+
+/// Which snapshot to list.
+#[derive(Debug, Clone, Copy)]
+pub enum Snapshot<'a> {
+    /// The newest one of a set from a machine.
+    Latest {
+        machine: &'a str,
+        set: &'a str,
+    },
+    Id(&'a str),
+}
+
+/// What a snapshot recorded for the listed paths it holds. A listed directory comes with its
+/// direct children, never deeper.
 #[derive(Debug)]
 pub struct Listing {
     pub snapshot: String,
     pub files: Vec<SnapshotFile>,
+    pub dirs: Vec<PathBuf>,
+    /// Everything else, such as symlinks.
+    pub others: Vec<PathBuf>,
 }
 
 /// A regular file as the snapshot recorded it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotFile {
     pub path: PathBuf,
     pub size: u64,
@@ -44,45 +71,66 @@ enum LsLine {
     Node {
         #[serde(rename = "type")]
         kind: String,
-        #[serde(flatten)]
-        file: Option<SnapshotFile>,
+        path: PathBuf,
+        size: Option<u64>,
+        mtime: Timestamp,
+        ctime: Timestamp,
     },
 }
 
 impl Restic<'_> {
-    /// Lists `paths` in the latest snapshot of `set` from `machine`. Only the subtrees leading
-    /// to them are read, never the whole snapshot; paths it does not hold are left out.
+    /// Lists `paths` in `snapshot`. Only the subtrees leading to them are read, never the
+    /// whole snapshot; paths it does not hold are left out.
     pub fn list(
         &self,
-        machine: &str,
-        set: &str,
+        snapshot: Snapshot,
         paths: &[PathBuf],
         on_activity: &mut dyn FnMut(),
     ) -> anyhow::Result<Result<Listing, Halt>> {
-        let mut args: Vec<OsString> = ["ls", "--json", "--host", machine, "--tag"]
-            .map(OsString::from)
-            .into();
-        args.push(format!("set:{set}").into());
-        args.push("latest".into());
+        let mut args: Vec<OsString> = ["ls", "--json"].map(OsString::from).into();
+        match snapshot {
+            Snapshot::Latest { machine, set } => {
+                args.extend(["--host", machine, "--tag"].map(OsString::from));
+                args.extend([format!("set:{set}").into(), "latest".into()]);
+            }
+            Snapshot::Id(id) => args.push(id.into()),
+        }
         args.extend(paths.iter().map(|p| p.as_os_str().to_owned()));
         let run = self.run_drill(&args, false, on_activity)?;
         if run.exit != Some(0) {
             return Ok(Err(halt(run.exit, &run.tail.0)));
         }
         let mut snapshot = None;
-        let mut files = Vec::new();
+        let (mut files, mut dirs, mut others) = (Vec::new(), Vec::new(), Vec::new());
         for line in run.stdout.lines() {
             match serde_json::from_str::<LsLine>(line) {
                 Ok(LsLine::Snapshot { id }) => snapshot = Some(id),
                 Ok(LsLine::Node {
                     kind,
-                    file: Some(file),
-                }) if kind == "file" => files.push(file),
-                _ => {}
+                    path,
+                    size,
+                    mtime,
+                    ctime,
+                }) => match (kind.as_str(), size) {
+                    ("file", Some(size)) => files.push(SnapshotFile {
+                        path,
+                        size,
+                        mtime,
+                        ctime,
+                    }),
+                    ("dir", _) => dirs.push(path),
+                    _ => others.push(path),
+                },
+                Err(_) => {}
             }
         }
         let snapshot = snapshot.context("restic ls printed no snapshot")?;
-        Ok(Ok(Listing { snapshot, files }))
+        Ok(Ok(Listing {
+            snapshot,
+            files,
+            dirs,
+            others,
+        }))
     }
 
     /// Restores the paths `include_file` names from `snapshot` into `target`, verifying what
@@ -131,6 +179,12 @@ impl Restic<'_> {
     ) -> anyhow::Result<DrillRun> {
         self.retry_dead_locks(
             || {
+                if self.stopped() {
+                    return Ok(DrillRun {
+                        exit: Some(EXIT_INTERRUPTED),
+                        ..DrillRun::default()
+                    });
+                }
                 let mut command = self.command();
                 command.args(args);
                 if progress {
@@ -172,7 +226,7 @@ struct DrillRun {
 
 /// Why a run that did not succeed gave no answer, from its exit and error lines.
 fn halt(exit: Option<i32>, lines: &[String]) -> Halt {
-    if exit == Some(130) {
+    if exit == Some(EXIT_INTERRUPTED) {
         return Halt::Interrupted;
     }
     let (failure, cause) = failure(exit, lines);

@@ -78,15 +78,42 @@ the primary concern. The README lists what works today.
   earlier set found damage ends the drill with that damage. Files that failed are
   drawn again by the next drill, so damage is re-tested where it was found, as the check
   re-reads its bucket. `.git` contents are not walked, so never drawn.
+- A rule change that takes backed-up paths out of the backup (`selection-shrunk`) is found by
+  asking the previous snapshot, because the exclusions alone cannot tell it from a build
+  directory that appeared already ignored. Per (set, destination) a baseline keeps the snapshot
+  id, roots and excluded paths of the last compared complete backup. After the next complete one,
+  newly excluded paths and roots removed, or dropped from a wider root by a rule, are looked up in that snapshot with `restic ls`; without
+  any, restic is not asked. Lost is only what the snapshot holds as a file that is still on disk
+  and not backed up: a file deleted since is no rule's doing, though its deletion can fold an
+  ignored directory into one new exclusion, and a directory held empty lost nothing. Only "not
+  found" proves a file gone. Subdirectories are listed level by level until a file decides, in
+  bounded argument lists. The backup is recorded first and the comparison is a task of its own to
+  the watchdog from before it reads anything, so it can fail or hang without failing the backup or
+  making it due again.
+  - No answer (restic, or a path on disk that cannot be looked at) keeps the baseline for the next
+    backup and skips forget, which could remove the baseline's snapshot. So does a walk that
+    backed up more because git or an ignore file failed: its extra paths would look dropped once
+    the rules apply again. The pair counts postponed comparisons, since when and why; from the
+    second in a row, network and lock failures aside, `failing` names the cause until one is
+    answered, its baseline written. Asked to stop, a comparison starts no further restic command
+    and counts nothing. A baseline snapshot missing from a complete listing starts a new baseline.
+  - Delivered once per change, because it may be intended, and shown for 7 days. A path leaves the
+    alert once the walk selects it again and drops nothing below it, decided locally: restic is
+    never asked about an old alert. What a narrowed rule still drops thus keeps the path, but so
+    does something below it that was never backed up, until the 7 days end.
+  - Not found: what an incomplete backup shows, changes made before the first complete backup of a
+    tend that keeps baselines, and files first backed up while a comparison was postponed and
+    dropped before it was made up, since the older baseline snapshot does not hold them.
 - The `low-disk` alert fires only when a low-disk cleanup pass could not free enough space.
 - `tend status` shows `damaged` ahead of "waits for backups".
 
 ### State
 
 Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, drill/, sets/<set>.json,
-sets/<set>.exclude}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, and `clean/` (quarantine
+sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, and `clean/` (quarantine
 and ledger). One lock per destination, so its upkeep never overlaps its backup and destinations
-never wait on each other. `drill/` is the drill's scratch restore, removed after each drill and
+never wait on each other. `<set>.selection` is the baseline and the full lists of lost paths; the
+pair's `<set>.json` carries counts and examples, since every pass and `status --json` read it. `drill/` is the drill's scratch restore, removed after each drill and
 by the next one when a drill was killed; every walk excludes the state directory and no backup
 root may hold it.
 

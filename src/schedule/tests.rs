@@ -9,7 +9,7 @@ use super::due::is_due;
 use super::*;
 use crate::config::{Destination, Keep, Password};
 use crate::restic::{Failure, Outcome};
-use crate::state::{Attempt, PairRecord, SnapshotRef, UpkeepRecord, Verifier};
+use crate::state::{Attempt, PairRecord, Shrunk, SnapshotRef, UpkeepRecord, Verifier};
 
 const HOUR: SignedDuration = SignedDuration::from_hours(1);
 
@@ -525,4 +525,39 @@ fn a_delete_command_failing_twice_needs_the_user() {
         alerts.iter().any(|a| a.message.contains("due failed")),
         "{alerts:?}"
     );
+}
+
+/// A rule change is delivered once, however long its alert stays, and a second change on its
+/// own; both leave after seven days.
+#[test]
+fn each_rule_change_is_delivered_once_and_shown_for_seven_days() {
+    let dest = destination();
+    let day = HOUR * 24;
+    let change = |at, snapshot: &str| Shrunk {
+        at,
+        snapshot: snapshot.to_owned(),
+        total: 1,
+        examples: Vec::new(),
+    };
+    let raised = |shrunk: &[Shrunk], now| {
+        let mut pair = backed_up(now, Outcome::Complete);
+        pair.shrunk = shrunk.to_vec();
+        let records = [DestinationRecords {
+            destination: &dest,
+            upkeep: UpkeepRecord::new("nas"),
+            pairs: vec![pair],
+        }];
+        alerts(&records, now)
+    };
+    let mut notified = BTreeMap::new();
+    let mut delivered =
+        |shrunk: &[Shrunk], now| to_deliver(&raised(shrunk, now), &mut notified, now).len();
+    let first = [change(t0(), "aaaa")];
+    let both = [change(t0(), "aaaa"), change(t0() + day * 2, "bbbb")];
+    assert_eq!(delivered(&first, t0()), 1);
+    assert_eq!(delivered(&first, t0() + day * 2), 0, "not repeated daily");
+    assert_eq!(delivered(&both, t0() + day * 2), 1, "the second change");
+    assert_eq!(raised(&both, t0() + day * 6).len(), 2);
+    assert_eq!(raised(&both, t0() + day * 7).len(), 1);
+    assert_eq!(raised(&both, t0() + day * 9).len(), 0);
 }

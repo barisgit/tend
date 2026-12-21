@@ -3,7 +3,10 @@
 use anyhow::Context as _;
 use serde::Deserialize;
 
-use super::{Failure, Restic, Stream, Tail, failure, is_network, plain, run_streaming};
+use super::{
+    EXIT_INTERRUPTED, Failure, Halt, Restic, Stream, Tail, failure, is_network, plain,
+    run_streaming,
+};
 use crate::config::Keep;
 
 /// Packs are split into this many `--read-data-subset` buckets; one is read per check.
@@ -44,11 +47,33 @@ pub enum CheckResult {
 }
 
 /// A finished upkeep command.
-struct TaskRun {
+#[derive(Default)]
+pub(super) struct TaskRun {
     exit: Option<i32>,
-    stdout: String,
+    pub(super) stdout: String,
     /// Error messages, in order (JSON error lines and plain stderr).
     errors: Tail,
+    /// The first snapshot restic could not read and went on without, exiting 0.
+    ignored: Option<String>,
+}
+
+impl TaskRun {
+    /// Why the run gave no complete answer about the repository's snapshots; `None` when it
+    /// did.
+    pub(super) fn halted(&self) -> Option<Halt> {
+        match task_end(self) {
+            Some(TaskResult::Interrupted) => Some(Halt::Interrupted),
+            Some(TaskResult::Failed { failure, cause }) => Some(Halt::Failed { failure, cause }),
+            _ => self.ignored.as_ref().map(|line| Halt::Failed {
+                failure: if is_network(line) {
+                    Failure::Network
+                } else {
+                    Failure::Other
+                },
+                cause: format!("restic could not read a snapshot: {line}"),
+            }),
+        }
+    }
 }
 
 impl Restic<'_> {
@@ -100,7 +125,7 @@ impl Restic<'_> {
     /// Runs an upkeep command. `on_activity` fires when output moves on: a line that differs
     /// from the one before once restic's elapsed-time prefix is ignored, so a stalled
     /// progress line that only repeats does not count.
-    fn run_task(
+    pub(super) fn run_task(
         &self,
         args: &[String],
         progress: bool,
@@ -108,6 +133,12 @@ impl Restic<'_> {
     ) -> anyhow::Result<TaskRun> {
         self.retry_dead_locks(
             || {
+                if self.stopped() {
+                    return Ok(TaskRun {
+                        exit: Some(EXIT_INTERRUPTED),
+                        ..TaskRun::default()
+                    });
+                }
                 let mut command = self.command();
                 command.args(args);
                 if progress {
@@ -115,6 +146,7 @@ impl Restic<'_> {
                 }
                 let mut stdout = String::new();
                 let mut errors = Tail::default();
+                let mut ignored = None;
                 let mut last = String::new();
                 let exit = run_streaming(command, &mut |stream, line| {
                     let moved = without_elapsed(line);
@@ -129,6 +161,9 @@ impl Restic<'_> {
                         }
                         Stream::Stderr => {
                             if let Some(text) = plain(line) {
+                                if text.starts_with("Ignoring ") {
+                                    ignored.get_or_insert_with(|| text.clone());
+                                }
                                 errors.push(&text);
                             }
                         }
@@ -139,6 +174,7 @@ impl Restic<'_> {
                     exit,
                     stdout,
                     errors,
+                    ignored,
                 })
             },
             |run| run.exit,
@@ -150,7 +186,7 @@ impl Restic<'_> {
 fn task_end(run: &TaskRun) -> Option<TaskResult> {
     match run.exit {
         Some(0) => None,
-        Some(130) => Some(TaskResult::Interrupted),
+        Some(EXIT_INTERRUPTED) => Some(TaskResult::Interrupted),
         exit => {
             let (failure, cause) = failure(exit, &run.errors.0);
             Some(TaskResult::Failed { failure, cause })
@@ -168,7 +204,7 @@ fn without_elapsed(line: &str) -> &str {
 fn check_result(run: &TaskRun) -> CheckResult {
     match run.exit {
         Some(0) => CheckResult::Passed,
-        Some(130) => CheckResult::Interrupted,
+        Some(EXIT_INTERRUPTED) => CheckResult::Interrupted,
         exit => {
             let (failure, cause) = failure(exit, &run.errors.0);
             // Only restic's own verdict about the data is damage; a check that never reached
@@ -236,6 +272,7 @@ mod tests {
             exit,
             stdout: stdout.to_owned(),
             errors: Tail(errors.iter().map(|&e| e.to_owned()).collect()),
+            ignored: None,
         }
     }
 

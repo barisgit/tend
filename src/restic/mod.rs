@@ -9,14 +9,17 @@
 mod archive;
 mod backup;
 mod drill;
+mod holding;
 mod locks;
 mod maintain;
 mod outcome;
+mod snapshots;
 
 use std::io::{BufRead as _, BufReader, Read};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
@@ -28,7 +31,7 @@ use crate::locations::Locations;
 
 pub use archive::InvalidArchive;
 pub use backup::{BackupRequest, BackupRun, Progress, Summary};
-pub use drill::{Halt, SnapshotFile};
+pub use drill::{Halt, Snapshot, SnapshotFile};
 pub use maintain::{CHECK_BUCKETS, CheckResult, TaskResult};
 pub use outcome::{Classified, Failure, Outcome, Problem, classify, failure, is_network};
 
@@ -48,6 +51,8 @@ const OVERRIDDEN_ENV: [&str; 6] = [
 const STDERR_TAIL: usize = 20;
 /// restic's exit code when another process holds the repository lock.
 const EXIT_LOCKED: i32 = 11;
+/// restic's exit code when a signal stopped it.
+const EXIT_INTERRUPTED: i32 = 130;
 
 /// Where a destination's repository lives.
 #[derive(Debug, PartialEq, Eq)]
@@ -80,6 +85,7 @@ enum Stream {
 pub struct Restic<'a> {
     destination: &'a Destination,
     locations: &'a Locations,
+    stop: Option<&'a AtomicBool>,
 }
 
 impl<'a> Restic<'a> {
@@ -87,7 +93,20 @@ impl<'a> Restic<'a> {
         Self {
             destination,
             locations,
+            stop: None,
         }
+    }
+
+    /// Listings and upkeep commands not yet started when `stop` is set count as interrupted.
+    pub fn until(self, stop: &'a AtomicBool) -> Self {
+        Self {
+            stop: Some(stop),
+            ..self
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
     }
 
     /// Creates the repository. restic refuses when one already exists.
@@ -113,8 +132,12 @@ impl<'a> Restic<'a> {
         exit_of: impl Fn(&T) -> Option<i32>,
     ) -> anyhow::Result<T> {
         let first = attempt()?;
-        if exit_of(&first) == Some(EXIT_LOCKED) && self.clear_dead_locks()? {
-            return attempt();
+        if exit_of(&first) == Some(EXIT_LOCKED) {
+            let cleared = self.clear_dead_locks();
+            // Once stopped, the attempt starts nothing and says so.
+            if self.stopped() || cleared? {
+                return attempt();
+            }
         }
         Ok(first)
     }

@@ -49,6 +49,9 @@ impl Restic<'_> {
     }
 
     fn output(&self, args: &[&str]) -> anyhow::Result<String> {
+        if self.stopped() {
+            anyhow::bail!("interrupted");
+        }
         let output = self
             .command()
             .args(args)

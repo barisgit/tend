@@ -12,6 +12,8 @@ mod diagnostic;
 mod disk;
 mod drill;
 mod locations;
+mod loss;
+mod presence;
 mod restic;
 mod schedule;
 mod scratch;

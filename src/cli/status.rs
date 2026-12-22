@@ -216,7 +216,7 @@ fn print_pairs(status: &Status, now: Timestamp) {
                 .as_ref()
                 .map_or_else(|| "never".to_owned(), |c| output::age(c.at, now)),
             until(pair.next_backup, now),
-            task_age(&record.forget, now),
+            task_age(&record.forget, now) + &output::kept_for_roots(record.kept_for_roots),
             record
                 .last_snapshot
                 .as_ref()

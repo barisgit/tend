@@ -47,7 +47,7 @@ pub struct Shrunk {
 
 impl Shrunk {
     /// `2 backed-up path(s) are no longer backed up: /a (<reason>), ...; snapshot 1f2e3d4c has
-    /// them until retention removes it`.
+    /// them and is kept while this alert lasts`.
     pub fn describe(&self) -> String {
         let mut named: Vec<String> = self
             .examples
@@ -60,8 +60,8 @@ impl Shrunk {
         }
         let id: String = self.snapshot.chars().take(8).collect();
         format!(
-            "{} backed-up path(s) are no longer backed up: {}; snapshot {id} has them until \
-             retention removes it",
+            "{} backed-up path(s) are no longer backed up: {}; snapshot {id} has them and \
+             is kept while this alert lasts",
             self.total,
             named.join(", ")
         )

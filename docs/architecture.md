@@ -51,6 +51,27 @@ the primary concern. The README lists what works today.
 - Forget is restricted to this machine and set, always keeps each set's newest snapshot and
   rejects zero retention. Prune still reclaims repository-wide unreferenced data, so it contends
   with other machines sharing the repository.
+- Forget never removes the last snapshot that held a root the set no longer backs up, because the
+  policy counts snapshots, not what is in them. The policy only runs as `--dry-run`, and exactly
+  what it names minus the protected snapshots is forgotten by id. For every path a snapshot of
+  the set was made of and the newest was not, the latest snapshot made of it is protected, unless
+  the newest one holds the path with content through a wider root: an exclude can drop it from
+  there, so `restic ls` says, and an empty directory or no answer protects.
+  - A listing that skipped an unreadable snapshot or lacks the one just written, a dry run tend
+    cannot read, or one that names a snapshot the listing lacks, removes nothing and is a failure.
+  - The snapshot just written is never removed, though an older one dated ahead by a wrong clock
+    may pass for the newest to the policy.
+  - The snapshot the next selection comparison needs is protected too, so a comparison without an
+    answer does not hold forget back. So are those live `selection-shrunk` alerts name, so no alert
+    points at a snapshot retention removed.
+  - No tags: tagging rewrites the snapshot and moves it out of the `host,tags` group. No grouping
+    by paths: it would freeze the whole history of every earlier set of roots.
+  - Protection has no expiry and ends when the root is backed up again. The protected snapshot may
+    come from an incomplete backup, which restic's listing does not tell, so it may lack files an
+    older one had. restic leaves a root missing on disk out of a snapshot's paths; that backup is
+    incomplete, so no forget follows it.
+  - Only roots count: a directory excluded inside a root ages out once its
+    `selection-shrunk` alert ends, and so does what a root held before it was emptied or partly excluded.
 - tend clears only provably dead restic locks of its own machine, never foreign ones.
 - On repository damage tend alerts, stops forget and prune for that destination and keeps backing
   up; repair is the user's. `damaged` records which verifier found it (check, drill) and clears
@@ -91,7 +112,7 @@ the primary concern. The README lists what works today.
   the watchdog from before it reads anything, so it can fail or hang without failing the backup or
   making it due again.
   - No answer (restic, or a path on disk that cannot be looked at) keeps the baseline for the next
-    backup and skips forget, which could remove the baseline's snapshot. So does a walk that
+    backup, and forget keeps the baseline's snapshot meanwhile. So does a walk that
     backed up more because git or an ignore file failed: its extra paths would look dropped once
     the rules apply again. The pair counts postponed comparisons, since when and why; from the
     second in a row, network and lock failures aside, `failing` names the cause until one is

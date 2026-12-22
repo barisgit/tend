@@ -9,17 +9,17 @@ use jiff::Timestamp;
 use crate::config::{Config, Destination};
 use crate::drill;
 use crate::locations::Locations;
-use crate::restic::{CheckResult, Failure, Halt, Outcome, Restic, TaskResult};
+use crate::restic::{CheckResult, Failure, ForgetRequest, Halt, Outcome, Restic, TaskResult};
 use crate::schedule::{self, End, Task, after_attempt};
 use crate::state::{
     Attempt, DrillVerdict, Lock, PairRecord, StateDir, TaskError, TaskRecord, Verifier,
 };
 
 /// Runs `restic forget` for a set after its complete backup and records it in the pair.
-/// Skipped (returns `None`) while the destination is damaged.
+/// `restic` is bound to `destination`. Skipped (returns `None`) while that is damaged.
 pub fn forget(
     config: &Config,
-    locations: &Locations,
+    restic: &Restic,
     state: &StateDir,
     lock: &Lock,
     destination: &Destination,
@@ -30,12 +30,25 @@ pub fn forget(
         return Ok(None);
     }
     let started = Timestamp::now();
-    let result = settled(Restic::new(destination, locations).forget(
-        &config.machine,
-        &pair.set,
-        &destination.keep,
-        on_activity,
-    ));
+    let baseline = state.read_baseline(&destination.name, &pair.set);
+    let result = settled(baseline.and_then(|baseline| {
+        let named = schedule::live_changes(pair, started).map(|change| &change.snapshot);
+        let needed: Vec<&str> = named
+            .chain(baseline.as_ref().map(|b| &b.snapshot))
+            .map(String::as_str)
+            .collect();
+        let request = ForgetRequest {
+            machine: &config.machine,
+            set: &pair.set,
+            newest: pair.last_complete.as_ref().map_or("", |s| &s.id),
+            needed: &needed,
+            keep: &destination.keep,
+        };
+        restic.forget(&request, on_activity)
+    }));
+    if let TaskResult::Done { kept_for_roots, .. } = result {
+        pair.kept_for_roots = kept_for_roots;
+    }
     record_task(&mut pair.forget, started, &result);
     state.write_pair(lock, pair)?;
     Ok(Some(result))

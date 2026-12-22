@@ -241,13 +241,14 @@ fn pair_alerts(destination: &Destination, pair: &PairRecord, now: Timestamp) -> 
             ),
         ));
     }
-    alerts.extend(
-        pair.shrunk
-            .iter()
-            .filter(|change| now.duration_since(change.at) < CHANGE_SHOWN)
-            .map(|change| shrunk(&scope, pair, change)),
-    );
+    alerts.extend(live_changes(pair, now).map(|change| shrunk(&scope, pair, change)));
     alerts
+}
+
+/// The rule changes still alerted at `now`; forget keeps the snapshots they name.
+pub fn live_changes(pair: &PairRecord, now: Timestamp) -> impl Iterator<Item = &Shrunk> {
+    let live = move |change: &&Shrunk| now.duration_since(change.at) < CHANGE_SHOWN;
+    pair.shrunk.iter().filter(live)
 }
 
 /// One alert per change, so a second one is delivered too and hides nothing.

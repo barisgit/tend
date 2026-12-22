@@ -53,6 +53,10 @@ pub struct PairRecord {
     /// `restic forget` for this set, run after each complete backup.
     #[serde(default)]
     pub forget: TaskRecord,
+    /// Snapshots the last forget kept beyond the policy because they are the last to hold a
+    /// root no longer backed up.
+    #[serde(default, rename = "kept_for_removed_roots")]
+    pub kept_for_roots: usize,
     /// Recent rule changes that took backed-up paths out of the backup, oldest first.
     #[serde(default)]
     pub shrunk: Vec<Shrunk>,
@@ -72,6 +76,7 @@ impl PairRecord {
             last_complete: None,
             retry: Retry::default(),
             forget: TaskRecord::default(),
+            kept_for_roots: 0,
             shrunk: Vec::new(),
             comparison_postponed: None,
         }

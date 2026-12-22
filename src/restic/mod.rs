@@ -9,6 +9,7 @@
 mod archive;
 mod backup;
 mod drill;
+mod forget;
 mod holding;
 mod locks;
 mod maintain;
@@ -32,6 +33,7 @@ use crate::locations::Locations;
 pub use archive::InvalidArchive;
 pub use backup::{BackupRequest, BackupRun, Progress, Summary};
 pub use drill::{Halt, Snapshot, SnapshotFile};
+pub use forget::ForgetRequest;
 pub use maintain::{CHECK_BUCKETS, CheckResult, TaskResult};
 pub use outcome::{Classified, Failure, Outcome, Problem, classify, failure, is_network};
 

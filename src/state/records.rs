@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::Shrunk;
 use crate::config::Mode;
 use crate::restic::{Failure, Outcome, Problem, Summary};
 use crate::walk::{Excluded, Included};
@@ -52,6 +53,12 @@ pub struct PairRecord {
     /// `restic forget` for this set, run after each complete backup.
     #[serde(default)]
     pub forget: TaskRecord,
+    /// Recent rule changes that took backed-up paths out of the backup, oldest first.
+    #[serde(default)]
+    pub shrunk: Vec<Shrunk>,
+    /// Comparisons with the last compared backup put off since one was answered.
+    #[serde(default)]
+    pub comparison_postponed: Option<Postponed>,
 }
 
 impl PairRecord {
@@ -65,8 +72,42 @@ impl PairRecord {
             last_complete: None,
             retry: Retry::default(),
             forget: TaskRecord::default(),
+            shrunk: Vec::new(),
+            comparison_postponed: None,
         }
     }
+
+    /// Counts a comparison that got no answer. A network or lock failure counts toward no alert
+    /// and hides no other cause.
+    pub fn postpone_comparison(&mut self, at: Timestamp, failure: Failure, cause: &str) {
+        let error = TaskError {
+            failure,
+            cause: cause.to_owned(),
+        };
+        let postponed = self.comparison_postponed.get_or_insert_with(|| Postponed {
+            since: at,
+            count: 0,
+            failures: 0,
+            error: error.clone(),
+        });
+        postponed.count += 1;
+        if failure.escalates() {
+            postponed.failures += 1;
+        }
+        if failure.escalates() || postponed.failures == 0 {
+            postponed.error = error;
+        }
+    }
+}
+
+/// A run of comparisons without an answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Postponed {
+    pub since: Timestamp,
+    pub count: u32,
+    /// Those of them that count toward an alert: not the network or a lock.
+    pub failures: u32,
+    pub error: TaskError,
 }
 
 /// One backup attempt.

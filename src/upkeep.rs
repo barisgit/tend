@@ -172,6 +172,12 @@ pub fn record_hung(
 ) -> anyhow::Result<()> {
     let now = Timestamp::now();
     match task {
+        // The backup it follows is complete and recorded; the next one compares again.
+        Task::Compare(set) => {
+            let mut pair = state.pair(set, destination)?;
+            pair.postpone_comparison(now, Failure::Hung, cause);
+            state.write_pair(lock, &pair)
+        }
         Task::Backup(set) | Task::Forget(set) => {
             let mut pair = state.pair(set, destination)?;
             if matches!(task, Task::Forget(_)) {

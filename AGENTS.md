@@ -23,10 +23,11 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 |---|---|
 | `src/config/` | `config.star` evaluation (Starlark builtins, `std.star` artifact table, `std_idle` and `std_every`), its limits and contained child processes, validation, environment checks |
 | `src/walk/` | The selection walk: layered ignore files and `keep` lines, nested-repository rescue, exact exclude-file lines, coverage, the drill's file sample |
-| `src/restic/` | Running restic (backup, forget, prune, check, the drill's ls and restore), classifying outcomes and failure kinds, clearing provably dead local locks |
+| `src/restic/` | Running restic (backup, forget, prune, check, snapshots, ls and the drill's restore), classifying outcomes and failure kinds, clearing provably dead local locks |
 | `src/state/` | The state directory: per-set walk, per-(set, destination) and per-destination records, the daemon record, locks, atomic writes |
 | `src/schedule/` | Pure decisions on records and a clock: what is due, backoff, overdue, alerts, `damaged` found and cleared per verifier, the power gate |
 | `src/backup.rs` | One (set, destination) backup: fresh walk, exclude file, restic, record, forget |
+| `src/loss.rs` | Which backed-up paths a rule change dropped: the baseline, the lookup in its snapshot |
 | `src/drill.rs` | The restore drill: sample, list, one batched restore, byte comparison, verdict |
 | `src/upkeep.rs` | Forget, prune, the rotating check and the drill with their records, cursor and `damaged` |
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |

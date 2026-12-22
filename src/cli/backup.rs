@@ -14,8 +14,9 @@ use crate::backup::{self, Activity, Control, PairResult};
 use crate::config::{BackupSet, Config, Destination};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::locations::Locations;
+use crate::loss::Comparison;
 use crate::restic::{Outcome, Repository, Restic, TaskResult};
-use crate::state::{Attempt, LockError, StateDir};
+use crate::state::{Attempt, LockError, Shrunk, StateDir};
 
 /// Exit code when a destination was skipped because another tend process held it.
 pub const BUSY: u8 = 75;
@@ -86,6 +87,11 @@ struct PairReport<'a> {
     destination: &'a str,
     walk: WalkSummary,
     attempt: Attempt,
+    /// What a rule change took out of the backup, if anything.
+    lost: Option<Shrunk>,
+    /// Why the comparison with the last backup was left to the next one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comparison_postponed: Option<String>,
     /// `None` when forget did not run because the backup was not complete.
     forget: Option<ForgetReport>,
 }
@@ -163,6 +169,11 @@ impl<'a> PairReport<'a> {
             }),
             None => None,
         };
+        let (lost, comparison_postponed) = match result.comparison {
+            Some(Comparison::Answered(lost)) => (lost, None),
+            Some(Comparison::Postponed(halt)) => (None, Some(halt.to_string())),
+            None => (None, None),
+        };
         Self {
             set,
             destination,
@@ -175,6 +186,8 @@ impl<'a> PairReport<'a> {
                 errors: walk.errors.clone(),
             },
             attempt: result.attempt,
+            lost,
+            comparison_postponed,
             forget,
         }
     }
@@ -365,6 +378,15 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
     if attempt.problems_total > PROBLEMS_SHOWN {
         println!("  ... and {} more", attempt.problems_total - PROBLEMS_SHOWN);
     }
+    match &result.comparison {
+        Some(Comparison::Answered(Some(lost))) => {
+            println!("  {}: {}", paint(WARN, "dropped"), lost.describe());
+        }
+        Some(Comparison::Postponed(cause)) => {
+            println!("  comparison with the last backup postponed: {cause}");
+        }
+        Some(Comparison::Answered(None)) | None => {}
+    }
     match &result.forget {
         Some(TaskResult::Done { removed }) => {
             println!("  forget: removed {removed} snapshot(s) beyond the retention policy");
@@ -373,6 +395,9 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
             println!("  forget {}: {cause}", paint(BAD, "failed"));
         }
         Some(TaskResult::Interrupted) => println!("  forget interrupted"),
+        None if matches!(result.comparison, Some(Comparison::Postponed(_))) => {
+            println!("  forget: waits for that comparison");
+        }
         None if attempt.outcome == Outcome::Complete => {
             println!("  forget: paused while {destination} is damaged (tend status)");
         }

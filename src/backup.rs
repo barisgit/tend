@@ -1,5 +1,6 @@
 //! One backup of a set to one destination: a fresh walk, the exact exclude file, one
-//! `restic backup`, the record, then `restic forget` after a complete run.
+//! `restic backup`, the record, then after a complete run the comparison with the last one
+//! (`loss`) and `restic forget`.
 //!
 //! Each destination walks afresh because its backup may start long after another
 //! destination's: a walk made before a six-hour upload would miss what changed meanwhile.
@@ -10,6 +11,7 @@ use jiff::Timestamp;
 
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
+use crate::loss::{Comparer, Comparison};
 use crate::restic::{
     BackupRequest, BackupRun, Classified, Failure, Outcome, Progress, Restic, TaskResult,
 };
@@ -28,6 +30,8 @@ const PROBLEMS_KEPT: usize = 20;
 pub enum Activity {
     Walking,
     Backup(Progress),
+    /// The comparison with the last backup is starting (once), then any progress of it.
+    Comparing,
     /// Forget is starting (once), then any progress of it.
     Upkeep,
 }
@@ -43,8 +47,10 @@ pub struct Control<'a> {
 pub struct PairResult {
     pub walk: WalkReport,
     pub attempt: Attempt,
-    /// `None` when forget did not run: the backup was not complete or the destination is
-    /// damaged.
+    /// Whether a rule change dropped backed-up paths; `None` when the backup was not complete.
+    pub comparison: Option<Comparison>,
+    /// `None` when forget did not run: the backup was not complete, its comparison was
+    /// postponed or the destination is damaged.
     pub forget: Option<TaskResult>,
 }
 
@@ -83,27 +89,34 @@ pub fn run(
             .backup(&request, &mut |p| on_activity(Activity::Backup(p)))
             .unwrap_or_else(|e| not_run(Outcome::Failed, &format!("{e:#}"), Some(Failure::Other)))
     };
-    let problems_total = run.classified.problems.len();
-    let attempt = Attempt {
-        started,
-        finished: Timestamp::now(),
-        outcome: run.classified.outcome,
-        failure: run.classified.failure,
-        exit_code: run.exit_code,
-        cause: run.classified.cause,
-        problems: run
-            .classified
-            .problems
-            .into_iter()
-            .take(PROBLEMS_KEPT)
-            .collect(),
-        problems_total,
-        summary: run.summary,
-    };
+    let attempt = attempt(started, run);
     let mut pair = state.pair(&set.name, &destination.name)?;
     record(&mut pair, &attempt);
     state.write_pair(lock, &pair)?;
-    let forget = if attempt.outcome == Outcome::Complete && !stop.load(Ordering::Relaxed) {
+    let going_on = || attempt.outcome == Outcome::Complete && !stop.load(Ordering::Relaxed);
+    let comparison = attempt
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.snapshot_id.as_deref())
+        .filter(|_| going_on())
+        .map(|snapshot| {
+            let comparer = Comparer {
+                restic: Restic::new(destination, locations).until(stop),
+                state,
+                lock,
+                machine: &config.machine,
+                home: &locations.home,
+            };
+            // The backup is complete and recorded: nothing here may fail it. Announced before
+            // anything is read, so a stall is the comparison's.
+            on_activity(Activity::Comparing);
+            comparer.compare(&walk, snapshot, &mut pair, &mut || {
+                on_activity(Activity::Comparing);
+            })
+        });
+    // A postponed comparison still needs its baseline's snapshot, which forget may remove.
+    let postponed = matches!(comparison, Some(Comparison::Postponed(_)));
+    let forget = if going_on() && !postponed {
         // Announced before restic starts: `forget --json` prints nothing until it ends.
         on_activity(Activity::Upkeep);
         upkeep::forget(
@@ -121,8 +134,31 @@ pub fn run(
     Ok(PairResult {
         walk,
         attempt,
+        comparison,
         forget,
     })
+}
+
+fn attempt(started: Timestamp, run: BackupRun) -> Attempt {
+    let Classified {
+        outcome,
+        cause,
+        failure,
+        mut problems,
+    } = run.classified;
+    let problems_total = problems.len();
+    problems.truncate(PROBLEMS_KEPT);
+    Attempt {
+        started,
+        finished: Timestamp::now(),
+        outcome,
+        failure,
+        exit_code: run.exit_code,
+        cause,
+        problems,
+        problems_total,
+        summary: run.summary,
+    }
 }
 
 /// A backup that never reached restic.

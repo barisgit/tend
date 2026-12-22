@@ -3,7 +3,7 @@
 //! | File | Writer (lock held) |
 //! |---|---|
 //! | `sets/<set>.json` | a walk of that set (`sets/<set>.lock`, waited for) |
-//! | `dests/<dest>/sets/<set>.json`, `.exclude` | work on that destination (`dests/<dest>/lock`) |
+//! | `dests/<dest>/sets/<set>.json`, `.exclude`, `.selection` | work on that destination (`dests/<dest>/lock`) |
 //! | `dests/<dest>/upkeep.json` | work on that destination (`dests/<dest>/lock`) |
 //! | `dests/<dest>/drill/` (scratch, removed after each drill) | the restore drill (`dests/<dest>/lock`) |
 //! | `archive-error.json` | archive pass or watchdog (`clean/lock`) |
@@ -15,6 +15,7 @@
 //! other. Every write is temp file, fsync, rename; readers take no lock.
 
 mod records;
+mod selection;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
@@ -30,6 +31,7 @@ pub use records::{
     DrillRecord, DrillVerdict, PairRecord, Retry, RuleFailure, SetDrill, SetRecord, SnapshotRef,
     TaskError, TaskRecord, UpkeepRecord, Verifier, WorkerPid,
 };
+pub use selection::{Baseline, Change, LostPath, Shrunk};
 
 /// Use the same clock as the watchdog, not the filesystem's coarse modification time.
 #[derive(Serialize, serde::Deserialize)]
@@ -149,6 +151,29 @@ impl StateDir {
             .unwrap_or_else(|| PairRecord::new(set, destination)))
     }
 
+    /// Writes what a pair's last compared backup selected. Requires the destination's lock.
+    pub fn write_baseline(
+        &self,
+        _lock: &Lock,
+        destination: &str,
+        set: &str,
+        baseline: &Baseline,
+    ) -> anyhow::Result<()> {
+        write_json(&self.baseline_path(destination, set), baseline)
+    }
+
+    /// A baseline that does not parse counts as none, so the next comparison replaces it:
+    /// failing on it would repeat at every backup. One that cannot be read is an error.
+    pub fn read_baseline(&self, destination: &str, set: &str) -> anyhow::Result<Option<Baseline>> {
+        read_json(&self.baseline_path(destination, set)).or_else(|e| {
+            if e.is::<serde_json::Error>() {
+                Ok(None)
+            } else {
+                Err(e)
+            }
+        })
+    }
+
     /// Writes a destination's upkeep record. Requires the destination's lock.
     pub fn write_upkeep(&self, _lock: &Lock, record: &UpkeepRecord) -> anyhow::Result<()> {
         write_json(
@@ -239,6 +264,12 @@ impl StateDir {
 
     fn dest_dir(&self, destination: &str) -> PathBuf {
         self.root.join("dests").join(destination)
+    }
+
+    fn baseline_path(&self, destination: &str, set: &str) -> PathBuf {
+        self.dest_dir(destination)
+            .join("sets")
+            .join(format!("{set}.selection"))
     }
 
     fn pair_path(&self, set: &str, destination: &str) -> PathBuf {

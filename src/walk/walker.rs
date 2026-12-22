@@ -252,7 +252,7 @@ impl<'a> Walker<'a> {
         if repo::enclosing_work_tree(root).is_some() {
             match repo::tracked_ignored(root) {
                 Ok(tracked) => self.tracked.extend(tracked),
-                Err(e) => self.report.errors.push(e),
+                Err(e) => self.report.fall_back(e),
             }
         }
     }
@@ -432,7 +432,7 @@ impl<'a> Walker<'a> {
         let repo = Repo::open(work_tree);
         self.tracked.extend(repo.tracked_ignored);
         if let Some(error) = &repo.git_error {
-            self.report.errors.push(format!(
+            self.report.fall_back(format!(
                 "{error}; backing up {} without its git ignore files",
                 work_tree.display()
             ));
@@ -444,7 +444,7 @@ impl<'a> Walker<'a> {
     fn ignore_file(&mut self, dir: &Path, name: &str) -> Option<Gitignore> {
         layers::read_ignore_file(dir, &dir.join(name))
             .map_err(|error| {
-                self.report.errors.push(format!(
+                self.report.fall_back(format!(
                     "{error}; backing up {} without git's ignore files",
                     dir.display()
                 ));

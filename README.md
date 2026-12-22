@@ -306,7 +306,7 @@ launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
 
 ```sh
 just setup   # hook, prerequisites (cargo, just, restic >= 0.19.1, git), crates
-just ci      # formatting, Clippy, quality baseline, tests; GitHub Actions runs it on Linux and macOS
+just ci      # formatting, Clippy, quality baseline, tests; GitHub Actions runs it on Linux
 ```
 
 ## License

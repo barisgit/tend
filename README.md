@@ -214,7 +214,7 @@ and never wait for each other.
 | Work | When |
 |---|---|
 | Backup | The last complete snapshot is older than the destination's `every` (default 24 h). An incomplete backup (restic could not read some paths) is retried after 15 min, 1 h, then every 6 h, and alerts as `failing` from the second in a row |
-| Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest |
+| Forget | After each complete backup, with the destination's `keep`; restricted to this machine and set, always keeps the newest, and the last snapshot that held a root since removed from the set (below) and those a `selection-shrunk` alert names |
 | Prune | Weekly, once every set going to the destination has a snapshot |
 | Check | Weekly: structure plus the next 1/20 of the data (`--read-data-subset=n/20`), so a cycle reads everything in 20 weeks |
 | Drill | Weekly, after the check: per set, 30 random backed-up files unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
@@ -229,6 +229,19 @@ upload keeps moving and is never killed. A check that loses the network mid-read
 failure, not damage. Workers a daemon killed outright left running are stopped by the next
 daemon at start.
 
+A root you remove from a set, or that is gone for good, keeps its last snapshot **indefinitely**, whatever
+`keep` says; `tend backup` and `tend status` show `kept N for removed roots`. Adding the root back
+ends that. To let its data go, list the snapshots made of it and forget them by id; the next
+prune frees the space:
+
+```sh
+restic -r <repo> snapshots --host <machine> --tag set:<set> --path /old/root
+restic -r <repo> forget <id>...      # every one listed, or the next older one is kept instead
+```
+
+A snapshot holds all roots of its day, so check what else it is the last copy of. The kept one may
+come from an incomplete backup: restic's listing does not say.
+
 Alerts go to the Linux journal or macOS notifications, at most once a day per condition
 (`selection-shrunk` once per change), and `tend status` lists
 the same conditions under "needs you":
@@ -239,7 +252,7 @@ the same conditions under "needs you":
 | `damaged` | A check found errors, or a drilled file did not come back intact. Forget and prune pause; backups continue; it clears when each of check and drill that found it passes again. Repair: `restic repair index` (or `restic repair packs <ids>` for the damaged packs `restic check --read-data` names), `tend backup`, `tend check`; if that check still fails, `restic repair snapshots --forget` and `tend check` |
 | `failing` | Two or more failures in a row of a backup, forget, prune or check, or of the comparison behind `selection-shrunk` (such as an ignore file with an invalid line), other than network or lock failures |
 | `overdue` | No complete backup for twice `every` |
-| `selection-shrunk` | A rule change (an ignore line, `exclude`, `keep` or a removed root) dropped paths the previous snapshot holds. Names examples, what decided and that snapshot, which has them until retention removes it. Shown for 7 days, or until the paths are backed up again and nothing under them is excluded. Changes made before the first backup with this version are not reported |
+| `selection-shrunk` | A rule change (an ignore line, `exclude`, `keep` or a removed root) dropped paths the previous snapshot holds. Names examples, what decided and that snapshot, which has them and is kept while the alert lasts. Shown for 7 days, or until the paths are backed up again and nothing under them is excluded. Changes made before the first backup with this version are not reported |
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
 | `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |

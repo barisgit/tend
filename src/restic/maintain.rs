@@ -1,13 +1,11 @@
-//! Repository upkeep: `forget`, `prune` and the rotating `check`.
+//! Repository upkeep: `prune` and the rotating `check`, and how upkeep commands run.
 
 use anyhow::Context as _;
-use serde::Deserialize;
 
 use super::{
     EXIT_INTERRUPTED, Failure, Halt, Restic, Stream, Tail, failure, is_network, plain,
     run_streaming,
 };
-use crate::config::Keep;
 
 /// Packs are split into this many `--read-data-subset` buckets; one is read per check.
 pub const CHECK_BUCKETS: u32 = 20;
@@ -19,9 +17,11 @@ pub(super) const PROGRESS_FPS: &str = "0.2";
 /// How a forget or prune ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskResult {
-    /// `removed` counts the snapshots a forget removed (0 for prune).
+    /// `removed` counts the snapshots a forget removed, `kept_for_roots` those the policy
+    /// would have removed that are the last to hold a root no longer backed up (0 for prune).
     Done {
         removed: usize,
+        kept_for_roots: usize,
     },
     Failed {
         failure: Failure,
@@ -77,38 +77,13 @@ impl TaskRun {
 }
 
 impl Restic<'_> {
-    /// Removes this machine's snapshots of `set` beyond `keep`, grouped by host and tags.
-    pub fn forget(
-        &self,
-        machine: &str,
-        set: &str,
-        keep: &Keep,
-        on_activity: &mut dyn FnMut(),
-    ) -> anyhow::Result<TaskResult> {
-        let mut args = vec![
-            "forget".to_owned(),
-            "--json".to_owned(),
-            "--host".to_owned(),
-            machine.to_owned(),
-            "--tag".to_owned(),
-            format!("set:{set}"),
-            "--group-by".to_owned(),
-            "host,tags".to_owned(),
-        ];
-        args.extend(keep.restic_args());
-        let run = self.run_task(&args, false, on_activity)?;
-        Ok(match task_end(&run) {
-            Some(end) => end,
-            None => TaskResult::Done {
-                removed: removed_snapshots(&run.stdout),
-            },
-        })
-    }
-
     /// Removes data no snapshot references; repository-wide, takes an exclusive lock.
     pub fn prune(&self, on_activity: &mut dyn FnMut()) -> anyhow::Result<TaskResult> {
         let run = self.run_task(&["prune".to_owned()], true, on_activity)?;
-        Ok(task_end(&run).unwrap_or(TaskResult::Done { removed: 0 }))
+        Ok(task_end(&run).unwrap_or(TaskResult::Done {
+            removed: 0,
+            kept_for_roots: 0,
+        }))
     }
 
     /// Checks the repository structure and reads bucket `bucket` of [`CHECK_BUCKETS`]. Plain
@@ -183,7 +158,7 @@ impl Restic<'_> {
 }
 
 /// `None` when the task succeeded.
-fn task_end(run: &TaskRun) -> Option<TaskResult> {
+pub(super) fn task_end(run: &TaskRun) -> Option<TaskResult> {
     match run.exit {
         Some(0) => None,
         Some(EXIT_INTERRUPTED) => Some(TaskResult::Interrupted),
@@ -246,21 +221,6 @@ fn first_line(text: &str) -> String {
         .unwrap_or(text)
         .trim_end_matches(':')
         .to_owned()
-}
-
-/// Snapshots `restic forget --json` removed across all groups.
-fn removed_snapshots(stdout: &str) -> usize {
-    #[derive(Deserialize)]
-    struct Group {
-        #[serde(default)]
-        remove: Option<Vec<serde_json::Value>>,
-    }
-    stdout
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Vec<Group>>(line).ok())
-        .flatten()
-        .map(|group| group.remove.map_or(0, |r| r.len()))
-        .sum()
 }
 
 #[cfg(test)]
@@ -358,11 +318,5 @@ mod tests {
             without_elapsed("[1:28] 10.00%  5 / 50 packs")
         );
         assert_eq!(without_elapsed("load indexes"), "load indexes");
-    }
-
-    #[test]
-    fn forget_counts_removed_snapshots_in_every_group() {
-        let stdout = r#"[{"keep":[{}],"remove":[{},{}]},{"keep":[{}],"remove":null}]"#;
-        assert_eq!(removed_snapshots(stdout), 2);
     }
 }

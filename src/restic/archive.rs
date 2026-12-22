@@ -184,7 +184,7 @@ mod tests {
 
     use crate::config::{DEFAULT_EVERY, Destination, Keep, Password};
     use crate::locations::Locations;
-    use crate::restic::{BackupRequest, Restic, TaskResult};
+    use crate::restic::{BackupRequest, ForgetRequest, Restic, TaskResult};
 
     #[test]
     fn restored_bytes_advance_the_watchdog_even_when_totals_stay_flat() {
@@ -215,6 +215,30 @@ mod tests {
             return Ok(());
         }
         round_trip(root)
+    }
+
+    fn set_snapshot(restic: &Restic, request: &BackupRequest) -> anyhow::Result<String> {
+        restic
+            .backup(request, &mut |_| {})?
+            .summary
+            .and_then(|summary| summary.snapshot_id)
+            .context("missing set snapshot")
+    }
+
+    fn forget_all_but(restic: &Restic, newest: &str, keep: &Keep) -> anyhow::Result<()> {
+        let request = ForgetRequest {
+            machine: "host",
+            set: "archive",
+            newest,
+            needed: &[],
+            keep,
+        };
+        let done = TaskResult::Done {
+            removed: 1,
+            kept_for_roots: 0,
+        };
+        assert_eq!(restic.forget(&request, &mut || {})?, done);
+        Ok(())
     }
 
     fn round_trip(root: &std::path::Path) -> anyhow::Result<()> {
@@ -255,11 +279,7 @@ mod tests {
             roots: &[source],
             exclude_file: &exclude,
         };
-        let normal = restic
-            .backup(&request, &mut |_| {})?
-            .summary
-            .and_then(|summary| summary.snapshot_id)
-            .context("missing set snapshot")?;
+        let normal = set_snapshot(&restic, &request)?;
         let target = tempfile::tempdir_in(root)?;
         let target = target.path();
         fs::set_permissions(target, fs::Permissions::from_mode(0o700))?;
@@ -276,11 +296,11 @@ mod tests {
             );
             assert!(fs::read_dir(target)?.next().is_none());
         }
-        restic.backup(&request, &mut |_| {})?;
-        assert_eq!(
-            restic.forget("host", "archive", &destination.keep, &mut || {})?,
-            TaskResult::Done { removed: 1 }
-        );
+        forget_all_but(
+            &restic,
+            &set_snapshot(&restic, &request)?,
+            &destination.keep,
+        )?;
         restic.restore_archive("host", &id, target, &mut || {})?;
         assert_eq!(fs::read(target.join("ignored"))?, [0, 255]);
         assert_eq!(

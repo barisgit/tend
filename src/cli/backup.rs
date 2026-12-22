@@ -112,6 +112,9 @@ struct ForgetReport {
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     removed: Option<usize>,
+    /// Snapshots kept beyond the policy: the last to hold a root no longer backed up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_for_removed_roots: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<String>,
 }
@@ -147,24 +150,31 @@ impl<'a> PairReport<'a> {
     fn new(set: &'a str, destination: &'a str, result: PairResult) -> Self {
         let walk = &result.walk;
         let forget = match result.forget {
-            Some(TaskResult::Done { removed }) => Some(ForgetReport {
+            Some(TaskResult::Done {
+                removed,
+                kept_for_roots,
+            }) => Some(ForgetReport {
                 result: "done",
                 removed: Some(removed),
+                kept_for_removed_roots: Some(kept_for_roots),
                 cause: None,
             }),
             Some(TaskResult::Failed { cause, .. }) => Some(ForgetReport {
                 result: "failed",
                 removed: None,
+                kept_for_removed_roots: None,
                 cause: Some(cause),
             }),
             Some(TaskResult::Interrupted) => Some(ForgetReport {
                 result: "interrupted",
                 removed: None,
+                kept_for_removed_roots: None,
                 cause: None,
             }),
             None if result.attempt.outcome == Outcome::Complete => Some(ForgetReport {
                 result: "paused",
                 removed: None,
+                kept_for_removed_roots: None,
                 cause: None,
             }),
             None => None,
@@ -388,16 +398,17 @@ fn print_result(set: &BackupSet, destination: &str, result: &PairResult) {
         Some(Comparison::Answered(None)) | None => {}
     }
     match &result.forget {
-        Some(TaskResult::Done { removed }) => {
-            println!("  forget: removed {removed} snapshot(s) beyond the retention policy");
+        Some(TaskResult::Done {
+            removed,
+            kept_for_roots,
+        }) => {
+            let kept = output::kept_for_roots(*kept_for_roots);
+            println!("  forget: removed {removed} snapshot(s) beyond the retention policy{kept}");
         }
         Some(TaskResult::Failed { cause, .. }) => {
             println!("  forget {}: {cause}", paint(BAD, "failed"));
         }
         Some(TaskResult::Interrupted) => println!("  forget interrupted"),
-        None if matches!(result.comparison, Some(Comparison::Postponed(_))) => {
-            println!("  forget: waits for that comparison");
-        }
         None if attempt.outcome == Outcome::Complete => {
             println!("  forget: paused while {destination} is damaged (tend status)");
         }

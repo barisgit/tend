@@ -111,6 +111,14 @@ pub fn bytes(n: u64) -> String {
     format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit + 1])
 }
 
+/// `, kept 1 for removed roots`, or nothing when a forget kept none.
+pub fn kept_for_roots(kept: usize) -> String {
+    match kept {
+        0 => String::new(),
+        kept => format!(", kept {kept} for removed roots"),
+    }
+}
+
 /// The line of a multi-line error that says what failed: Starlark's `error:` line after its
 /// traceback, else the first.
 pub fn headline(error: &str) -> &str {

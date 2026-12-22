@@ -13,7 +13,9 @@ mod power;
 #[cfg(test)]
 mod tests;
 
-pub use alerts::{Alert, CHANGE_SHOWN, DestinationRecords, alerts, repair_steps, to_deliver};
+pub use alerts::{
+    Alert, CHANGE_SHOWN, DestinationRecords, alerts, live_changes, repair_steps, to_deliver,
+};
 pub use cleanup::{CleanTrigger, cleanup_alerts, cleanup_due};
 pub use commands::{CommandHistory, RunEnd};
 pub use damage::{found, passed};

@@ -14,6 +14,8 @@ mod drill;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod forget;
+#[cfg(test)]
 mod loss;
 
 use std::collections::BTreeSet;

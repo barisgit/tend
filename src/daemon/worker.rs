@@ -16,7 +16,7 @@ use jiff::Timestamp;
 
 use super::{WorkerEvent, log};
 use crate::backup::{self, Activity, Control};
-use crate::cli::output::bytes;
+use crate::cli::output::{self, bytes};
 use crate::config::{Config, Destination};
 use crate::drill;
 use crate::locations::Locations;
@@ -211,9 +211,6 @@ impl Work<'_> {
             Some(forget) => {
                 let _ = write!(line, "; forget {}", describe(forget));
             }
-            None if matches!(result.comparison, Some(Comparison::Postponed(_))) => {
-                line.push_str("; forget waits for it");
-            }
             None if attempt.outcome == Outcome::Complete => {
                 line.push_str("; forget paused (damaged)");
             }
@@ -234,7 +231,13 @@ fn drill_verdict(outcome: &drill::Outcome) -> String {
 
 fn describe(result: &TaskResult) -> String {
     match result {
-        TaskResult::Done { removed } => format!("done, {removed} snapshot(s) removed"),
+        TaskResult::Done {
+            removed,
+            kept_for_roots,
+        } => format!(
+            "done, {removed} snapshot(s) removed{}",
+            output::kept_for_roots(*kept_for_roots)
+        ),
         TaskResult::Failed { cause, .. } => format!("failed: {cause}"),
         TaskResult::Interrupted => "interrupted".to_owned(),
     }

@@ -49,8 +49,8 @@ pub struct PairResult {
     pub attempt: Attempt,
     /// Whether a rule change dropped backed-up paths; `None` when the backup was not complete.
     pub comparison: Option<Comparison>,
-    /// `None` when forget did not run: the backup was not complete, its comparison was
-    /// postponed or the destination is damaged.
+    /// `None` when forget did not run: the backup was not complete or the destination is
+    /// damaged.
     pub forget: Option<TaskResult>,
 }
 
@@ -114,14 +114,12 @@ pub fn run(
                 on_activity(Activity::Comparing);
             })
         });
-    // A postponed comparison still needs its baseline's snapshot, which forget may remove.
-    let postponed = matches!(comparison, Some(Comparison::Postponed(_)));
-    let forget = if going_on() && !postponed {
+    let forget = if going_on() {
         // Announced before restic starts: `forget --json` prints nothing until it ends.
         on_activity(Activity::Upkeep);
         upkeep::forget(
             config,
-            locations,
+            &Restic::new(destination, locations).until(stop),
             state,
             lock,
             destination,

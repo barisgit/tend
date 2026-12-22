@@ -1,5 +1,8 @@
 //! A set's snapshots as the repository lists them.
 
+use std::path::PathBuf;
+
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::{Failure, Halt, Restic};
@@ -8,6 +11,9 @@ use super::{Failure, Halt, Restic};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SnapshotEntry {
     pub id: String,
+    pub time: Timestamp,
+    /// The roots it was made of; restic leaves out a root missing on disk.
+    pub paths: Vec<PathBuf>,
 }
 
 impl Restic<'_> {

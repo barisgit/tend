@@ -11,7 +11,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | Command | What it does |
 |---|---|
 | `just setup` | Installs the pre-commit hook, checks for cargo, just, restic, git, ps and lsof, fetches crates |
-| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests; GitHub Actions runs it on Linux and macOS for pull requests and main |
+| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests; GitHub Actions runs it on Linux for pull requests and main; run it on macOS yourself before merging |
 | `just lint` | The pre-commit gate: formatting, Clippy, quality baseline |
 | `just test` | All tests, including the end-to-end test against a real restic repository |
 | `just run <args>` | Runs `tend` from source |

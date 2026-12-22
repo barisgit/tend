@@ -376,3 +376,39 @@ fn a_walk_reports_progress_for_every_entry_it_reads_or_measures() {
     assert!(part.errors.is_empty(), "{:?}", part.errors);
     assert!(ticks >= 80 && ticks >= 2 * part.entries, "{ticks}");
 }
+
+/// History and working trees are sampled apart: neither crowds the other out, however many
+/// files it has. A dropped repository's `.git` and what a symlink inside one points at are
+/// not backed up, so never drawn.
+#[test]
+fn a_sample_draws_from_git_directories_beside_the_working_trees() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    write(&outside.path().join("elsewhere/file"), "x");
+    write(&root.join("repo/only.txt"), "x");
+    git(&root.join("repo"), &["init", "-q", "--template="]);
+    for n in 0..100 {
+        write(&root.join(format!("repo/.git/objects/{n}/blob")), "x");
+    }
+    std::os::unix::fs::symlink(outside.path(), root.join("repo/.git/link")).unwrap();
+    git(&root, &["init", "-q", "dropped"]);
+
+    let draw = |count| {
+        let everything = Box::new(|_: &Path, _: &fs::Metadata| true);
+        let set = set(&root, &["dropped/"], &[]);
+        let state = Path::new("/nonexistent-state");
+        super::sample(&set, state, count, everything, &mut || {})
+    };
+    let few = draw(30);
+    let only = root.join("repo/only.txt");
+    assert_eq!(few.len(), 31, "{few:?}");
+    assert!(few.contains(&only), "{few:?}");
+    let in_git = root.join("repo/.git");
+    assert!(few.iter().all(|p| *p == only || p.starts_with(&in_git)));
+
+    let all = draw(1000);
+    assert!(all.contains(&in_git.join("HEAD")), "{all:?}");
+    assert!(!all.iter().any(|p| p.starts_with(in_git.join("link"))));
+    assert!(!all.iter().any(|p| p.starts_with(root.join("dropped"))));
+}

@@ -76,7 +76,7 @@ the primary concern. The README lists what works today.
 - On repository damage tend alerts, stops forget and prune for that destination and keeps backing
   up; repair is the user's. `damaged` records which verifier found it (check, drill) and clears
   only when each of them passes again (`tend check <dest>` runs both at once): a check reads no
-  file contents, so it cannot clear what a drill found, and 30 files cannot clear a check's
+  file contents, so it cannot clear what a drill found, and a sample cannot clear a check's
   finding. Observed on restic 0.19.1: after a data pack is lost a plain backup uploads
   0 B and check still fails, because the index still lists the lost blobs; only
   `restic repair index` then a backup re-uploads them. A corrupted pack (the drill sees
@@ -85,8 +85,9 @@ the primary concern. The README lists what works today.
   says. So the alert names the repair commands; tend runs none of them.
 - The restore drill proves files come back byte for byte, which the check's rotating 1/20 of
   pack data does not. Weekly after the check, per (set, destination): tend's own walk of the
-  live tree draws 30 files (uniform reservoir sample of kept regular files up to 64 MiB whose
-  ctime predates the pair's last snapshot), `restic ls` of exactly those paths reads what the
+  live tree draws 30 files outside `.git` and 30 inside (each a uniform reservoir sample of kept
+  regular files up to 64 MiB whose ctime predates the pair's last snapshot, apart so that
+  neither crowds the other out), `restic ls` of exactly those paths reads what the
   latest snapshot recorded, files whose size, mtime and ctime still match go to one
   `restic restore --include-file --verify` in `dests/<dest>/drill/`, and each restored file
   is compared byte for byte with the live one. Listing only the sampled paths avoids the
@@ -98,7 +99,12 @@ the primary concern. The README lists what works today.
   interrupt, lock and password failures back off like any task; a set that halts after an
   earlier set found damage ends the drill with that damage. Files that failed are
   drawn again by the next drill, so damage is re-tested where it was found, as the check
-  re-reads its bucket. `.git` contents are not walked, so never drawn.
+  re-reads its bucket. Only the drill's walk descends into `.git`. A path that would pass
+  `PATH_MAX` once restored under the scratch directory is never drawn: restic cannot write it
+  there, which says nothing about the repository. A file recorded as damaged that cannot be tested
+  again (its path is too long, it cannot be looked at or read, the last snapshot lacks it) stays
+  damaged and alerted, since nothing disproved it, until it is proven changed or gone. A drill cut short
+  keeps the last findings of the sets it did not reach.
 - A rule change that takes backed-up paths out of the backup (`selection-shrunk`) is found by
   asking the previous snapshot, because the exclusions alone cannot tell it from a build
   directory that appeared already ignored. Per (set, destination) a baseline keeps the snapshot

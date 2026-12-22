@@ -4,12 +4,12 @@
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::fixture::{Sandbox, assert_success, describe, noise, which, write};
+use crate::fixture::{Sandbox, assert_success, describe, git, noise, which, write};
 
 /// A sandbox backing up `data` to `dest`, initialised.
 fn sandbox() -> Sandbox {
@@ -30,6 +30,15 @@ fn touch(path: &Path) {
         .unwrap()
         .set_modified(SystemTime::now())
         .unwrap();
+}
+
+/// Overwrites bytes in the middle of a pack, where its largest blob lies.
+fn corrupt(pack: &Path) {
+    let mut bytes = fs::read(pack).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle..][..8].copy_from_slice(b"CORRUPT!");
+    fs::set_permissions(pack, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(pack, bytes).unwrap();
 }
 
 fn upkeep(status: &Value) -> &Value {
@@ -83,10 +92,7 @@ fn a_corrupted_pack_keeps_the_destination_damaged_until_a_drill_passes() {
     assert_success(&sandbox, &["backup"]);
     let pack = sandbox.largest_pack();
     let intact = fs::read(&pack).unwrap();
-    let mut corrupted = intact.clone();
-    corrupted[intact.len() / 2..][..8].copy_from_slice(b"CORRUPT!");
-    fs::set_permissions(&pack, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(&pack, &corrupted).unwrap();
+    corrupt(&pack);
 
     let output = sandbox.tend(&["check", "dest", "--json"]);
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
@@ -143,6 +149,186 @@ fn a_corrupted_pack_keeps_the_destination_damaged_until_a_drill_passes() {
         serde_json::json!([]),
         "{status:#}"
     );
+}
+
+/// History that exists only in `.git`: a corrupted object there is found, though every file
+/// of the working tree comes back intact.
+#[test]
+fn a_corrupted_git_object_is_damage() {
+    let sandbox = sandbox();
+    let repo = sandbox.path("data/project");
+    write(&repo.join("README"), "kept");
+    git(&repo, &["init", "-q", "--template="]);
+    fs::write(repo.join("blob.bin"), noise(256 * 1024)).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "with blob"]);
+    git(&repo, &["rm", "-q", "blob.bin"]);
+    git(&repo, &["commit", "-qm", "without"]);
+    assert_success(&sandbox, &["backup"]);
+    let passed = assert_success(&sandbox, &["check", "dest"]);
+    assert!(passed.contains("drill passed"), "{passed}");
+
+    corrupt(&sandbox.largest_pack());
+    let output = sandbox.tend(&["check", "dest", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let check: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let damaged = check["data"]["drill"]["sets"][0]["damaged"]
+        .as_array()
+        .unwrap();
+    assert!(!damaged.is_empty(), "{check:#}");
+    for path in damaged {
+        let path = path.as_str().unwrap();
+        assert!(path.contains("/project/.git/objects/"), "{check:#}");
+    }
+}
+
+/// The longest path under `data` that can exist, NUL included: restored under any other
+/// directory it cannot.
+fn longest_path(sandbox: &Sandbox) -> PathBuf {
+    let limit = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let mut long = sandbox.path("data");
+    while long.as_os_str().len() + 202 < limit - 1 {
+        long.push("d".repeat(200));
+    }
+    long.push("f".repeat(limit - 1 - long.as_os_str().len() - 1));
+    long
+}
+
+/// Edits the recorded last drill so that it found `path` of each set damaged.
+fn record_damage(sandbox: &Sandbox, paths: &[(&str, &Path)]) {
+    let record = sandbox.path("state/tend/dests/dest/upkeep.json");
+    let mut upkeep: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    upkeep["damaged"] = serde_json::json!({
+        "since": "2026-12-01T00:00:00Z", "cause": "restore drill", "found_by": ["drill"]
+    });
+    upkeep["last_drill"]["verdict"] = "damaged".into();
+    for set in upkeep["last_drill"]["sets"].as_array_mut().unwrap() {
+        let of_set = paths.iter().filter(|(name, _)| set["set"] == *name);
+        set["damaged"] = of_set.map(|(_, path)| path.to_str().unwrap()).collect();
+    }
+    fs::write(&record, upkeep.to_string()).unwrap();
+}
+
+fn check(sandbox: &Sandbox) -> Value {
+    let output = sandbox.tend(&["check", "dest", "--json"]);
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", describe(&output)))
+}
+
+/// A file whose path no longer fits once it is restored under the scratch directory is never
+/// drawn, so never newly damaged. One an earlier drill found damaged cannot be tested again:
+/// it stays damage, whatever else passes, until the file changes or is gone.
+#[test]
+fn a_path_too_long_to_restore_is_not_drawn_but_stays_damaged_until_it_changes() {
+    let sandbox = sandbox();
+    let long = longest_path(&sandbox);
+    write(&long, "too long to restore");
+    write(&sandbox.path("data/plain.txt"), "plain");
+    let backup = assert_success(&sandbox, &["backup"]);
+    assert!(backup.contains("complete"), "{backup}");
+    let first = check(&sandbox);
+    let drill = &first["data"]["drill"];
+    assert_eq!(drill["result"], "passed", "{first:#}");
+    assert_eq!(drill["sets"][0]["sampled"], 1, "{first:#}");
+
+    for resolve in ["change", "remove"] {
+        record_damage(&sandbox, &[("data", &long)]);
+        for _ in 0..2 {
+            let held = check(&sandbox);
+            let drill = &held["data"]["drill"];
+            assert_eq!(drill["result"], "damaged", "{held:#}");
+            assert_eq!(drill["sets"][0]["verified"], 1, "{held:#}");
+            assert_eq!(drill["sets"][0]["damaged"], serde_json::json!([long]));
+            let cause = held["data"]["damaged"]["cause"].as_str().unwrap();
+            assert!(cause.contains("too long to restore for a test"), "{cause}");
+        }
+        if resolve == "change" {
+            touch(&long);
+        } else {
+            fs::remove_file(&long).unwrap();
+        }
+        assert_success(&sandbox, &["backup"]);
+        let next = check(&sandbox);
+        assert_eq!(next["data"]["drill"]["result"], "passed", "{next:#}");
+        assert_eq!(next["data"]["damaged"], Value::Null, "{next:#}");
+    }
+}
+
+/// A file an earlier drill found damaged and this one cannot test proves nothing: it stays
+/// damaged while it cannot be looked at or the last snapshot lacks it, until a test passes, or it
+/// is gone.
+#[test]
+fn a_damaged_file_that_cannot_be_tested_stays_damaged() {
+    let sandbox = sandbox();
+    let dir = sandbox.path("data/private");
+    let file = dir.join("a.txt");
+    write(&file, "a");
+    write(&sandbox.path("data/plain.txt"), "plain");
+    assert_success(&sandbox, &["backup"]);
+    check(&sandbox);
+    record_damage(&sandbox, &[("data", &file)]);
+    let mode = |bits| fs::set_permissions(&dir, fs::Permissions::from_mode(bits)).unwrap();
+    let held = |why: &str| {
+        let report = check(&sandbox);
+        mode(0o755);
+        let drill = &report["data"]["drill"];
+        assert_eq!(drill["result"], "damaged", "{why}: {report:#}");
+        assert_eq!(drill["sets"][0]["verified"], 1, "{why}: {report:#}");
+        assert_eq!(drill["sets"][0]["damaged"], serde_json::json!([file]));
+        let cause = report["data"]["damaged"]["cause"].as_str().unwrap();
+        assert!(cause.contains(why), "{why}: {cause}");
+    };
+    mode(0o000);
+    held("cannot look at");
+    mode(0o000);
+    sandbox.tend(&["backup"]);
+    mode(0o755);
+    held("last snapshot does not hold it");
+
+    assert_success(&sandbox, &["backup"]);
+    let tested = check(&sandbox);
+    assert_eq!(tested["data"]["drill"]["result"], "passed", "{tested:#}");
+    assert_eq!(tested["data"]["damaged"], Value::Null, "{tested:#}");
+
+    record_damage(&sandbox, &[("data", &file)]);
+    fs::remove_dir_all(&dir).unwrap();
+    let gone = check(&sandbox);
+    assert_eq!(gone["data"]["damaged"], Value::Null, "{gone:#}");
+}
+
+/// A drill that ends early, with damage found in one set and no answer for the next, keeps
+/// what the last drill found damaged in the sets it did not reach.
+#[test]
+fn a_drill_cut_short_keeps_the_findings_of_the_sets_it_did_not_reach() {
+    let sandbox = Sandbox::new();
+    let set = |name: &str| {
+        let root = sandbox.path(name).display().to_string();
+        format!("backup_set(name = \"{name}\", roots = [\"{root}\"], to = [dest])\n")
+    };
+    sandbox.config(&(set("data") + &set("later")));
+    sandbox.init_repo("repo");
+    let long = longest_path(&sandbox);
+    write(&long, "too long to restore");
+    let other = sandbox.path("later/a.txt");
+    write(&other, "a");
+    assert_success(&sandbox, &["backup"]);
+    check(&sandbox);
+    record_damage(&sandbox, &[("data", &long), ("later", &other)]);
+    sandbox.fake_tool(
+        "restic",
+        &format!(
+            "case \" $* \" in *' ls '*' set:later '*) echo 'Fatal: i/o timeout' >&2; exit 1;; esac\n\
+             exec '{}' \"$@\"",
+            which("restic").display()
+        ),
+    );
+    let cut = check(&sandbox);
+    let sets = &cut["data"]["drill"]["sets"];
+    assert_eq!(sets[1]["set"], "later", "{cut:#}");
+    assert_eq!(sets[1]["damaged"], serde_json::json!([other]), "{cut:#}");
 }
 
 /// Every file changed since the snapshot: the drill compares nothing, which is neither a pass

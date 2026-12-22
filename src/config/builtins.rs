@@ -22,12 +22,18 @@ use super::eval::{
     into_anyhow,
 };
 use super::store::Store;
-use super::{Artifact, Password, parse_duration};
+use super::{Artifact, Password, Scan, parse_duration};
 
 #[derive(Deserialize)]
-struct ScanJson {
-    roots: Vec<String>,
-    table: Vec<Artifact>,
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum ScanJson {
+    Artifacts {
+        roots: Vec<String>,
+        table: Vec<Artifact>,
+    },
+    Children {
+        dir: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -173,8 +179,21 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<Value<'v>> {
         let heap = eval.heap();
         Ok(heap.alloc(AllocStruct([
+            ("kind", heap.alloc("artifacts")),
             ("roots", heap.alloc(roots.items)),
             ("table", table),
+        ])))
+    }
+
+    /// Selector: everything directly inside `dir`, such as a tool's cache. Suggest only.
+    fn children<'v>(
+        #[starlark(require = pos)] dir: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let heap = eval.heap();
+        Ok(heap.alloc(AllocStruct([
+            ("kind", heap.alloc("children")),
+            ("dir", heap.alloc(dir)),
         ])))
     }
 
@@ -220,7 +239,10 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
         #[starlark(require = named)] evaluate: Option<Value<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
-        let scan: ScanJson = parse_json(scan, "scan")?;
+        let (roots, scan) = match parse_json(scan, "scan")? {
+            ScanJson::Artifacts { roots, table } => (roots, Scan::Artifacts(table)),
+            ScanJson::Children { dir } => (vec![dir], Scan::Children),
+        };
         let rules = &store(eval, "rule")?.rules;
         let index = rules.borrow().len();
         if let Some(function) = evaluate {
@@ -228,8 +250,8 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
         }
         rules.borrow_mut().push(PendingRule {
             name: name.to_owned(),
-            roots: scan.roots,
-            table: scan.table,
+            roots,
+            scan,
             mode: mode.to_owned(),
             has_evaluate: evaluate.is_some(),
         });

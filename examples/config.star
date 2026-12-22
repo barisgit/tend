@@ -54,6 +54,10 @@ rule(
     evaluate = std_idle,
 )
 
+# A cache no command prunes safely: list its direct children with size and age. Suggest only;
+# age is modification time, usually the download, not the last use.
+# rule(name = "bun-cache", scan = children("~/.bun/install/cache"), evaluate = std_idle)
+
 # A tool's own store is pruned by the tool: weekly, and once more whenever free space turns
 # low, never while the tool runs. due(ctx) is a function like evaluate; std_every is the
 # standard one. argv[0] must resolve on tend's PATH (the daemon's is restic's directory plus

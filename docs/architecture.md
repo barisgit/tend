@@ -213,6 +213,11 @@ root may hold it.
 - A lockfile beside `node_modules` (`bun.lock`, `package-lock.json`) is not a signature; measured
   on one code folder, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,
   `.package-lock.json`).
+- `children(dir)` lists a cache's direct children for rules over tool caches that no command
+  prunes safely. Suggest only: nothing a tool writes tells a stale entry from a needed one, and age
+  is modification time, for a cache usually the download, not the last use. A child never has a
+  signature, so the engine cannot reach `would-delete` for one, whatever the config says; on top,
+  `mode = "delete"` is a config error. Consent and guards for deleting are undecided (issue #20).
 - Consent is the rule's mode: rules start in `suggest`, the user reviews
   `tend clean --dry-run --rule <name>` and switches to `delete`. An edited delete rule acts at the
   next pass without further approval; a widened selector acts before the user sees its findings.

@@ -10,13 +10,13 @@ mod command;
 pub mod contained;
 mod eval;
 mod policy;
+mod rule;
 mod store;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,6 +32,7 @@ pub use check::check;
 pub use command::{DEFAULT_TIMEOUT, DeclaredCommand};
 pub(crate) use eval::{ConfigFunction, call as call_function, std_artifacts};
 pub use policy::{DEFAULT_EVERY, Keep, parse_duration};
+pub use rule::{Artifact, Rule, Scan};
 
 /// A validated configuration: names are unique, references resolve, roots exist and are
 /// canonical.
@@ -78,36 +79,6 @@ pub struct BackupSet {
     pub to: Vec<String>,
     /// Explicit opt-in to archiving; omission never authorizes an archive.
     pub archive_after: Option<Duration>,
-}
-
-/// A cleanup rule: artifact-table candidates under `roots`, optionally filtered by `evaluate`.
-pub struct Rule {
-    pub name: String,
-    pub roots: Vec<PathBuf>,
-    pub table: Vec<Artifact>,
-    pub mode: Mode,
-    pub evaluate: Option<ConfigFunction>,
-}
-
-impl fmt::Debug for Rule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Rule")
-            .field("name", &self.name)
-            .field("roots", &self.roots)
-            .field("mode", &self.mode)
-            .field("has_evaluate", &self.evaluate.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-/// One artifact-table row.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Artifact {
-    pub name: String,
-    pub dirs: Vec<String>,
-    pub markers: Vec<String>,
-    /// Files the build tool writes inside the candidate; one must be present.
-    pub signatures: Vec<String>,
 }
 
 /// A rule's or command's consent to unattended deletion.
@@ -375,13 +346,28 @@ impl<'a> Validator<'a> {
             .into_iter()
             .map(|rule| {
                 let mode = self.mode(&format!("rule {}", rule.name), &rule.mode);
-                for row in &rule.table {
-                    self.artifact(&rule.name, row);
+                match &rule.scan {
+                    Scan::Artifacts(table) => {
+                        for row in table {
+                            self.artifact(&rule.name, row);
+                        }
+                    }
+                    Scan::Children if mode == Mode::Delete => self.errors.push(
+                        Diagnostic::error(
+                            Code::InvalidMode,
+                            format!(
+                                "rule {}: deleting children(...) is not supported yet; tend only suggests them",
+                                rule.name
+                            ),
+                        )
+                        .hint("write mode = \"suggest\", or leave mode out"),
+                    ),
+                    Scan::Children => {}
                 }
                 Rule {
                     roots: self.roots(&format!("rule {}", rule.name), &rule.roots),
                     name: rule.name,
-                    table: rule.table,
+                    scan: rule.scan,
                     mode,
                     evaluate: rule.evaluate,
                 }

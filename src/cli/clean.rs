@@ -17,7 +17,7 @@ use crate::clean::{
     self, Action, ActionResult, Busy, Finding, Plan, Ran, RuleError, Run, RunResult, RunVerdict,
     Verdict,
 };
-use crate::config::{Config, Mode};
+use crate::config::{Config, Mode, Scan};
 use crate::disk;
 use crate::locations::Locations;
 use crate::state::StateDir;
@@ -267,18 +267,14 @@ fn print_plan(config: &Config, plan: &Plan, locations: &Locations, all: bool) {
         println!("{}", paint(WARN, warning));
     }
     for rule in &config.rules {
-        if rule.mode == Mode::Suggest {
-            println!(
-                "{}",
-                paint(
-                    MUTED,
-                    format!(
-                        "rule {} is mode = \"suggest\": would-delete shows what mode = \"delete\" would remove.",
-                        rule.name
-                    )
-                )
-            );
-        }
+        let note = match (&rule.scan, rule.mode) {
+            (Scan::Children, _) => "lists a directory's children: tend only suggests them.",
+            (Scan::Artifacts(_), Mode::Suggest) => {
+                "is mode = \"suggest\": would-delete shows what mode = \"delete\" would remove."
+            }
+            (Scan::Artifacts(_), Mode::Delete) => continue,
+        };
+        println!("{}", paint(MUTED, format!("rule {} {note}", rule.name)));
     }
 }
 

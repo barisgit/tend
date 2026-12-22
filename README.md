@@ -67,7 +67,7 @@ Verdicts in the plan, in the order the engine decides them:
 |---|---|
 | `blocked:G1` | A path invariant fails: tracked by git, holds a repository, a root, tend's own files, unreadable entries |
 | `suggest:covered` | A backup set includes it, so tend only suggests |
-| `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside |
+| `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside, or a child listed by `children(...)`, where tend looks for none |
 | `blocked:G3` | A process has a file open inside or works in the project |
 | `blocked:G4` | Changed in the last 24 hours |
 | `would-delete` | Removed by `tend clean` when the rule is `mode = "delete"`; a suggest-mode rule only shows it |
@@ -134,6 +134,24 @@ tend is stopped.
 
 A run writes `command-start` and `command-end` to the ledger and reports freed space as the change
 in free bytes around it, which is approximate.
+
+### Tool caches without a prune command
+
+Some caches have no command that drops only what is unused. `children(dir)` lists what lies
+directly in a directory, files and subdirectories, with size and age:
+
+```python
+def stale(entries, ctx):
+    return [finding(e, why = "modified %d d ago" % e.idle_days) for e in entries if e.idle_days >= 90]
+
+rule(name = "bun-cache", scan = children("~/.bun/install/cache"), evaluate = stale)
+```
+
+`tend clean --dry-run --rule bun-cache --all` lists them. **tend only suggests**: with
+`mode = "delete"` the config does not load. Age is the newest **modification** inside, which for a
+cache is usually when the entry was downloaded or unpacked, **not when it was last used**: an old
+entry may be one every build reads. Symlinks are left out, and a missing directory lists nothing.
+Point it at the directory whose children are whole entries; some caches nest them deeper.
 
 ## Archive inactive Git repositories
 

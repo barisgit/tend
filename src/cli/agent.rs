@@ -1,6 +1,6 @@
 //! `tend agent print`: the `LaunchAgent` plist that keeps `tend daemon` running.
 //!
-//! It only prints; installing and loading it is the user's step (README), later nix-darwin's.
+//! It only prints; installing and loading it is the user's step (README).
 
 use std::env;
 use std::fmt::Write as _;

@@ -22,13 +22,13 @@ the primary concern. The README lists what works today.
 - tend walks each set and hands restic an exact exclude file; restic walks the roots; it never hands restic a file list,
   because an exclude file fails toward backing up more (a directory created mid-run stays under
   its root) while a file list fails silently (restic exits 0 when a listed directory vanishes). Measured on
-  `~/Programming_local` (30 GB): 2,772 exclude lines versus 9,930 list entries, 61-63 s versus
+  a 30 GB code folder: 2,772 exclude lines versus 9,930 list entries, 61-63 s versus
   56 s dry run. Set `exclude` lines may only drop paths, never whitelist. No gitignore form
   re-includes a file under an ignored parent directory; `!dir/`, `dir/*`, `!dir/keep` is the form.
 - A destination is exactly one restic repository. A set can go to several, each with its own
   `restic backup`, not `restic copy`, for independent redundancy. Sets and machines may share a
   repository for deduplication; separate repositories isolate at the cost of separate uploads.
-- OneDrive is reached through restic's rclone backend, not a repository inside the local sync
+- A cloud drive is reached through restic's rclone backend, not a repository inside the local sync
   folder, which would need staging space and inherit sync fragility.
 
 ## Schedule and upkeep
@@ -157,7 +157,7 @@ root may hold it.
   they once deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
   Cost: nothing is freed for an artifact type until its signature is known.
 - A lockfile beside `node_modules` (`bun.lock`, `package-lock.json`) is not a signature; measured
-  on `~/Programming_local`, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,
+  on one code folder, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,
   `.package-lock.json`).
 - Consent is the rule's mode: rules start in `suggest`, the user reviews
   `tend clean --dry-run --rule <name>` and switches to `delete`. An edited delete rule acts at the
@@ -206,23 +206,14 @@ root may hold it.
 
 One `config.star` holds destinations, sets, schedules and rules, with optional `load()` files and
 secret references, never secret values (Keychain items or rclone-managed credentials, resolved at
-runtime). On macOS, nix-darwin installs the binary and LaunchAgent and places the config under
-`~/.config/tend/`; activation runs `tend check-config`, where secret problems are warnings so a
-locked keychain cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and
-each rebuild restarts the daemon (`launchctl kickstart -k`).
+runtime). The config is `$XDG_CONFIG_HOME/tend/config.star`,
+`~/.config/tend/config.star` when that is unset; `--config` overrides both. A deployment tool
+can run `tend check-config` on activation: secret problems are warnings, so a locked keychain
+cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and an upgrade must
+restart the daemon (`launchctl kickstart -k`).
 
 ## Distribution
 
 Public on GitHub (`barisgit/tend`) under MIT, the Rust default: crates.io ships the full source
 anyway. The crate is `tend-backup` because crates.io `tend` is taken; the command stays `tend`.
 Open questions and planned work live in the GitHub issues, not here.
-
-## Prior art
-
-- `~/.config/nix-darwin/BACKLOG.md`, "Disk hygiene tool (cobr rewrite)": the starting brief. Chrome
-  clones and stale builds exhausted disk space; `~/.config/nix-darwin/scripts/cache-maintain.py` is
-  the stopgap tend should eventually replace.
-- `~/Programming_local/Projects/restic-enhanced`: earlier uncommitted Rust prototype with layered
-  ignore handling; it produced the existing OneDrive snapshots. Read only.
-- `~/Programming_local/Python/Projects/code_backuper` (cobr): the zip-based predecessor; its
-  git-aware skipping can lose local history.

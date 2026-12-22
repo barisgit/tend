@@ -11,7 +11,7 @@ mkdir -p "$d/.local/bin" "$d/.config/tend" "$d/code/demo"
 cp target/debug/tend "$d/.local/bin/"
 echo fixture > "$d/password"
 cat > "$d/.config/tend/config.star" <<CONFIG
-machine = "mbp"
+machine = "laptop"
 dest = destination(name="test",repo="$d/repo",password=password_file("$d/password"))
 backup_set(name="code",roots=["$d/code"],to=[dest],archive_after="60d")
 CONFIG

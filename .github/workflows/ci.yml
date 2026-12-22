@@ -14,10 +14,8 @@ concurrency:
 
 jobs:
   ci:
-    strategy:
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    # macOS is checked locally with `just ci`: hosted macOS runners queue too long.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -28,10 +26,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
-      - if: runner.os == 'macOS'
-        run: brew install restic
-      - if: runner.os == 'Linux'
-        run: |
+      - run: |
           sudo apt-get update
           sudo apt-get install -y lsof
           cd "$RUNNER_TEMP"

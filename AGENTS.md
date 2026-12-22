@@ -11,7 +11,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | Command | What it does |
 |---|---|
 | `just setup` | Installs the pre-commit hook, checks for cargo, just, restic, git, ps and lsof, fetches crates |
-| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests; GitHub Actions runs it on Linux and macOS for pull requests and main |
+| `just ci` | Formatting, Clippy (pedantic, warnings denied), quality baseline, all tests; GitHub Actions runs it on Linux for pull requests and main; run it on macOS yourself before merging |
 | `just lint` | The pre-commit gate: formatting, Clippy, quality baseline |
 | `just test` | All tests, including the end-to-end test against a real restic repository |
 | `just run <args>` | Runs `tend` from source |
@@ -55,3 +55,5 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
   prints, and the daemon runs in the foreground for trials.
 - Tests and manual runs write only to temporary directories and the restic repositories they
   create; never point a test at real data or a real repository.
+- This repository, its issues and its pull requests are public. Never put details of the user's
+  setup in them: where secrets or backups live, account, machine or project names, personal paths.

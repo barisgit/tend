@@ -83,6 +83,62 @@ fn backup_keeps_exactly_what_the_ignore_files_and_git_say() {
     );
 }
 
+/// git's index keeps the spelling a file was added under, while the disk and the ignore line may
+/// use another case or Unicode form. The file is backed up under the disk's name, from a root
+/// above the directory and from one that is the directory.
+#[test]
+fn a_tracked_file_is_backed_up_whatever_case_git_knows_it_under() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path("project");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    // Index, disk and ignore line: another case, also outside ASCII, and NFC against NFD.
+    let dirs = [
+        ("Gen", "gen"),
+        ("\u{dc}ber", "\u{fc}ber"),
+        ("caf\u{e9}", "cafe\u{301}"),
+    ];
+    for (index, disk) in dirs {
+        write(&root.join(index).join("a.txt"), "force-added");
+        git(&root, &["add", "-f", &format!("{index}/a.txt")]);
+        // Through another name: macOS sees the two spellings as one directory.
+        fs::rename(root.join(index), root.join("aside")).unwrap();
+        fs::rename(root.join("aside"), root.join(disk)).unwrap();
+        write(&root.join(disk).join("output.bin"), "generated");
+    }
+    write(&root.join(".gitignore"), "gen/\n\u{fc}ber/\ncafe\u{301}/\n");
+    // As in a clone configured on Linux: git itself then compares exactly.
+    git(&root, &["config", "core.ignorecase", "false"]);
+    write(&root.join("inner/.gitignore"), "*.txt\n");
+    write(&root.join("Inner/b.txt"), "force-added");
+    git(&root, &["add", "-f", "Inner/b.txt"]);
+    let inner = root.join("inner");
+    if !inner.join("b.txt").exists() {
+        fs::rename(root.join("Inner/b.txt"), inner.join("b.txt")).unwrap();
+    }
+
+    sandbox.config(&format!(
+        "backup_set(name = \"all\", roots = [\"{}\"], to = [dest])\n\
+         backup_set(name = \"inner\", roots = [\"{}\"], to = [dest])\n",
+        root.display(),
+        inner.display()
+    ));
+    sandbox.init_repo("repo");
+    for set in ["all", "inner"] {
+        let output = sandbox.tend(&["backup", set]);
+        assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+        let paths = sandbox.snapshot_paths();
+        assert!(paths.contains(&inner.join("b.txt")), "{set}: {paths:?}");
+        for (_, disk) in dirs.iter().filter(|_| set == "all") {
+            let dir = root.join(disk);
+            assert!(paths.contains(&dir.join("a.txt")), "{disk}: {paths:?}");
+            assert!(!paths.contains(&dir.join("output.bin")), "{disk}");
+        }
+    }
+    let check = sandbox.tend_json(&["check", "dest", "--json"]);
+    assert_eq!(check["ok"], true, "{check:#}");
+}
+
 #[test]
 fn init_backup_and_check_report_their_results_as_json() {
     let sandbox = Sandbox::new();

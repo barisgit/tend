@@ -1,53 +1,38 @@
-//! Git facts the walk needs per repository: `info/exclude` and tracked files git ignores.
+//! Git facts the walk needs per repository: `info/exclude` and the tracked files.
 
-use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ignore::gitignore::Gitignore;
 
 use super::layers;
+use super::tracked::Tracked;
 
 /// One repository's ignore facts.
 pub(super) struct Repo {
     pub info_exclude: Option<Gitignore>,
-    /// Absolute paths of tracked files that match an ignore line: always backed up.
-    pub tracked_ignored: HashSet<PathBuf>,
     /// Set when git or `info/exclude` failed; the walk then backs up the repository unfiltered
     /// by git's files.
     pub git_error: Option<String>,
 }
 
 impl Repo {
-    /// Reads the repository whose work tree is `work_tree` (it holds a `.git` entry).
-    pub fn open(work_tree: &Path) -> Self {
-        let info_exclude = match git_dir(work_tree)
+    /// Reads the repository whose work tree is `work_tree` (it holds a `.git` entry),
+    /// adding its files to `tracked`.
+    pub fn open(work_tree: &Path, tracked: &mut Tracked) -> Self {
+        let info_exclude = git_dir(work_tree)
             .map(|dir| common_dir(&dir).join("info/exclude"))
             .filter(|path| path.is_file())
             .map(|path| layers::read_ignore_file(work_tree, &path))
-            .transpose()
-        {
-            Ok(info_exclude) => info_exclude,
-            Err(error) => {
-                return Self {
-                    info_exclude: None,
-                    tracked_ignored: HashSet::new(),
-                    git_error: Some(error),
-                };
-            }
-        };
-        match tracked_ignored(work_tree) {
-            Ok(tracked_ignored) => Self {
+            .transpose();
+        match info_exclude {
+            Ok(info_exclude) => Self {
                 info_exclude,
-                tracked_ignored,
-                git_error: None,
+                git_error: tracked.add(work_tree).err(),
             },
             Err(error) => Self {
-                info_exclude,
-                tracked_ignored: HashSet::new(),
+                info_exclude: None,
                 git_error: Some(error),
             },
         }
@@ -86,29 +71,6 @@ pub(crate) fn git(dir: &Path) -> Command {
         .arg(dir)
         .args(["-c", "core.fsmonitor=false"]);
     command
-}
-
-/// Tracked files at or under `dir` that git's ignore files match, as absolute paths. `dir` is
-/// a work tree or a directory inside one. Any git failure is an error: callers fail closed.
-pub(super) fn tracked_ignored(dir: &Path) -> Result<HashSet<PathBuf>, String> {
-    let output = git(dir)
-        .args(["ls-files", "-ci", "--exclude-standard", "-z"])
-        .output()
-        .map_err(|e| format!("cannot run git in {}: {e}", dir.display()))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git ls-files failed in {}: {}",
-            dir.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    // ls-files prints paths relative to the directory it runs in.
-    Ok(output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| dir.join(OsStr::from_bytes(name)))
-        .collect())
 }
 
 /// The nearest ancestor of `path` (exclusive) holding a `.git` entry.

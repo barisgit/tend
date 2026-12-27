@@ -7,7 +7,6 @@
 //! re-include inside an excluded directory). When measuring, kept files are `lstat`ed and
 //! each `.git` measured whole, for [`super::included`].
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, FileType};
 use std::os::unix::fs::MetadataExt as _;
@@ -19,6 +18,7 @@ use ignore::gitignore::Gitignore;
 use super::layers::{self, Decision, Layers};
 use super::repo::{self, Repo};
 use super::sample::Sampler;
+use super::tracked::Tracked;
 use super::{Excluded, Reason, WalkReport, exclude_file, included};
 use crate::config::BackupSet;
 
@@ -47,7 +47,7 @@ pub(super) fn walk(
         let mut walker = Walker {
             state_dir,
             dev: meta.dev(),
-            tracked: HashSet::new(),
+            tracked: Tracked::default(),
             measure,
             folders: Vec::new(),
             sampler: sampler.as_deref_mut(),
@@ -170,8 +170,8 @@ struct Walker<'a> {
     state_dir: &'a Path,
     /// Device of the root being walked; other devices are mount points.
     dev: u64,
-    /// Tracked files git ignores, from every repository seen so far.
-    tracked: HashSet<PathBuf>,
+    /// Files git tracks, from every repository seen so far: kept though git ignores them.
+    tracked: Tracked,
     /// Whether to measure what is backed up: a backup records it, coverage does not need it.
     measure: bool,
     /// Every visited directory and `.git` with the allocated bytes backed up below it.
@@ -204,7 +204,7 @@ impl<'a> Walker<'a> {
         Self {
             state_dir,
             dev,
-            tracked: HashSet::new(),
+            tracked: Tracked::default(),
             measure: false,
             folders: Vec::new(),
             sampler: None,
@@ -249,11 +249,10 @@ impl<'a> Walker<'a> {
         if root.join(".git").symlink_metadata().is_ok() {
             return;
         }
-        if repo::enclosing_work_tree(root).is_some() {
-            match repo::tracked_ignored(root) {
-                Ok(tracked) => self.tracked.extend(tracked),
-                Err(e) => self.report.fall_back(e),
-            }
+        if let Some(work_tree) = repo::enclosing_work_tree(root)
+            && let Err(e) = self.tracked.add(&work_tree)
+        {
+            self.report.fall_back(e);
         }
     }
 
@@ -434,8 +433,7 @@ impl<'a> Walker<'a> {
     fn enter_repository(&mut self, work_tree: &Path, layers: &Layers) -> Layers {
         self.report.repositories += 1;
         self.report.work_trees.push(work_tree.to_owned());
-        let repo = Repo::open(work_tree);
-        self.tracked.extend(repo.tracked_ignored);
+        let repo = Repo::open(work_tree, &mut self.tracked);
         if let Some(error) = &repo.git_error {
             self.report.fall_back(format!(
                 "{error}; backing up {} without its git ignore files",

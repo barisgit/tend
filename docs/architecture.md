@@ -19,6 +19,11 @@ the primary concern. The README lists what works today.
 - A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
   commits, stashes and local branches survive. Git state feeds status and cleanup guards, never
   skips history.
+- A file git tracks is backed up though an ignore line matches it, whatever spelling the index has
+  for it: on a case-insensitive filesystem the disk may say `gen/` where the index says `Gen/`, and
+  macOS and Linux may differ in Unicode form. The walk lists all tracked files and compares folded
+  names itself, because git matches ignore lines against the index's spelling. Where the two
+  spellings are different files, the untracked one is backed up too.
 - tend walks each set and hands restic an exact exclude file; restic walks the roots; it never hands restic a file list,
   because an exclude file fails toward backing up more (a directory created mid-run stays under
   its root) while a file list fails silently (restic exits 0 when a listed directory vanishes). Measured on

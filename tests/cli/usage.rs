@@ -239,6 +239,15 @@ fn a_measurement_that_cannot_happen_says_why() {
     let lock = File::create(sandbox.path("state/tend/usage.lock")).unwrap();
     lock.lock().unwrap();
     run(&["--measure"], 75, "busy");
+    // The running one is on record as failed until it ends: that is not news yet.
+    let running = usage_json(&sandbox, &[]);
+    assert_eq!(running["measuring"], true, "{running:#}");
+    assert_eq!(running["failed"], Value::Null, "{running:#}");
+    let text = usage(&sandbox, &[]);
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.starts_with("measuring now"), "{stdout}");
+    drop(lock);
+    assert_eq!(usage_json(&sandbox, &[])["failed"]["in_a_row"], 1);
 }
 
 /// A root that is a file or missing costs only itself: the config, and with it backups, stays

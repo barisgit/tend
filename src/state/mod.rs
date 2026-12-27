@@ -266,6 +266,11 @@ impl StateDir {
         try_lock(&self.root.join("usage.lock"), "the disk usage measurement")
     }
 
+    /// Whether a disk usage measurement runs right now.
+    pub fn measuring(&self) -> bool {
+        matches!(self.lock_usage(), Err(LockError::Busy(_)))
+    }
+
     /// Writes the disk usage record. Requires its lock.
     pub fn write_usage(&self, _lock: &Lock, record: &UsageRecord) -> anyhow::Result<()> {
         write_json(&self.root.join("usage.json"), record)

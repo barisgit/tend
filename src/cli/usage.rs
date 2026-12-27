@@ -35,7 +35,9 @@ struct Data<'a> {
     compared_with: Option<Timestamp>,
     /// What grew since then, each without the listed ones inside it.
     grown: Vec<Grown>,
-    /// Why the last attempt to measure failed.
+    /// Whether a measurement runs right now.
+    measuring: bool,
+    /// Why the last attempt to measure failed; `None` while another one runs.
     failed: Option<Failed<'a>>,
 }
 
@@ -144,17 +146,22 @@ fn report(
     problem: Option<Diagnostic>,
     code: u8,
 ) -> ExitCode {
-    let record = usage::read(state, Timestamp::now());
+    let measuring = state.measuring();
+    let mut record = usage::read(state, Timestamp::now());
+    if measuring {
+        // The one that runs is on record as failed until it ends.
+        record.task.error = None;
+    }
     let sample = usage::latest(&record.samples, &config.usage_roots).map(|(newest, _)| newest);
     let comparison = usage::compare(&record.samples, &config.usage_roots);
     if json {
         let diagnostics: Vec<Diagnostic> = problem.into_iter().collect();
-        let data = data(&record, sample, comparison);
+        let data = data(&record, sample, comparison, measuring);
         output::print_json("usage", diagnostics.is_empty(), &diagnostics, data);
     } else if let Some(problem) = problem {
         eprintln!("{problem}");
     } else {
-        print(&record, sample, comparison.as_ref(), locations);
+        print(&record, sample, comparison.as_ref(), locations, measuring);
     }
     ExitCode::from(code)
 }
@@ -163,6 +170,7 @@ fn data<'a>(
     record: &'a UsageRecord,
     sample: Option<&'a UsageSample>,
     comparison: Option<Comparison>,
+    measuring: bool,
 ) -> Data<'a> {
     Data {
         measured: sample.map(|s| Measured {
@@ -183,6 +191,7 @@ fn data<'a>(
         biggest: sample.map_or_default(biggest),
         compared_with: comparison.as_ref().map(|c| c.since),
         grown: comparison.map_or_default(|c| c.grown.into_iter().take(SHOWN).collect()),
+        measuring,
         failed: record.task.error.as_ref().map(|error| Failed {
             cause: &error.cause,
             in_a_row: record.task.retry.failures,
@@ -206,8 +215,12 @@ fn print(
     sample: Option<&UsageSample>,
     comparison: Option<&Comparison>,
     locations: &Locations,
+    measuring: bool,
 ) {
     let now = Timestamp::now();
+    if measuring {
+        println!("measuring now; this can take minutes");
+    }
     if let Some(error) = &record.task.error {
         println!(
             "{} ({}x in a row): {}; the daemon tries again {}",
@@ -218,6 +231,9 @@ fn print(
         );
     }
     let Some(sample) = sample else {
+        if measuring {
+            return;
+        }
         println!(
             "No measurement of these roots in the last 14 days. The daemon measures every 6 hours; now: tend usage --measure"
         );

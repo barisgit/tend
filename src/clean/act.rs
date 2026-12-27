@@ -157,8 +157,9 @@ fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only_rule: Option
     }
 }
 
-/// The checks repeated at action time on fresh facts: the signature or lockfile, G1 on a fresh
-/// measure, coverage recomputed for this path (failing closed), G4. `Some` is the new verdict.
+/// The checks repeated at action time on fresh facts: the lockfile, G1 on a fresh measure,
+/// coverage recomputed for this path (failing closed), the signature, G4. `Some` is the new
+/// verdict.
 fn recheck(
     config: &Config,
     locations: &Locations,
@@ -166,11 +167,10 @@ fn recheck(
     finding: &Finding,
 ) -> Option<Verdict> {
     let blocked = |guard, detail| Some(Verdict::Blocked { guard, detail });
-    // Before the measure, so a file that arrives meanwhile makes the candidate look fresh.
-    let proven = match &finding.signature {
-        Some(name) => scan::signature(&finding.path, std::slice::from_ref(name)).is_some(),
-        None => finding.lockfile.is_some() && Lockfiles::default().prove(&finding.path).is_some(),
-    };
+    // This proof reads the whole layout, so it comes before the measure: a file that arrives
+    // meanwhile makes the candidate look fresh.
+    let installed =
+        finding.lockfile.is_some() && Lockfiles::default().prove(&finding.path).is_some();
     let candidate = Candidate {
         path: finding.path.clone(),
         project: finding.project.clone(),
@@ -190,7 +190,8 @@ fn recheck(
     if walk::covered_now(&config.sets, &locations.state_dir, &finding.path) {
         return Some(Verdict::SuggestCovered);
     }
-    if !proven {
+    let signed = |name| scan::signature(&finding.path, std::slice::from_ref(name)).is_some();
+    if !finding.signature.as_ref().map_or(installed, signed) {
         return Some(Verdict::SuggestNoSignature);
     }
     if let Err(detail) = guards::g4(&candidate, SystemTime::now()) {

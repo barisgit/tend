@@ -2,6 +2,7 @@
 //! `osascript` and, for one destination, `restic` itself replaced by scripts on PATH.
 
 use std::fs::{self, File};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -346,7 +347,7 @@ fn the_daemon_cleans_beside_a_hung_backup() {
     daemon.stop();
 }
 
-fn wait_for<T>(daemon: &Daemon, mut probe: impl FnMut() -> Option<T>) -> T {
+pub fn wait_for<T>(daemon: &Daemon, mut probe: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(found) = probe() {
@@ -415,26 +416,33 @@ fn daemon_sandbox() -> Sandbox {
 }
 
 /// A running `tend daemon` with short timings, stopped with SIGTERM.
-struct Daemon<'a> {
+pub struct Daemon<'a> {
     sandbox: &'a Sandbox,
     child: Child,
     log: &'static str,
 }
 
 impl<'a> Daemon<'a> {
-    fn start(sandbox: &'a Sandbox) -> Self {
+    pub fn start(sandbox: &'a Sandbox) -> Self {
         Self::start_logging(sandbox, "daemon.log")
     }
 
     /// Starts a daemon whose stderr goes to `log` in the sandbox.
     fn start_logging(sandbox: &'a Sandbox, log: &'static str) -> Self {
+        let command = sandbox.command(&["daemon", "--poll", "1", "--stall", "10"]);
+        Self::spawn(sandbox, log, command)
+    }
+
+    /// Starts a daemon whose home folder is `home`.
+    pub fn start_at(sandbox: &'a Sandbox, home: &Path) -> Self {
+        let mut command = sandbox.command(&["daemon", "--poll", "1", "--stall", "10"]);
+        command.env("HOME", home);
+        Self::spawn(sandbox, "daemon.log", command)
+    }
+
+    fn spawn(sandbox: &'a Sandbox, log: &'static str, mut command: Command) -> Self {
         let file = File::create(sandbox.path(log)).unwrap();
-        let child = sandbox
-            .command(&["daemon", "--poll", "1", "--stall", "10"])
-            .stdout(Stdio::null())
-            .stderr(file)
-            .spawn()
-            .unwrap();
+        let child = command.stdout(Stdio::null()).stderr(file).spawn().unwrap();
         Self {
             sandbox,
             child,
@@ -442,12 +450,12 @@ impl<'a> Daemon<'a> {
         }
     }
 
-    fn log(&self) -> String {
+    pub fn log(&self) -> String {
         self.sandbox.read(self.log)
     }
 
     /// Stops the daemon as launchd would and returns its log.
-    fn stop(mut self) -> String {
+    pub fn stop(mut self) -> String {
         let pid = rustix::process::Pid::from_child(&self.child);
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
         let deadline = Instant::now() + Duration::from_secs(40);

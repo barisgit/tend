@@ -1,12 +1,14 @@
-//! `tend daemon` and the internal `tend worker` and `tend clean-worker`.
+//! `tend daemon` and the internal `tend worker`, `tend clean-worker` and
+//! `tend usage-worker`.
 
 use std::fmt::Write as _;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use jiff::Timestamp;
 
 use super::backup::BUSY;
 use crate::clean::{self, Busy};
@@ -16,6 +18,7 @@ use crate::daemon::{self, Options, WorkerEvent};
 use crate::locations::Locations;
 use crate::schedule::CleanTrigger;
 use crate::state::{LockError, StateDir};
+use crate::usage;
 
 pub fn run(
     locations: &Locations,
@@ -118,5 +121,42 @@ pub fn clean_worker(
         let _ = write!(line, "; rule {} failed: {}", error.rule, error.error);
     }
     daemon::log(&line);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One disk usage measurement for the daemon, at low priority. Its failure is recorded with
+/// its backoff, for `tend usage` to show.
+pub fn usage_worker(
+    config: &Config,
+    locations: &Locations,
+    state: &StateDir,
+) -> anyhow::Result<ExitCode> {
+    // Before any thread starts: on Linux each has its own priority, inherited from its creator.
+    // Without `renice` it only runs at normal priority.
+    let _ = Command::new("renice")
+        .args(["-n", "10", "-p", &std::process::id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let stop = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
+    match usage::run(config, locations, state, &stop, &mut daemon::progress())? {
+        usage::Outcome::Measured => {
+            if let Some(sample) = usage::read(state, Timestamp::now()).samples.last() {
+                daemon::log(&format!(
+                    "disk usage: measured {} in {}s",
+                    bytes(sample.bytes),
+                    sample.duration_ms / 1000
+                ));
+            }
+        }
+        usage::Outcome::Interrupted => daemon::log("disk usage: interrupted"),
+        usage::Outcome::Busy(what) => {
+            daemon::log(&format!(
+                "disk usage: skipped, another tend process is working on {what}"
+            ));
+            return Ok(ExitCode::from(BUSY));
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }

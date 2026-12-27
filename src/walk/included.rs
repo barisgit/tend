@@ -22,9 +22,9 @@ pub struct Included {
     pub bytes: u64,
 }
 
-/// The rows, largest first, from every visited folder's backed-up bytes (subtree totals), the
-/// set's roots and its total.
-pub(super) fn largest(folders: &[(PathBuf, u64)], roots: &[PathBuf], total: u64) -> Vec<Included> {
+/// The rows, largest first, from folders' bytes (subtree totals), the roots and their total.
+/// Folders under the floor may be left out. `usage` lists what is big on the disk with it too.
+pub fn largest(folders: &[(PathBuf, u64)], roots: &[PathBuf], total: u64) -> Vec<Included> {
     let floor = (total / SHARE).max(1);
     // A folder under the floor holds no row and passes all its bytes up; above it, deepest
     // first, so each folder knows what its subfolders' rows took.

@@ -19,6 +19,7 @@ mod schedule;
 mod scratch;
 mod state;
 mod upkeep;
+mod usage;
 mod walk;
 
 use std::process::ExitCode;

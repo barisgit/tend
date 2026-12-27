@@ -8,6 +8,7 @@
 //! | `dests/<dest>/drill/` (scratch, removed after each drill) | the restore drill (`dests/<dest>/lock`) |
 //! | `archive-error.json` | archive pass or watchdog (`clean/lock`) |
 //! | `daemon.json` | the daemon (`daemon.lock`) |
+//! | `usage.json` | a disk usage measurement (`usage.lock`) |
 //! | `clean/last.json`, `clean/ledger.jsonl`, `clean/quarantine/` (`Locations::quarantine_dir`) | a real cleanup pass (`clean/lock`) |
 //!
 //! Every destination's backups and upkeep run under its one lock, so restic's exclusive
@@ -16,6 +17,7 @@
 
 mod records;
 mod selection;
+mod usage;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
@@ -32,6 +34,7 @@ pub use records::{
     TaskError, TaskRecord, UpkeepRecord, Verifier, WorkerPid,
 };
 pub use selection::{Baseline, Change, LostPath, Shrunk};
+pub use usage::{UsageRecord, UsageSample, UsageVolume};
 
 /// Use the same clock as the watchdog, not the filesystem's coarse modification time.
 #[derive(Serialize, serde::Deserialize)]
@@ -258,6 +261,25 @@ impl StateDir {
         read_json(&self.clean_dir().join("last.json"))
     }
 
+    /// Locks the disk usage measurement; fails at once when another tend process measures.
+    pub fn lock_usage(&self) -> Result<Lock, LockError> {
+        try_lock(&self.root.join("usage.lock"), "the disk usage measurement")
+    }
+
+    /// Writes the disk usage record. Requires its lock.
+    pub fn write_usage(&self, _lock: &Lock, record: &UsageRecord) -> anyhow::Result<()> {
+        write_json(&self.root.join("usage.json"), record)
+    }
+
+    /// The disk usage record. One that is missing or cannot be read counts as empty, so the
+    /// next measurement replaces it: it holds nothing that measuring does not bring back.
+    pub fn read_usage(&self) -> UsageRecord {
+        read_json(&self.root.join("usage.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     fn set_path(&self, set: &str) -> PathBuf {
         self.root.join("sets").join(format!("{set}.json"))
     }
@@ -329,9 +351,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         name.to_string_lossy(),
         std::process::id()
     ));
-    let mut file =
-        File::create(&temp).with_context(|| format!("cannot write {}", temp.display()))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))
+    let write = || {
+        let mut file = File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    };
+    write().map_err(|e| {
+        // On a full disk, what was written of it takes the space cleanup needs for its ledger.
+        let _ = fs::remove_file(&temp);
+        anyhow::Error::new(e).context(format!("cannot write {}", path.display()))
+    })
 }

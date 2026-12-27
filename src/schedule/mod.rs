@@ -1,5 +1,5 @@
 //! Scheduling decisions as pure functions of state records, config and an injected `now`:
-//! what is due per destination and when cleanup runs, how failures back off, how verdicts
+//! what is due per destination, when cleanup runs and disk usage is measured, how failures back off, how verdicts
 //! move `damaged`,
 //! which conditions need the user, and the fixed power gate. The daemon and `tend status` share them.
 
@@ -9,6 +9,7 @@ mod commands;
 mod damage;
 mod due;
 mod power;
+mod usage;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub use due::{
     prune_next,
 };
 pub use power::Power;
+pub use usage::usage_due;
 
 use std::fmt;
 

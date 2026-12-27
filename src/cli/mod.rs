@@ -14,6 +14,7 @@ mod clean;
 mod daemon;
 pub(crate) mod output;
 mod status;
+mod usage;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -157,6 +158,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show where the disk space goes: what is big and what grew in the last week.
+    ///
+    /// Reads the last measurement of the roots that `usage(roots = [...])` names in config.star.
+    /// The daemon measures every 6 hours.
+    #[command(
+        after_help = "Examples:\n  tend usage\n  tend usage --measure\n  tend usage --json\n\n\
+                      Exit: 0 done, 1 not configured or the measurement failed, \
+                      75 another tend process is measuring, 130 interrupted."
+    )]
+    Usage {
+        /// Measure now instead of using the last measurement; can take minutes.
+        #[arg(long)]
+        measure: bool,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Clean once in the foreground; `--dry-run` only plans.
     ///
     /// Delete-mode rules' `would-delete` findings go through the quarantine and are removed;
@@ -243,6 +261,9 @@ enum Command {
         #[arg(long, value_enum)]
         trigger: crate::schedule::CleanTrigger,
     },
+    /// Internal: the daemon's disk usage worker.
+    #[command(hide = true)]
+    UsageWorker,
     /// Internal: one rule's evaluate function in a limited child process.
     #[command(hide = true)]
     RuleEval { rule: String },
@@ -312,6 +333,7 @@ pub fn run(cli: Cli) -> ExitCode {
             let lists = status::Lists { excluded, included };
             status::run(&c, &locations, &state, lists, json)
         }),
+        Command::Usage { measure, json } => usage::run(&locations, &state, measure, json),
         Command::Check { destination, json } => {
             load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination, json))
         }
@@ -321,6 +343,9 @@ pub fn run(cli: Cli) -> ExitCode {
         }
         Command::CleanWorker { trigger } => {
             load(&locations).and_then(|c| daemon::clean_worker(&c, &locations, &state, trigger))
+        }
+        Command::UsageWorker => {
+            load(&locations).and_then(|c| daemon::usage_worker(&c, &locations, &state))
         }
         Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
         Command::Clean {

@@ -40,6 +40,7 @@ fn the_engine_never_deletes_a_child_even_for_a_delete_mode_rule() {
             evaluate: None,
         }],
         commands: Vec::new(),
+        usage_roots: Vec::new(),
     };
     let state = StateDir::new(locations.state_dir.clone());
     let report = run(&config, &locations, &state, None, "manual", &mut || {}).unwrap();

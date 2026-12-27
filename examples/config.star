@@ -34,6 +34,10 @@ backup_set(
     to = [scratch],
 )
 
+# Opt-in: measure these every 6 hours; `tend usage` and the low-disk alert then name what is big and
+# what grew.
+# usage(roots = ["~", "/var/tmp", "/tmp"])
+
 # A user artifact row declares its own tool-written signature.
 stm32 = artifact(
     name = "stm32cubeide",

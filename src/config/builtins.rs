@@ -7,7 +7,7 @@
     reason = "starlark_module requires every builtin to return a Result"
 )]
 
-use anyhow::{Context as _, anyhow};
+use anyhow::{Context as _, anyhow, bail};
 use serde::Deserialize;
 use starlark::environment::GlobalsBuilder;
 use starlark::eval::Evaluator;
@@ -258,6 +258,23 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
             mode: mode.to_owned(),
             has_evaluate: evaluate.is_some(),
         });
+        Ok(NoneType)
+    }
+
+    /// Opts in to measuring where disk space goes: `roots` every 6 hours. Roots may
+    /// overlap.
+    fn usage(
+        #[starlark(require = named)] roots: UnpackList<String>,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<NoneType> {
+        if roots.items.is_empty() {
+            bail!("usage() needs at least one root, such as roots = [\"~\"]");
+        }
+        let mut declared = store(eval, "usage")?.usage.borrow_mut();
+        if declared.is_some() {
+            bail!("usage() is declared twice; name every root in one");
+        }
+        *declared = Some(roots.items);
         Ok(NoneType)
     }
 

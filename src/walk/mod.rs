@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::BackupSet;
 
 pub use exclude_file::line as exact_line;
-pub use included::Included;
+pub use included::{Included, largest};
 pub(crate) use repo::git;
 pub use sample::Accept;
 pub(crate) use walker::du;

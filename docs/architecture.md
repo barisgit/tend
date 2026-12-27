@@ -142,8 +142,8 @@ the primary concern. The README lists what works today.
 ### State
 
 Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, drill/, sets/<set>.json,
-sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, and `clean/` (quarantine
-and ledger). One lock per destination, so its upkeep never overlaps its backup and destinations
+sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, `usage.json`, `usage.lock`, and `clean/` (quarantine
+and ledger). `usage.json` holds the measurement task and its samples; a damaged one counts as none. One lock per destination, so its upkeep never overlaps its backup and destinations
 never wait on each other. `<set>.selection` is the baseline and the full lists of lost paths; the
 pair's `<set>.json` carries counts and examples, since every pass and `status --json` read it. `drill/` is the drill's scratch restore, removed after each drill and
 by the next one when a drill was killed; every walk excludes the state directory and no backup
@@ -284,6 +284,46 @@ root may hold it.
   started it has that name as its executable's basename or any argument's, so a script run by an
   interpreter or launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching
   more than needed only delays the command.
+
+## Disk usage
+
+- `usage(roots)` is opt-in; the report explains, it never decides what to delete. No directory
+  name is special: size and growth alone select what is listed.
+- A full walk each time, not an incremental index: 6.2 million entries took 46 s and 21 MB of
+  resident memory on a laptop at normal priority. A directory's total goes to its parent once
+  everything below it is read, so memory follows the directories in progress, plus some 60 bytes
+  per file with several hard links: tens of millions of those would take gigabytes.
+- A hard-linked file belongs to its shallowest link's directory, then the first by name. The
+  choice must not depend on thread order, or bytes would move between samples and pass for
+  growth. Removing that link still moves them to the next one, which can.
+- APFS clones count in full: finding shared blocks needs `getattrlist` and so unsafe code. When
+  the measured sum exceeds what the volume uses, the unmeasured space is left out.
+- Folders macOS guards with a privacy prompt are matched by resolved path before anything opens
+  them, and no directory is opened through a symlink. The daemon cannot tell whether it was
+  granted access without risking the prompt, so the list applies always and the report says what
+  was passed over. `/System/Volumes/Data` is a second way to `/Users` and others: roots through it
+  are taken from `/`, and a walk from `/` leaves it out. Bind mounts on Linux do count twice.
+- Only the measurement looks at the roots, so a bad one cannot invalidate the config and stop
+  backups. Samples compare only when they measured the same resolved roots.
+- A sample keeps directories of at least 256 MiB. One missing from the older sample may have held
+  almost that, so its growth is stated less 256 MiB, as a lower bound.
+- Growth is explained bottom-up: a directory is listed for what it grew by apart from the listed
+  ones inside it, from 1 GiB; less is left to its parent. So parent chains collapse and no byte is
+  listed twice. A directory in both samples shows its true growth, whatever was deleted beside it.
+  One missing from the older sample is reduced by the recorded sizes of the directories that
+  vanished from the same parent, each byte once, so a cache's `v2` in the place of `v1` shows the
+  difference; an unrelated folder removed right beside a new one reduces it too. An emptied folder is
+  still there, so it does not: a sample notes those (`shrunk`).
+  What the older sample could not read is not claimed as growth, there or above.
+- The measurement is a worker of its own under the watchdog, at low CPU priority (launchd already
+  gives low IO priority). Nothing waits for it, a daily archive's drain included, and it does not
+  start while cleanup or archive runs. A candidate it happens to have open counts as busy (G3)
+  and is taken by a later pass; exempting it would open a hole in that check.
+- Its attempt is recorded as failed before it starts, so a crash or a watchdog kill backs off
+  like any failure. Failures show in `tend usage`, not as an alert: nothing is at risk. A sample
+  or a backoff dated where the clock cannot have been holds nothing back.
+- The `low-disk` alert names growth from the samples there are and never waits for one. Alerts are
+  rate-limited by condition, not by text, so changed growth never repeats one within the day.
 
 ## Configuration
 

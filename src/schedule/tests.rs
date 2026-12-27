@@ -436,16 +436,16 @@ fn a_delete_rule_failing_twice_and_lasting_low_disk_need_the_user() {
         "suggest".to_owned(),
         failure(crate::config::Mode::Suggest, 5),
     );
-    assert_eq!(cleanup_alerts(Some(&last)), []);
+    assert_eq!(cleanup_alerts(Some(&last), None), []);
     last.rule_failures
         .insert("twice".to_owned(), failure(crate::config::Mode::Delete, 2));
-    let alerts = cleanup_alerts(Some(&last));
+    let alerts = cleanup_alerts(Some(&last), None);
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].kind, AlertKind::RuleError);
     assert!(alerts[0].message.contains("twice"), "{}", alerts[0].message);
 
     let low = cleaned(t0(), true);
-    let alerts = cleanup_alerts(Some(&low));
+    let alerts = cleanup_alerts(Some(&low), None);
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].kind, AlertKind::LowDisk);
 }
@@ -504,10 +504,10 @@ fn a_delete_command_failing_twice_needs_the_user() {
         .insert("once".to_owned(), command(crate::config::Mode::Delete, 1));
     last.commands
         .insert("shown".to_owned(), command(crate::config::Mode::Suggest, 3));
-    assert_eq!(cleanup_alerts(Some(&last)), []);
+    assert_eq!(cleanup_alerts(Some(&last), None), []);
     last.commands
         .insert("twice".to_owned(), command(crate::config::Mode::Delete, 2));
-    let alerts = cleanup_alerts(Some(&last));
+    let alerts = cleanup_alerts(Some(&last), None);
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].kind, AlertKind::CommandError);
     assert!(alerts[0].message.contains("twice"), "{}", alerts[0].message);
@@ -516,10 +516,10 @@ fn a_delete_command_failing_twice_needs_the_user() {
     broken.due_error = Some("error: no attribute `nope`".to_owned());
     broken.due_failures = 1;
     last.commands.insert("broken".to_owned(), broken.clone());
-    assert_eq!(cleanup_alerts(Some(&last)).len(), 1);
+    assert_eq!(cleanup_alerts(Some(&last), None).len(), 1);
     broken.due_failures = 2;
     last.commands.insert("broken".to_owned(), broken);
-    let alerts = cleanup_alerts(Some(&last));
+    let alerts = cleanup_alerts(Some(&last), None);
     assert_eq!(alerts.len(), 2);
     assert!(
         alerts.iter().any(|a| a.message.contains("due failed")),

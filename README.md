@@ -14,6 +14,7 @@ from the daemon. Design and its reasons:
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
 | `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, next run and failures; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
+| `tend usage [--measure]` | Where the disk space goes: the biggest directories and what grew within the last week, from the daemon's last measurement or, with `--measure`, a new one ([below](#where-the-disk-space-goes)). Exit 1 when `usage(...)` is not declared or measuring failed, 75 when another measurement runs |
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
 | `tend archive --dry-run` | Offline preview of inactive repositories in opted-in sets; `--apply` verifies origin and every archived copy, then replaces eligible checkouts with `.tend` markers |
 | `tend restore PATH.tend` | Verify and restore one archived checkout beside its marker, without overwriting existing files |
@@ -159,6 +160,49 @@ cache is usually when the entry was downloaded or unpacked, **not when it was la
 entry may be one every build reads. Symlinks are left out, and a missing directory lists nothing.
 Point it at the directory whose children are whole entries; some caches nest them deeper.
 
+## Where the disk space goes
+
+Off by default. Name what to measure, once, at top level:
+
+```python
+usage(roots = ["~", "/var/tmp", "/tmp"])
+```
+
+The daemon then measures every 6 hours. `tend usage` shows the last measurement, for example:
+
+```text
+measured 3h ago: 212.4 GiB in ~, /tmp, /var/tmp
+volume: 18.0 GiB free, 442.3 GiB used, 229.9 GiB of it not measured
+
+biggest, each without its listed subfolders
+    SIZE  PATH
+38.2 GiB  ~/Library/Application Support
+24.0 GiB  /var/tmp/build
+
+grown since 22 Dec (5d ago)
+     GREW       NOW  PATH
++21.0 GiB  24.0 GiB  /var/tmp/build
+```
+
+Growth compares with the oldest measurement of the last 7 days and is named once, at the most
+specific directory that explains it, from 1 GiB. A deletion elsewhere does not reduce it, but from
+a new folder tend takes off what vanished beside it: 4 GiB in the place of 2 GiB is growth of
+2 GiB. The `low-disk` alert then says the same:
+`Free space is 18.0 GiB. Since 22 Dec: /var/tmp/build +21.0 GiB. Run: tend usage`.
+
+- Sizes are allocated blocks. A file with several hard links counts once, in the directory of its
+  shallowest link. **APFS clones count in full each**, so a tree of clones looks larger than it is.
+- Symlinks are not followed, and other filesystems below a root are not entered: name them as
+  roots of their own. Roots may overlap. One that is missing or not a
+  directory is named in the report and stops nothing else.
+- On macOS, folders behind a privacy prompt (Documents, Desktop, Downloads, Mail, app containers,
+  photo libraries, the Trash and similar) are never opened, not even with Full Disk Access; they
+  count as not measured. A root on a removable or network volume can still bring up a prompt.
+- Samples are kept for 14 days, one a day, with directories of at least 256 MiB. One that was smaller in the older
+  measurement grew by at least the number shown (`at_least` in `--json`).
+- `--json` stays short whatever the disk holds: the measurement, at most 10 biggest and 10 grown
+  directories.
+
 ## Archive inactive Git repositories
 
 Archiving is off by default. **Enabling it authorizes automatic removal of checkouts**,
@@ -244,6 +288,7 @@ and never wait for each other.
 | Drill | Weekly, after the check: per set, 30 random backed-up files, and 30 from inside `.git` directories, unchanged since the last snapshot are restored in one `restic restore --verify` and compared byte for byte with the live files. All sampled files changed or gone: inconclusive, no alert |
 | Retry | After a failure: 15 min, 1 h, then every 6 h. Unreachable network or a foreign lock: every 15 min, never alerted except as overdue |
 | Cleanup | Hourly, and early (at most every 10 min) when free space drops below 50 GiB; a separate worker that yields to a daily archive pass. Under low disk `std_idle` drops from 7 to 2 idle days (G4's 24 h stays) and the power hold does not apply |
+| Disk usage | Every 6 h with `usage(...)`, after a due cleanup; a separate low-priority worker nothing waits for. Failures retry as above and show in `tend usage` |
 | Hold | On macOS, on battery below 30 %, new work waits |
 
 A pass runs every minute, at once on wake from sleep and when free space on the home volume
@@ -280,7 +325,7 @@ the same conditions under "needs you":
 | `config-invalid` | `config.star` no longer loads; nothing is scheduled until it does |
 | `rule-error` | A `mode = "delete"` rule failed two cleanup passes in a row, so its clutter is not removed |
 | `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |
-| `low-disk` | Free space is still below 50 GiB after a cleanup pass ran under low disk |
+| `low-disk` | Free space is still below 50 GiB after a cleanup pass ran under low disk. With `usage(...)` it names up to three directories that grew, as of the last measurement |
 
 Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`
 destination:

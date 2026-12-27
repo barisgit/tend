@@ -3,8 +3,9 @@
 //! A rule's scan finds candidates (artifact-table matches or a directory's children), its optional Starlark `evaluate` (run in a
 //! limited child process, [`evaluate`]) narrows them to findings, and the engine gives each
 //! finding a verdict: G1 path invariants, coverage from the same walk as backup (a covered
-//! path is only suggested), the tool-written signature, G3 busy and G4 idle. [`plan`] stops
-//! there (`--dry-run`); [`run`] then deletes the `would-delete` findings of rules in
+//! path is only suggested), the tool-written signature or, for `node_modules`, a `bun.lock` that
+//! can repeat the install ([`install`]), G3 busy and G4 idle. [`plan`] stops there
+//! (`--dry-run`); [`run`] then deletes the `would-delete` findings of rules in
 //! `mode = "delete"` through the quarantine ([`quarantine`]), rechecking each first. Rules
 //! only find paths; declared commands are scheduled on their own ([`command`]).
 
@@ -12,6 +13,7 @@ mod act;
 mod command;
 mod evaluate;
 mod guards;
+mod install;
 mod quarantine;
 mod scan;
 #[cfg(test)]
@@ -33,6 +35,7 @@ pub use act::{Busy, run};
 pub use command::{Ran, Run, RunResult, RunVerdict};
 pub use evaluate::{serve as serve_rule, serve_due};
 pub(crate) use guards::{OpenFiles, Protected, tracked_files};
+use install::Lockfiles;
 pub use quarantine::{Action, ActionResult};
 pub(crate) use quarantine::{hold, publish, remove_verified};
 use scan::Candidate;
@@ -44,7 +47,7 @@ pub enum Verdict {
     WouldDelete,
     /// A backup holds it: only suggested in v1.
     SuggestCovered,
-    /// No tool-written signature inside: only suggested.
+    /// Neither a tool-written signature inside nor a lockfile that proves it: only suggested.
     SuggestNoSignature,
     Blocked {
         guard: Guard,
@@ -96,6 +99,9 @@ pub struct Finding {
     pub bytes: u64,
     pub covered: bool,
     pub signature: Option<String>,
+    /// The lockfile that proves an install without a signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lockfile: Option<PathBuf>,
     pub why: String,
     pub verdict: Verdict,
     /// What blocked it, for `blocked:*` verdicts.
@@ -180,8 +186,9 @@ fn plan_rules(
     let protected = protected(config, locations);
     let open = OpenFiles::snapshot();
     let open = open.as_ref().map_err(String::as_str);
+    let lockfiles = Lockfiles::default();
     for rule in rules {
-        let candidates = scan::scan(&rule.roots, &rule.scan);
+        let candidates = scan::scan(&rule.roots, &rule.scan, &lockfiles);
         match select(rule, candidates, locations, ctx, now) {
             Ok(selected) => plan
                 .findings
@@ -262,7 +269,7 @@ fn verdict(
     if covered {
         return Verdict::SuggestCovered;
     }
-    if candidate.signature.is_none() {
+    if candidate.signature.is_none() && candidate.lockfile.is_none() {
         return Verdict::SuggestNoSignature;
     }
     let busy = match open {
@@ -295,6 +302,7 @@ fn finding(
         bytes: candidate.measure.bytes,
         covered,
         signature: candidate.signature,
+        lockfile: candidate.lockfile,
         artifact: candidate.artifact,
         project: candidate.project,
         path: candidate.path,

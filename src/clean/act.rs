@@ -12,6 +12,7 @@ use jiff::Timestamp;
 
 use super::command::{self, Ran, Run, RunResult, RunVerdict};
 use super::guards::{self, OpenFiles, Protected};
+use super::install::Lockfiles;
 use super::quarantine::{Action, ActionResult, Quarantine};
 use super::scan::{self, Candidate};
 use super::{Finding, Guard, Plan, Verdict, plan, protected};
@@ -156,8 +157,9 @@ fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only_rule: Option
     }
 }
 
-/// The checks repeated at action time on fresh facts: G1 on a fresh measure, coverage
-/// recomputed for this path (failing closed), the signature, G4. `Some` is the new verdict.
+/// The checks repeated at action time on fresh facts: the lockfile, G1 on a fresh measure,
+/// coverage recomputed for this path (failing closed), the signature, G4. `Some` is the new
+/// verdict.
 fn recheck(
     config: &Config,
     locations: &Locations,
@@ -165,11 +167,16 @@ fn recheck(
     finding: &Finding,
 ) -> Option<Verdict> {
     let blocked = |guard, detail| Some(Verdict::Blocked { guard, detail });
+    // This proof reads the whole layout, so it comes before the measure: a file that arrives
+    // meanwhile makes the candidate look fresh.
+    let installed =
+        finding.lockfile.is_some() && Lockfiles::default().prove(&finding.path).is_some();
     let candidate = Candidate {
         path: finding.path.clone(),
         project: finding.project.clone(),
         artifact: finding.artifact.clone(),
         signature: finding.signature.clone(),
+        lockfile: finding.lockfile.clone(),
         measure: scan::measure(&finding.path),
     };
     // Coverage and G1 judge this spelling of the path: it must be where the files really are.
@@ -183,8 +190,8 @@ fn recheck(
     if walk::covered_now(&config.sets, &locations.state_dir, &finding.path) {
         return Some(Verdict::SuggestCovered);
     }
-    let signatures: Vec<String> = finding.signature.iter().cloned().collect();
-    if scan::signature(&finding.path, &signatures).is_none() {
+    let signed = |name| scan::signature(&finding.path, std::slice::from_ref(name)).is_some();
+    if !finding.signature.as_ref().map_or(installed, signed) {
         return Some(Verdict::SuggestNoSignature);
     }
     if let Err(detail) = guards::g4(&candidate, SystemTime::now()) {

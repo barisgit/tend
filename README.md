@@ -67,10 +67,16 @@ Verdicts in the plan, in the order the engine decides them:
 |---|---|
 | `blocked:G1` | A path invariant fails: tracked by git, holds a repository, a root, tend's own files, unreadable entries |
 | `suggest:covered` | A backup set includes it, so tend only suggests |
-| `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside, or a child listed by `children(...)`, where tend looks for none |
+| `suggest:no-signature` | No tool-written signature such as `CACHEDIR.TAG` inside, nor, for `node_modules`, proof by `bun.lock` (below), or a child listed by `children(...)`, where tend looks for none |
 | `blocked:G3` | A process has a file open inside or works in the project |
 | `blocked:G4` | Changed in the last 24 hours |
 | `would-delete` | Removed by `tend clean` when the rule is `mode = "delete"`; a suggest-mode rule only shows it |
+
+A `node_modules` without a package manager's state file (Bun's hoisted installs, workspace
+members) counts as signed when a `bun.lock` that git tracks, beside it or at the workspace root,
+lists the project and records every package in it as coming from a registry. A package put there
+by hand, one from a local file or git, or one the lockfile has since dropped keeps it suggest-only; a clean reinstall clears leftovers. `.cache`,
+`.vite` and `.vite-temp` inside go with it.
 
 ### How a removal runs
 
@@ -80,7 +86,7 @@ sequenceDiagram
     participant L as ledger.jsonl
     participant Q as quarantine
     C->>C: recover intents left by a crash
-    C->>C: per candidate: re-measure, G1, coverage now, signature, G4
+    C->>C: per candidate: re-measure, G1, coverage now, signature or lockfile, G4
     C->>L: intent (rule, path)
     C->>Q: rename candidate (same volume, no replace)
     C->>C: one fresh lsof over the quarantine

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::SystemTime;
 
+use super::install::Lockfiles;
 use crate::config::{Artifact, Scan};
 
 /// `CACHEDIR.TAG` must start with this header (<https://bford.info/cachedir/>).
@@ -24,9 +25,11 @@ pub struct Candidate {
     /// The directory holding the row's markers, or the listed directory.
     pub project: PathBuf,
     pub artifact: String,
-    /// The tool-written signature found inside, if any. Never set for a child: the engine
-    /// deletes nothing without one.
+    /// The tool-written signature found inside, if any. Never set for a child, and neither is
+    /// `lockfile`: the engine deletes nothing without one of them.
     pub signature: Option<String>,
+    /// Without a signature, the lockfile that proves a `bun_install` row's candidate.
+    pub lockfile: Option<PathBuf>,
     pub measure: Measure,
 }
 
@@ -43,13 +46,13 @@ pub struct Measure {
 }
 
 /// Candidates under `roots`, measured. A missing root has none.
-pub fn scan(roots: &[PathBuf], scan: &Scan) -> Vec<Candidate> {
+pub fn scan(roots: &[PathBuf], scan: &Scan, lockfiles: &Lockfiles) -> Vec<Candidate> {
     let mut found = match scan {
         Scan::Artifacts(table) => artifacts(roots, table),
         Scan::Children => roots.iter().flat_map(|dir| children(dir)).collect(),
     };
     found.sort_by(|a, b| a.0.cmp(&b.0));
-    measure_all(&found)
+    measure_all(&found, lockfiles)
 }
 
 fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact]) -> Vec<Found<'t>> {
@@ -125,7 +128,8 @@ fn row<'t>(table: &'t [Artifact], dir: &str, has: impl Fn(&str) -> bool) -> Opti
 }
 
 /// `path` as a measured candidate of `table`: a real directory some row names, beside that
-/// row's markers. The same match as [`scan`], for one known path.
+/// row's markers. The same match as [`scan`], for one known path of the archive, which accepts
+/// a signature as proof but not a lockfile.
 pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
     if !path.symlink_metadata().ok()?.is_dir() {
         return None;
@@ -137,6 +141,7 @@ pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
     })?;
     Some(Candidate {
         signature: signature(path, &row.signatures),
+        lockfile: None,
         measure: measure(path),
         path: path.to_owned(),
         project: project.to_owned(),
@@ -145,7 +150,7 @@ pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
 }
 
 /// Measures candidates on a few threads; subtree walks dominate a clean pass.
-fn measure_all(found: &[Found<'_>]) -> Vec<Candidate> {
+fn measure_all(found: &[Found<'_>], lockfiles: &Lockfiles) -> Vec<Candidate> {
     let workers = thread::available_parallelism().map_or(4, |n| n.get().min(8));
     let chunk = found.len().div_ceil(workers).max(1);
     thread::scope(|scope| {
@@ -155,12 +160,18 @@ fn measure_all(found: &[Found<'_>]) -> Vec<Candidate> {
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|(path, project, row)| Candidate {
-                            signature: row.and_then(|row| signature(path, &row.signatures)),
-                            measure: measure(path),
-                            path: path.clone(),
-                            project: project.clone(),
-                            artifact: row.map_or("child", |row| &row.name).to_owned(),
+                        .map(|(path, project, row)| {
+                            let signature = row.and_then(|row| signature(path, &row.signatures));
+                            let by_lockfile =
+                                signature.is_none() && row.is_some_and(|row| row.bun_install);
+                            Candidate {
+                                signature,
+                                lockfile: by_lockfile.then(|| lockfiles.prove(path)).flatten(),
+                                measure: measure(path),
+                                path: path.clone(),
+                                project: project.clone(),
+                                artifact: row.map_or("child", |row| &row.name).to_owned(),
+                            }
                         })
                         .collect::<Vec<_>>()
                 })

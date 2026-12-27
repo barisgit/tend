@@ -17,6 +17,8 @@ mod fixture;
 mod forget;
 #[cfg(test)]
 mod loss;
+#[cfg(test)]
+mod node_install;
 
 use std::collections::BTreeSet;
 use std::fs;

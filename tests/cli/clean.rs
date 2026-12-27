@@ -212,6 +212,29 @@ fn a_candidate_whose_path_now_leads_elsewhere_is_refused() {
     assert!(backed.join("p/target/notes.txt").exists());
 }
 
+/// The index says `Target/`, the disk `target/`: on a case-insensitive filesystem they are the
+/// same tracked file, on a case-sensitive one tend refuses more than it must.
+#[test]
+fn a_file_tracked_under_another_case_blocks() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.path("work/p");
+    cargo_project(&project, true);
+    fs::rename(project.join("target"), project.join("Target")).unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "-f", "Target/debug/app"]);
+    fs::rename(project.join("Target"), project.join("target")).unwrap();
+    backdate(&project.join("target"));
+    sandbox.config(&format!(
+        "load(\"std.star\", \"std_artifacts\")\n\
+         rule(name = \"del\", mode = \"delete\", scan = artifacts(roots = [\"{}\"], table = std_artifacts))\n",
+        sandbox.path("work").display()
+    ));
+    let report = sandbox.tend_json(&["clean", "--json"]);
+    let finding = &report["data"]["findings"][0];
+    assert_eq!(finding["verdict"], "blocked:G1", "{report:#}");
+    assert!(project.join("target/debug/app").exists());
+}
+
 /// A crash between the rename and the removal leaves an intent without a completion; the
 /// next pass removes what is in the quarantine and closes intents that never moved anything.
 #[test]

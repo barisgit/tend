@@ -32,7 +32,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | `src/upkeep.rs` | Forget, prune, the rotating check and the drill with their records, cursor and `damaged` |
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
 | `src/archive/` | Repository eligibility, the archive's selection (the set's backup minus standard artifacts; anything else excluded blocks), verified archive copies, durable markers, checkout retirement and restore |
-| `src/clean/` | Cleanup: candidate scan, rule `evaluate` and command `due` in a contained child, engine guards and verdicts, the action-time recheck, quarantine, ledger and recovery, declared commands and their runner |
+| `src/clean/` | Cleanup: candidate scan, rule `evaluate` and command `due` in a contained child, engine guards and verdicts, the lockfile proof for `node_modules`, the action-time recheck, quarantine, ledger and recovery, declared commands and their runner |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
 | `tests/cli/` | The binary end to end against real git and restic repositories; `daemon.rs` replaces `pmset`, `osascript` and one destination's `restic` with scripts on PATH |
 

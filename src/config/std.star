@@ -5,6 +5,8 @@
 # A row finds a candidate directory named one of `dirs` whose parent holds every file in
 # `markers`. The candidate is claimed regenerable only when one of `signatures`, a file the
 # build tool itself writes, lies inside it. CACHEDIR.TAG must carry the cachedir header.
+# With `bun_install = True` a candidate without a signature is also claimed when a git-tracked
+# bun.lock lists its project and records every package in it.
 
 std_artifacts = [
     artifact(
@@ -19,6 +21,8 @@ std_artifacts = [
         markers = ["package.json"],
         # npm, pnpm, Yarn Berry, Yarn classic and Bun (isolated installs) state files.
         signatures = [".package-lock.json", ".modules.yaml", ".yarn-state.yml", ".yarn-integrity", ".bun"],
+        # Bun's hoisted installs and workspace members carry none.
+        bun_install = True,
     ),
     artifact(
         name = "esp-idf-build",

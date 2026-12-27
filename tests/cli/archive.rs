@@ -3,7 +3,7 @@ use super::fixture::{Sandbox, assert_success, cargo_project, git, write};
 use std::os::unix::fs::PermissionsExt as _;
 use std::{fs, path::Path, process::Command};
 
-fn age(path: &Path) {
+pub fn age(path: &Path) {
     assert!(
         Command::new("find")
             .arg(path)
@@ -14,7 +14,7 @@ fn age(path: &Path) {
     );
 }
 
-fn project() -> Sandbox {
+pub fn project() -> Sandbox {
     let s = Sandbox::new();
     let repo = s.path("code/demo");
     write(&repo.join("note"), "preserve me");

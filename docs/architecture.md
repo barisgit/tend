@@ -210,9 +210,25 @@ root may hold it.
   (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). Markers alone are not enough:
   they once deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
   Cost: nothing is freed for an artifact type until its signature is known.
-- A lockfile beside `node_modules` (`bun.lock`, `package-lock.json`) is not a signature; measured
-  on one code folder, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,
-  `.package-lock.json`).
+- `node_modules` is the exception (`bun_install` on its row): Bun's hoisted installs and the
+  members of its workspaces carry no state file; measured on one code folder, 7 of 409 had one. A
+  lockfile beside them is still no signature, because it says nothing about what is inside. Without
+  a signature the engine wants all of this, at planning and again right before the deletion:
+  - The nearest `bun.lock`, no higher than the root of the same repository, is itself tracked by
+    git and lists the project's directory under `workspaces`. Only the text format: npm, pnpm and
+    Yarn write state files, and `bun.lockb` cannot be read exactly.
+  - Every real directory in `node_modules`, or one level down in an `@scope`, has a record of its
+    own there: under its name at the root, under `<member name>/<name>` in a member. Its
+    `package.json` carries the name in that record. A package put there by hand has a
+    `package.json` too, and no install brings it back. A workspace or another local source is
+    refused, since what Bun puts there is a link or a copy of files on this machine.
+  - The rest is links, a `.bin` of links only, and `.cache`, `.vite` and `.vite-temp`, whatever
+    they hold: caches by convention, and deleted with every signed `node_modules` already. There
+    is at least one package or link.
+  - Versions are not compared: an install older than its lockfile is still an install. One with a
+    package the lockfile has since dropped stays suggested.
+  - Not found, as with a signature: files edited or added inside a package directory.
+  - Archive does not take this proof: it removes the whole checkout, so it wants the signature.
 - G1 asks git for tracked files ignoring ASCII case, because on a case-insensitive filesystem an
   index entry under `Build/` is the file in `build/`. A case-sensitive one refuses more than it must.
 - `children(dir)` lists a cache's direct children for rules over tool caches that no command

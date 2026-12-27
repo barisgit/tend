@@ -102,6 +102,11 @@ pub(crate) fn tracked_files(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether git tracks the file `path` itself, under exactly this spelling.
+pub(super) fn is_tracked(path: &Path) -> Result<bool, String> {
+    Ok(tracked(path)?.iter().any(|file| file == path))
+}
+
 /// The files git tracks at or under `path`; none outside a work tree.
 ///
 /// The pathspec is relative to the work tree and literal, so glob characters in names match

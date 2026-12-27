@@ -45,4 +45,7 @@ pub struct Artifact {
     pub markers: Vec<String>,
     /// Files the build tool writes inside the candidate; one must be present.
     pub signatures: Vec<String>,
+    /// Without a signature, accept an install that a git-tracked `bun.lock` can repeat.
+    #[serde(default)]
+    pub bun_install: bool,
 }

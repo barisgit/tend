@@ -154,12 +154,14 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
         Ok(name.to_owned())
     }
 
-    /// One artifact-table row: candidate `dirs` beside `markers`, claimed only with a signature.
+    /// One artifact-table row: candidate `dirs` beside `markers`, claimed only with a signature,
+    /// or with `bun_install` as an install a git-tracked `bun.lock` can repeat.
     fn artifact<'v>(
         #[starlark(require = named)] name: &str,
         #[starlark(require = named)] dirs: UnpackList<String>,
         #[starlark(require = named)] signatures: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] markers: UnpackList<String>,
+        #[starlark(require = named, default = false)] bun_install: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
         let heap = eval.heap();
@@ -168,6 +170,7 @@ pub(super) fn tend_builtins(builder: &mut GlobalsBuilder) {
             ("dirs", heap.alloc(dirs.items)),
             ("markers", heap.alloc(markers.items)),
             ("signatures", heap.alloc(signatures.items)),
+            ("bun_install", Value::new_bool(bun_install)),
         ])))
     }
 

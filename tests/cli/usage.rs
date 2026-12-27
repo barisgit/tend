@@ -48,7 +48,8 @@ fn usage_json(sandbox: &Sandbox, args: &[&str]) -> Value {
     report["data"].clone()
 }
 
-/// The rows' paths under the home folder, with whole tenths of a GiB of `field`.
+/// The rows' paths under the home folder, with whole tenths of a GiB of `field`. Rows below that
+/// are left out: on Linux a directory itself takes a few KiB.
 fn rows(sandbox: &Sandbox, list: &Value, field: &str) -> Vec<(String, u64)> {
     let rows = list.as_array().unwrap().iter().map(|row| {
         let path = Path::new(row["path"].as_str().unwrap());
@@ -58,7 +59,7 @@ fn rows(sandbox: &Sandbox, list: &Value, field: &str) -> Vec<(String, u64)> {
             row[field].as_u64().unwrap() * 10 / GIB,
         )
     });
-    rows.collect()
+    rows.filter(|(_, tenths)| *tenths > 0).collect()
 }
 
 fn named(rows: &[(&str, u64)]) -> Vec<(String, u64)> {

@@ -281,7 +281,13 @@ fn a_baseline_that_cannot_be_written_alerts() {
         .find(|alert| alert["key"] == "failing:compare data@dest")
         .unwrap_or_else(|| panic!("{failing:?}"));
     let message = comparison["message"].as_str().unwrap();
-    assert!(message.contains("cannot replace"), "{message}");
+    assert!(message.contains("cannot write"), "{message}");
+    let left: Vec<_> = fs::read_dir(sandbox.path("state/tend/dests/dest/sets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 
     // The next backup puts the file back, and restic leaves it alone.
     fs::remove_dir_all(sandbox.path("state/tend/dests/dest/sets/data.selection")).unwrap();

@@ -351,9 +351,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         name.to_string_lossy(),
         std::process::id()
     ));
-    let mut file =
-        File::create(&temp).with_context(|| format!("cannot write {}", temp.display()))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))
+    let write = || {
+        let mut file = File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    };
+    write().map_err(|e| {
+        // On a full disk, what was written of it takes the space cleanup needs for its ledger.
+        let _ = fs::remove_file(&temp);
+        anyhow::Error::new(e).context(format!("cannot write {}", path.display()))
+    })
 }

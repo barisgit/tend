@@ -21,10 +21,6 @@ const LOCKFILE: &str = "bun.lock";
 /// Caches bundlers keep in `node_modules`: whatever they hold is disposable.
 const CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
 
-/// Where a package comes from when Bun links it, or copies it from this machine: a real
-/// directory of that name is not something a lockfile can bring back.
-const LOCAL: [&str; 4] = ["workspace:", "link:", "file:", "root:"];
-
 /// The lockfiles met so far, each read once however many members share it. Use a new one to
 /// see the disk afresh.
 #[derive(Default)]
@@ -63,7 +59,8 @@ impl Lockfiles {
 struct Lock {
     /// By directory relative to the lockfile, the root as `""`.
     workspaces: HashMap<String, Workspace>,
-    /// Each record starts with `name@source`.
+    /// A package from a registry is `[name@version, registry, ...]`. Every other source has an
+    /// object or nothing in second place.
     packages: HashMap<String, Vec<Value>>,
 }
 
@@ -81,24 +78,25 @@ impl Lock {
         serde_json::from_str(&without_trailing_commas(&fs::read_to_string(path).ok()?)).ok()
     }
 
-    /// Whether the record `key` installs the package in `dir`. Its version is not compared: an
-    /// install older than its lockfile is still an install.
+    /// Whether the record `key` installs the package in `dir` from a registry. Any other source,
+    /// such as a tarball on this machine, may be gone, leaving `dir` the only copy. The version
+    /// is not compared: an install older than its lockfile is still an install.
     fn installs(&self, key: &str, dir: &Path) -> bool {
         #[derive(Deserialize)]
         struct Manifest {
             name: String,
         }
-        let record = self.packages.get(key).and_then(|record| record.first());
-        let Some(record) = record.and_then(Value::as_str) else {
+        let record = self.packages.get(key).map(Vec::as_slice);
+        let Some([Value::String(record), Value::String(_registry), ..]) = record else {
             return false;
         };
         // The first `@` may belong to a scope.
         let Some((at, _)) = record.char_indices().skip(1).find(|(_, c)| *c == '@') else {
             return false;
         };
-        let (name, source) = (&record[..at], &record[at + 1..]);
+        let (name, version) = (&record[..at], &record[at + 1..]);
         let manifest = dir.join("package.json");
-        !LOCAL.iter().any(|local| source.starts_with(local))
+        version.starts_with(|c: char| c.is_ascii_digit())
             && is_file(&manifest)
             && fs::read(manifest)
                 .ok()

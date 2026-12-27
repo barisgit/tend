@@ -27,6 +27,10 @@ const BUN_LOCK: &str = r#"{
 
     "lib": ["lib@workspace:packages/lib"],
 
+    "sdk": ["sdk@./vendor/sdk.tgz", {}, "sha512-x"],
+
+    "tool": ["tool@github:owner/tool#abc123", {}, "owner-tool-abc123"],
+
     "@mono/app/semver": ["semver@7.6.0", "", {}, "sha512-x"],
 
     "lodash/inner": ["inner@1.0.0", "", {}, "sha512-x"],
@@ -175,7 +179,7 @@ type Edit<'a> = &'a dyn Fn(&Path);
 fn anything_the_lockfile_does_not_record_keeps_the_install() {
     let sandbox = Sandbox::new();
     let work = sandbox.path("work");
-    let edits: [(&str, Edit); 12] = [
+    let edits: [(&str, Edit); 14] = [
         ("loose-file", &|m| write(&m.join("notes.txt"), "hand-made")),
         ("dot-entry", &|m| {
             write(&m.join(".secrets/key"), "hand-made");
@@ -193,6 +197,9 @@ fn anything_the_lockfile_does_not_record_keeps_the_install() {
         ("member-record", &|m| package(m, "semver", "semver")),
         // Bun links a workspace; a real directory is somebody's copy.
         ("copied-workspace", &|m| package(m, "lib", "lib")),
+        // The tarball may be long gone.
+        ("local-tarball", &|m| package(m, "sdk", "sdk")),
+        ("git-source", &|m| package(m, "tool", "tool")),
         ("script-in-bin", &|m| {
             write(&m.join(".bin/mine"), "hand-made");
         }),

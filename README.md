@@ -74,8 +74,8 @@ Verdicts in the plan, in the order the engine decides them:
 
 A `node_modules` without a package manager's state file (Bun's hoisted installs, workspace
 members) counts as signed when a `bun.lock` that git tracks, beside it or at the workspace root,
-lists the project and records every package in it. A package put there by hand, or one the
-lockfile has since dropped, keeps it suggest-only; a clean reinstall clears leftovers. `.cache`,
+lists the project and records every package in it as coming from a registry. A package put there
+by hand, one from a local file or git, or one the lockfile has since dropped keeps it suggest-only; a clean reinstall clears leftovers. `.cache`,
 `.vite` and `.vite-temp` inside go with it.
 
 ### How a removal runs

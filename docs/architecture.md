@@ -220,14 +220,15 @@ root may hold it.
   - Every real directory in `node_modules`, or one level down in an `@scope`, has a record of its
     own there: under its name at the root, under `<member name>/<name>` in a member. Its
     `package.json` carries the name in that record. A package put there by hand has a
-    `package.json` too, and no install brings it back. A workspace or another local source is
-    refused, since what Bun puts there is a link or a copy of files on this machine.
+    `package.json` too, and no install brings it back. Only a package from a
+    registry counts: a local tarball, folder or git source may be gone, leaving the only copy here.
   - The rest is links, a `.bin` of links only, and `.cache`, `.vite` and `.vite-temp`, whatever
     they hold: caches by convention, and deleted with every signed `node_modules` already. There
     is at least one package or link.
   - Versions are not compared: an install older than its lockfile is still an install. One with a
     package the lockfile has since dropped stays suggested.
-  - Not found, as with a signature: files edited or added inside a package directory.
+  - Not found, as with a signature: files edited or added inside a package directory, such as a
+    `bun patch` left idle without its `--commit`.
   - Archive does not take this proof: it removes the whole checkout, so it wants the signature.
 - G1 asks git for tracked files ignoring ASCII case, because on a case-insensitive filesystem an
   index entry under `Build/` is the file in `build/`. A case-sensitive one refuses more than it must.
@@ -235,7 +236,7 @@ root may hold it.
   prunes safely. Suggest only: nothing a tool writes tells a stale entry from a needed one, and age
   is modification time, for a cache usually the download, not the last use. A child never has a
   signature, so the engine cannot reach `would-delete` for one, whatever the config says; on top,
-  `mode = "delete"` is a config error. Consent and guards for deleting are undecided (issue #20).
+  `mode = "delete"` is a config error. Consent and guards for deleting are undecided (issue #34).
 - Consent is the rule's mode: rules start in `suggest`, the user reviews
   `tend clean --dry-run --rule <name>` and switches to `delete`. An edited delete rule acts at the
   next pass without further approval; a widened selector acts before the user sees its findings.

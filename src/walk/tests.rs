@@ -412,3 +412,32 @@ fn a_sample_draws_from_git_directories_beside_the_working_trees() {
     assert!(!all.iter().any(|p| p.starts_with(in_git.join("link"))));
     assert!(!all.iter().any(|p| p.starts_with(root.join("dropped"))));
 }
+
+/// Coverage, coverage at action time and the drill's sample know a file that git tracks under
+/// another case as the walk does.
+#[test]
+fn a_file_tracked_under_another_case_is_kept_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root.join("Gen/a.txt"), "tracked");
+    git(&root, &["add", "Gen/a.txt"]);
+    fs::rename(root.join("Gen"), root.join("aside")).unwrap();
+    fs::rename(root.join("aside"), root.join("gen")).unwrap();
+    write(&root.join("gen/out.bin"), "generated");
+    write(&root.join(".gitignore"), "gen/\n");
+    let set = set(&root, &[], &[]);
+    let state = Path::new("/nonexistent-state");
+    let report = super::walk(&set, state);
+    assert_eq!(excluded(&report, &root), ["gen/out.bin"]);
+    let gen_dir = root.join("gen");
+    assert!(Coverage::new([&report]).covers(&gen_dir));
+    assert!(super::covered_now(
+        std::slice::from_ref(&set),
+        state,
+        &gen_dir
+    ));
+    let drawn = super::sample(&set, state, 30, Box::new(|_, _| true), &mut || {});
+    assert!(drawn.contains(&gen_dir.join("a.txt")), "{drawn:?}");
+    assert!(!drawn.contains(&gen_dir.join("out.bin")), "{drawn:?}");
+}

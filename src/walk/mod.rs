@@ -6,7 +6,7 @@
 //! set's roots contain it and no excluded path is it or an ancestor.
 //!
 //! Kept regardless of `.gitignore`: `.git` entries (descended only to sample), nested repositories
-//! under ignored directories, tracked files that match an ignore line, and what a `.resticignore`
+//! under ignored directories, files git tracks under any spelling, and what a `.resticignore`
 //! `!` line or the set's `keep` lines name. Kept regardless of anything except a set statement
 //! (`exclude` or `.resticignore`): nothing; those lines are the user's word about backup. Git
 //! errors and unreadable directories fail toward backing up.
@@ -16,6 +16,7 @@ mod included;
 mod layers;
 mod repo;
 mod sample;
+mod tracked;
 mod walker;
 
 #[cfg(test)]

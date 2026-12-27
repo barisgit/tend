@@ -213,6 +213,8 @@ root may hold it.
 - A lockfile beside `node_modules` (`bun.lock`, `package-lock.json`) is not a signature; measured
   on one code folder, 7 of 409 `node_modules` carry one inside (`.bun`, `.modules.yaml`,
   `.package-lock.json`).
+- G1 asks git for tracked files ignoring ASCII case, because on a case-insensitive filesystem an
+  index entry under `Build/` is the file in `build/`. A case-sensitive one refuses more than it must.
 - `children(dir)` lists a cache's direct children for rules over tool caches that no command
   prunes safely. Suggest only: nothing a tool writes tells a stale entry from a needed one, and age
   is modification time, for a cache usually the download, not the last use. A child never has a

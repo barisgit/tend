@@ -95,27 +95,47 @@ pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
 }
 
 /// Fails when git tracks any file at or under `path`, or when git cannot say.
+pub(crate) fn tracked_files(path: &Path) -> Result<(), String> {
+    match tracked(path)?.len() {
+        0 => Ok(()),
+        count => Err(format!("holds {count} git-tracked file(s)")),
+    }
+}
+
+/// The files git tracks at or under `path`; none outside a work tree.
 ///
 /// The pathspec is relative to the work tree and literal, so glob characters in names match
-/// only themselves. git compares bytes, while a name on disk and its index entry may differ in
+/// only themselves, and ignores ASCII case: on a case-insensitive filesystem an index entry
+/// under `Build/` is a file in `build/`. On a case-sensitive one that finds too much, which
+/// only refuses more. git compares bytes, while a name on disk and its index entry may differ in
 /// Unicode normalisation (macOS writes NFD; an index entry made with `core.precomposeunicode`
 /// is NFC, one made on Linux keeps whatever bytes it had). With precomposition off, so git
 /// leaves argv alone, the path is asked under its original, NFC and NFD spellings.
-pub(crate) fn tracked_files(path: &Path) -> Result<(), String> {
+fn tracked(path: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(work_tree) = path
         .ancestors()
         .skip(1)
         .find(|dir| dir.join(".git").symlink_metadata().is_ok())
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let relative = path
         .strip_prefix(work_tree)
         .map_err(|e| format!("cannot place in {}: {e}", work_tree.display()))?;
+    let pathspecs = spellings(relative.as_os_str()).into_iter().map(|name| {
+        let mut pathspec = OsString::from(":(literal,icase)");
+        pathspec.push(name);
+        pathspec
+    });
     let output = walk::git(work_tree)
-        .args(["--literal-pathspecs", "-c", "core.precomposeunicode=false"])
+        // The environment may switch pathspec magic off.
+        .args([
+            "--no-literal-pathspecs",
+            "-c",
+            "core.precomposeunicode=false",
+        ])
         .args(["ls-files", "-z", "--"])
-        .args(spellings(relative.as_os_str()))
+        .args(pathspecs)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
     if !output.status.success() {
@@ -124,15 +144,12 @@ pub(crate) fn tracked_files(path: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let count = output
+    Ok(output
         .stdout
         .split(|&b| b == 0)
-        .filter(|n| !n.is_empty())
-        .count();
-    if count > 0 {
-        return Err(format!("holds {count} git-tracked file(s)"));
-    }
-    Ok(())
+        .filter(|name| !name.is_empty())
+        .map(|name| work_tree.join(OsStr::from_bytes(name)))
+        .collect())
 }
 
 /// `name` as given, plus its NFC and NFD forms when they differ.

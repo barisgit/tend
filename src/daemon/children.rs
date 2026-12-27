@@ -1,4 +1,4 @@
-//! The daemon's workers: one child process per destination plus cleanup and archive, their
+//! The daemon's workers: one child process per destination plus cleanup, archive and disk usage, their
 //! event pipes and the watchdog.
 //!
 //! launchd restarts a crashed daemon but not a hung child, so the daemon watches each worker's
@@ -26,6 +26,7 @@ use crate::state::WorkerPid;
 /// The cleanup worker's label; destination names cannot contain brackets.
 pub const CLEANUP: &str = "[cleanup]";
 pub const ARCHIVE: &str = "[archive]";
+pub const USAGE: &str = "[usage]";
 pub(super) const ARCHIVE_ENV: &str = "TEND_ARCHIVE_WORKER";
 
 /// How long `stop_all` waits for workers to record an interrupted attempt before killing them.
@@ -47,7 +48,8 @@ struct Worker {
     killed: Option<SystemTime>,
 }
 
-/// The running workers, keyed by destination name, [`CLEANUP`] or [`ARCHIVE`].
+/// The running workers, keyed by destination name, [`CLEANUP`], [`ARCHIVE`] or
+/// [`USAGE`].
 pub struct Children {
     stall: Duration,
     workers: BTreeMap<String, Worker>,
@@ -70,8 +72,10 @@ impl Children {
         self.workers.contains_key(destination)
     }
 
+    /// Whether work runs that a daily archive waits for: any but measuring disk usage,
+    /// which would otherwise hold backups while the archive drains.
     pub fn busy(&self) -> bool {
-        !self.workers.is_empty()
+        self.workers.keys().any(|label| label != USAGE)
     }
 
     /// The running workers, labelled by destination, for the daemon record.
@@ -152,6 +156,7 @@ impl Children {
                 let task = match &worker.task {
                     Some((task, _)) => task.to_string(),
                     None if destination == ARCHIVE => "archive".to_owned(),
+                    None if destination == USAGE => "measurement".to_owned(),
                     None => "startup".to_owned(),
                 };
                 log(&format!(

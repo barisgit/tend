@@ -43,12 +43,21 @@ pub fn check(config: &Config, locations: &Locations) -> Vec<Diagnostic> {
             rule.roots
                 .iter()
                 .map(move |root| (format!("rule {}", rule.name), root))
-        }));
+        }))
+        .chain(
+            config
+                .usage_roots
+                .iter()
+                .map(|root| ("usage".to_owned(), root)),
+        );
     for (owner, root) in roots {
         if !root.is_dir() {
             diagnostics.push(Diagnostic::warning(
                 Code::RootMissing,
-                format!("{owner}: root {} does not exist", root.display()),
+                format!(
+                    "{owner}: root {} is missing or not a directory",
+                    root.display()
+                ),
             ));
         }
     }

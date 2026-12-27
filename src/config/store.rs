@@ -17,4 +17,6 @@ pub(super) struct Store {
     pub sets: RefCell<Vec<SetDecl>>,
     pub commands: RefCell<Vec<PendingCommand>>,
     pub rules: RefCell<Vec<PendingRule>>,
+    /// The roots of `usage(...)`.
+    pub usage: RefCell<Option<Vec<String>>>,
 }

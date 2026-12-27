@@ -13,6 +13,13 @@ pub fn free_bytes(path: &Path) -> Option<u64> {
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+/// Bytes in use on the volume holding `path`; on APFS, by every volume that shares its space.
+pub fn used_bytes(path: &Path) -> Option<u64> {
+    let stat = rustix::fs::statvfs(path).ok()?;
+    let used = stat.f_blocks.saturating_sub(stat.f_bfree);
+    Some(used.saturating_mul(stat.f_frsize))
+}
+
 /// Whether the volume holding `path` is below [`LOW_DISK_BYTES`]; unknown counts as not low.
 pub fn is_low(free: Option<u64>) -> bool {
     free.is_some_and(|f| f < LOW_DISK_BYTES)

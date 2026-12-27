@@ -5,7 +5,8 @@
 //! with due work, so destinations never wait for each other and a stuck upload never stalls
 //! scheduling. A cleanup worker runs hourly and at once on low disk, beside the destinations'
 //! workers (`schedule::cleanup_due`). An opted-in daily archive gets an exclusive slot after
-//! due backups drain, before another cleanup can start. Passes run every `poll`, at once on wake from sleep and when free disk space
+//! due backups drain, before another cleanup can start. With
+//! `usage(...)`, a worker nothing waits for measures disk usage. Passes run every `poll`, at once on wake from sleep and when free disk space
 //! drops below the low-disk level; triggers that arrive together coalesce into one pass. The
 //! watchdog ([`children`]) kills workers whose restic progress stalls. Alerts are delivered as
 //! log entries and, on macOS, notifications, at most daily per condition.
@@ -34,12 +35,13 @@ use crate::config::{self, Config};
 use crate::disk;
 use crate::locations::Locations;
 use crate::schedule::{self, Alert, CleanTrigger, DestinationRecords, Task};
-use crate::state::{DaemonRecord, Lock, LockError, StateDir};
+use crate::state::{DaemonRecord, Lock, LockError, StateDir, UsageRecord};
 use crate::upkeep;
+use crate::usage;
 pub use children::STOP_GRACE;
-use children::{ARCHIVE, CLEANUP, Children};
+use children::{ARCHIVE, CLEANUP, Children, USAGE};
 use probes::WakeDetector;
-pub use worker::archive_progress;
+pub use worker::{archive_progress, progress};
 
 /// Default time between passes.
 pub const DEFAULT_POLL: Duration = Duration::from_secs(60);
@@ -101,6 +103,7 @@ pub fn run(locations: &Locations, state: &StateDir, options: &Options) -> anyhow
         children: Children::new(options.stall),
         waiting: false,
         cleanup_spawned: None,
+        usage_spawned: None,
         draining: false,
         killed_archive: None,
     };
@@ -159,6 +162,8 @@ struct Daemon<'a> {
     waiting: bool,
     /// When this daemon last started a cleanup worker.
     cleanup_spawned: Option<Timestamp>,
+    /// When this daemon last started a disk usage measurement.
+    usage_spawned: Option<Timestamp>,
     /// A due archive is waiting for the current batch of workers to finish.
     draining: bool,
     /// When the watchdog killed the archive worker whose failure is not yet recorded.
@@ -187,7 +192,14 @@ impl Daemon<'_> {
                     Ok(None) => (),
                     Err(e) => log(&format!("cannot read archive status: {e:#}")),
                 }
-                alerts.extend(self.clean(&config, now, disk::is_low(free)));
+                let usage = (!config.usage_roots.is_empty()).then(|| usage::read(self.state, now));
+                let cause = usage
+                    .as_ref()
+                    .and_then(|u| usage::cause(&u.samples, &config.usage_roots, self.locations));
+                alerts.extend(self.clean(&config, now, disk::is_low(free), cause.as_deref()));
+                if let Some(usage) = usage {
+                    self.measure(&config, &usage, now);
+                }
                 (alerts, true)
             }
             Err(errors) => {
@@ -295,7 +307,13 @@ impl Daemon<'_> {
 
     /// Starts the cleanup worker when a pass is due and returns the alerts cleanup raises.
     /// The power gate holds it except under low disk.
-    fn clean(&mut self, config: &Config, now: Timestamp, low_disk: bool) -> Vec<Alert> {
+    fn clean(
+        &mut self,
+        config: &Config,
+        now: Timestamp,
+        low_disk: bool,
+        cause: Option<&str>,
+    ) -> Vec<Alert> {
         let last = match self.state.read_clean() {
             Ok(last) => last,
             Err(e) => {
@@ -325,7 +343,32 @@ impl Daemon<'_> {
                 Err(e) => log(&format!("cleanup: {e:#}")),
             }
         }
-        schedule::cleanup_alerts(last.as_ref())
+        schedule::cleanup_alerts(last.as_ref(), cause)
+    }
+
+    /// Starts the disk usage measurement when it is due. Nothing waits for it. It leaves a due
+    /// cleanup, asked first in every pass, and a due archive ahead of it.
+    fn measure(&mut self, config: &Config, usage: &UsageRecord, now: Timestamp) {
+        let held = self.draining
+            || [ARCHIVE, CLEANUP, USAGE]
+                .iter()
+                .any(|label| self.children.is_running(label));
+        if held
+            || !schedule::usage_due(usage, &config.usage_roots, self.usage_spawned, now)
+            || !probes::power().allows_work()
+        {
+            return;
+        }
+        let args = [
+            OsStr::new("--config"),
+            self.locations.config_file.as_os_str(),
+            OsStr::new("usage-worker"),
+        ];
+        self.usage_spawned = Some(now);
+        match self.children.spawn(USAGE, &args) {
+            Ok(()) => log("disk usage: measurement started"),
+            Err(e) => log(&format!("disk usage: {e:#}")),
+        }
     }
 
     /// Writes the daemon record when the set of running workers changed since the last write.

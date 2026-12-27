@@ -35,6 +35,7 @@ pub(super) struct Declarations {
     pub sets: Vec<SetDecl>,
     pub commands: Vec<CommandDecl>,
     pub rules: Vec<RuleDecl>,
+    pub usage_roots: Vec<String>,
 }
 
 pub(super) struct DestinationDecl {
@@ -153,6 +154,7 @@ pub(super) fn evaluate(file_name: &str, source: String) -> anyhow::Result<Declar
             .map(|(index, command)| finish_command(&module, index, command))
             .collect(),
         rules,
+        usage_roots: store.usage.into_inner().unwrap_or_default(),
     })
 }
 

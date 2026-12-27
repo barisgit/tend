@@ -69,8 +69,8 @@ pub fn cleanup_due(
 /// The cleanup conditions that need the user: a delete-mode rule that keeps failing (its
 /// findings are skipped, so its clutter grows), a delete-mode command whose runs keep failing
 /// (until one succeeds) or whose `due` keeps failing (until it evaluates), and free space still
-/// low after a pass.
-pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
+/// low after a pass. `cause` is what `usage::cause` says about that.
+pub fn cleanup_alerts(last: Option<&CleanRecord>, cause: Option<&str>) -> Vec<Alert> {
     let Some(record) = last else {
         return Vec::new();
     };
@@ -99,17 +99,19 @@ pub fn cleanup_alerts(last: Option<&CleanRecord>) -> Vec<Alert> {
             .filter_map(|(name, command)| command_alert(name, command)),
     );
     if record.low_disk && disk::is_low(record.free_after) {
-        alerts.push(Alert::new(
-            AlertKind::LowDisk,
-            "home",
-            format!(
-                "Free space is {} after cleanup freed up to {}; {} more is only suggested. \
-                 Run: tend clean --dry-run",
-                bytes(record.free_after.unwrap_or_default()),
-                bytes(record.freed_bytes),
-                bytes(record.suggested_bytes)
-            ),
-        ));
+        let free = bytes(record.free_after.unwrap_or_default());
+        let message = cause.map_or_else(
+            || {
+                format!(
+                    "Free space is {free} after cleanup freed up to {}; {} more is only \
+                     suggested. Run: tend clean --dry-run",
+                    bytes(record.freed_bytes),
+                    bytes(record.suggested_bytes)
+                )
+            },
+            |cause| format!("Free space is {free}. {cause}. Run: tend usage"),
+        );
+        alerts.push(Alert::new(AlertKind::LowDisk, "home", message));
     }
     alerts
 }

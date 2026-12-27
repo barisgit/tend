@@ -19,6 +19,8 @@ mod forget;
 mod loss;
 #[cfg(test)]
 mod node_install;
+#[cfg(test)]
+mod usage;
 
 use std::collections::BTreeSet;
 use std::fs;

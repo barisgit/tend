@@ -44,6 +44,9 @@ pub struct Config {
     pub sets: Vec<BackupSet>,
     pub rules: Vec<Rule>,
     pub commands: Vec<DeclaredCommand>,
+    /// Where `usage(...)` measures disk usage; empty when it is not declared. Only the
+    /// measurement looks at them: a bad one must not stop backups.
+    pub usage_roots: Vec<PathBuf>,
 }
 
 /// One restic repository, how to unlock it, its backup interval and retention.
@@ -195,6 +198,8 @@ impl<'a> Validator<'a> {
         let sets = self.sets(declarations.sets, &destinations);
         let rules = self.rules(declarations.rules);
         let commands = self.commands(declarations.commands);
+        let usage_roots = declarations.usage_roots.iter();
+        let usage_roots = usage_roots.map(|r| self.locations.expand(r)).collect();
         if self.errors.is_empty() {
             Ok(Config {
                 machine,
@@ -202,6 +207,7 @@ impl<'a> Validator<'a> {
                 sets,
                 rules,
                 commands,
+                usage_roots,
             })
         } else {
             Err(self.errors)

@@ -42,6 +42,12 @@ pub fn archive_progress() -> impl FnMut() {
     }
 }
 
+/// Reports a progress counter to the watchdog.
+pub fn progress() -> impl FnMut(u64) {
+    let mut reporter = Reporter::default();
+    move |counter| reporter.counter(counter)
+}
+
 /// Runs what is due for `destination`. `stop` is set when the daemon asks the worker to end
 /// (SIGTERM): restic received the same signal, so the current task ends as interrupted.
 pub fn run(

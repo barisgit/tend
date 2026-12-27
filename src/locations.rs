@@ -55,6 +55,29 @@ impl Locations {
             Path::new(raw).to_path_buf()
         }
     }
+
+    /// `path` for people: `~/` for the home directory, and macOS's `/private/var` as `/var`.
+    pub fn display(&self, path: &Path) -> String {
+        let home = canonical(&self.home);
+        if let Ok(inside) = path
+            .strip_prefix(&home)
+            .or_else(|_| path.strip_prefix(&self.home))
+        {
+            // Not `~/` for the home directory itself, as joining an empty path would give.
+            let home = Path::new("~").components().chain(inside.components());
+            return home.collect::<PathBuf>().display().to_string();
+        }
+        let linked = path.strip_prefix("/private").ok().filter(|rest| {
+            cfg!(target_os = "macos")
+                && ["etc", "tmp", "var"]
+                    .iter()
+                    .any(|dir| rest.starts_with(dir))
+        });
+        linked.map_or_else(
+            || path.display().to_string(),
+            |rest| Path::new("/").join(rest).display().to_string(),
+        )
+    }
 }
 
 /// `path` with its deepest existing ancestor canonicalized, so it compares with canonical

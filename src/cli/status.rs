@@ -17,6 +17,7 @@ use crate::state::{
     CleanRecord, CommandRecord, DaemonRecord, DrillVerdict, PairRecord, SetRecord, StateDir,
     TaskRecord, UpkeepRecord,
 };
+use crate::usage;
 
 /// Largest excluded paths listed per set by `--excluded`, and folders by `--included`.
 const LIST_SHOWN: usize = 15;
@@ -87,6 +88,12 @@ pub fn run(
     let now = Timestamp::now();
     let records = DestinationRecords::load(config, state)?;
     let cleanup = state.read_clean()?;
+    let cause = (!config.usage_roots.is_empty())
+        .then(|| {
+            let samples = usage::read(state, now).samples;
+            usage::cause(&samples, &config.usage_roots, locations)
+        })
+        .flatten();
     let mut status = Status {
         daemon: DaemonStatus {
             running: state.daemon_running(),
@@ -98,7 +105,7 @@ pub fn run(
         cleanup: cleanup.clone(),
         needs_you: [
             schedule::alerts(&records, now),
-            schedule::cleanup_alerts(cleanup.as_ref()),
+            schedule::cleanup_alerts(cleanup.as_ref(), cause.as_deref()),
             state
                 .archive_error(config.archiving_enabled())?
                 .as_deref()
@@ -448,7 +455,7 @@ fn print_excluded(status: &Status, locations: &Locations) {
         );
         let mut table = Table::new(vec!["SIZE", "PATH", "DECIDED BY"], vec![0]);
         for excluded in walk.largest.iter().take(LIST_SHOWN) {
-            let mut path = display_path(&excluded.path, locations);
+            let mut path = locations.display(&excluded.path);
             if excluded.is_dir {
                 path.push('/');
             }
@@ -497,16 +504,9 @@ fn print_included(status: &Status, locations: &Locations) {
             table.row(vec![
                 output::bytes(folder.bytes),
                 format!("{share}%"),
-                display_path(&folder.path, locations) + "/",
+                locations.display(&folder.path) + "/",
             ]);
         }
         print!("{}", table.render());
     }
-}
-
-fn display_path(path: &std::path::Path, locations: &Locations) -> String {
-    path.strip_prefix(&locations.home).map_or_else(
-        |_| path.display().to_string(),
-        |p| format!("~/{}", p.display()),
-    )
 }

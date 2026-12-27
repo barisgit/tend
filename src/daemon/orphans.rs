@@ -49,8 +49,8 @@ pub fn stop(recorded: &[WorkerPid]) {
 }
 
 /// Guards against pid reuse: the process leads its own group (workers start with
-/// `process_group(0)`) and its command line is this binary running `worker` or
-/// `clean-worker`, or the recorded daemon archive invocation.
+/// `process_group(0)`) and its command line is this binary running `worker`,
+/// `clean-worker` or `usage-worker`, or the recorded daemon archive invocation.
 fn is_worker(pid: Pid, exe_prefix: &str, label: &str) -> bool {
     if getpgid(Some(pid)).ok() != Some(pid) {
         return false;
@@ -68,6 +68,9 @@ fn is_worker(pid: Pid, exe_prefix: &str, label: &str) -> bool {
     };
     if label == super::children::ARCHIVE {
         return args.starts_with("--config ") && args.trim_end().ends_with(" archive --apply");
+    }
+    if label == super::children::USAGE {
+        return args.trim_end().ends_with(" usage-worker");
     }
     args.contains(" worker ") || args.contains(" clean-worker ")
 }

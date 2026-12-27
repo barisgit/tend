@@ -43,6 +43,10 @@ pub enum Code {
     Busy,
     ArchiveFailed,
     RestoreFailed,
+    /// `tend usage` without a `usage(...)` declaration.
+    UsageNotConfigured,
+    /// A disk usage measurement did not finish.
+    UsageFailed,
 }
 
 impl Code {
@@ -75,6 +79,8 @@ impl Code {
             Self::Busy => "busy",
             Self::ArchiveFailed => "archive-failed",
             Self::RestoreFailed => "restore-failed",
+            Self::UsageNotConfigured => "usage-not-configured",
+            Self::UsageFailed => "usage-failed",
         }
     }
 }

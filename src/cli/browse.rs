@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use jiff::Timestamp;
 
-use super::output::{self, MUTED, Table, WARN, bytes, paint};
+use super::output::{self, MUTED, Table, WARN, bytes, paint, visible};
 use crate::browse::{Kind, Listing, browse};
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
@@ -26,11 +26,12 @@ pub fn run(
         Ok(listing) if json => output::print_json("browse", true, &[], &listing),
         Ok(listing) => print(&listing, locations, recorded),
         Err(e) => {
-            let problem = Diagnostic::error(Code::BrowseFailed, format!("{e:#}"));
+            let problem = |why| Diagnostic::error(Code::BrowseFailed, why);
+            let why = format!("{e:#}");
             if json {
-                output::print_json("browse", false, &[problem], ());
+                output::print_json("browse", false, &[problem(why)], ());
             } else {
-                eprintln!("{problem}");
+                eprintln!("{}", problem(visible(&why)));
             }
             return ExitCode::FAILURE;
         }
@@ -47,7 +48,7 @@ fn print(listing: &Listing, locations: &Locations, recorded: bool) {
     );
     println!(
         "{}: {sampled}; volume: {} free of {}",
-        locations.display(&listing.dir),
+        visible(&locations.display(&listing.dir)),
         size(listing.volume.free),
         size(listing.volume.total)
     );
@@ -67,8 +68,8 @@ fn print(listing: &Listing, locations: &Locations, recorded: bool) {
         table.row(vec![
             size(entry.bytes),
             grew.map_or_else(String::new, |n| paint(WARN, format!("+{}", bytes(n)))),
-            format!("{}{end}", entry.name),
-            paint(MUTED, entry.blocked.as_deref().unwrap_or_default()),
+            format!("{}{end}", visible(&entry.name)),
+            paint(MUTED, visible(entry.blocked.as_deref().unwrap_or_default())),
         ]);
     }
     print!("{}", table.render());

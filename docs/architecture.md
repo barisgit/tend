@@ -319,7 +319,8 @@ cleanup: it is an informed yes, and the undo is the safety net.
   refuses worktrees and submodules. A file only its filter could compare is a check that could not finish.
 - What a repository is needed for is asked apart from its work tree's status, which a damaged index
   ends. Linked worktrees that cannot be told are refused. A submodule's repository in `.git/modules` is
-  looked at even when its folder is gone: `git submodule deinit` leaves unpushed work there.
+  looked at even when its folder is gone: `git submodule deinit` leaves unpushed work there. A part of
+  a repository is refused like all of it while a worktree elsewhere needs it.
 - The hold is not cleanup's quarantine: recovery there deletes what a pass left behind. Nothing but
   the user's restore or purge touches `removed/`; the cleanup scan and the usage walk pass over it, or
   a removal would show as growth. It lies on the state volume, because only a rename is atomic, so
@@ -345,7 +346,8 @@ cleanup: it is an informed yes, and the undo is the safety net.
   per file with several hard links: tens of millions of those would take gigabytes.
 - A hard-linked file belongs to its shallowest link's directory, then the first by name. The
   choice must not depend on thread order, or bytes would move between samples and pass for
-  growth. Removing that link still moves them to the next one, which can.
+  growth. Removing that link still moves them to the next one, which can. `tend browse` measures what
+  the sample lacks by itself, so there a file linked from both sides counts twice.
 - APFS clones count in full: finding shared blocks needs `getattrlist` and so unsafe code. When
   the measured sum exceeds what the volume uses, the unmeasured space is left out.
 - Folders macOS guards with a privacy prompt are matched by resolved path before anything opens

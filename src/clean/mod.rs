@@ -270,6 +270,10 @@ pub(crate) struct BuildOutput {
 /// repository.
 pub(crate) fn build_output(path: &Path, table: &[Artifact]) -> Option<BuildOutput> {
     let (name, signature) = scan::signed(path, table)?;
+    // `tracked_files` asks the repository around it, not one of its own.
+    if path.join(".git").symlink_metadata().is_ok() {
+        return None;
+    }
     tracked_files(path).ok()?;
     let file = path.join(&signature).symlink_metadata();
     Some(BuildOutput {

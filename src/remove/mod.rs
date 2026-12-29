@@ -118,7 +118,6 @@ impl<'a> Remover<'a> {
             linked: HashSet::new(),
         };
         if let Err(refused) = self.look(path, open, &mut check) {
-            check.bytes = 0;
             check.facts.insert(0, refused);
             return check;
         }
@@ -130,6 +129,9 @@ impl<'a> Remover<'a> {
             Some(Level::Warn) => Verdict::Confirm,
             Some(Level::Info) | None => Verdict::Clear,
         };
+        if check.verdict == Verdict::Refused {
+            check.bytes = 0;
+        }
         if let Some((path, object)) = &check.object
             && check.verdict != Verdict::Refused
         {

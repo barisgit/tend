@@ -27,7 +27,11 @@ const EXAMPLES: usize = 5;
 /// The facts about the repositories in `tree`, and about the one `path` lies in.
 pub fn facts(path: &Path, tree: &Tree, locations: &Locations) -> Vec<Fact> {
     let mut facts = Vec::new();
-    if in_git_dir(path) {
+    let part_of = repository_around(path);
+    if let Some(repository) = part_of {
+        facts.extend(needed(&locations.display(repository), repository, path));
+    }
+    if part_of.is_some() || in_git_dir(path) {
         let text = "is part of a Git repository, which will not work without it";
         facts.push(Fact::warn("inside-git", "", 1, text));
     }
@@ -40,7 +44,9 @@ pub fn facts(path: &Path, tree: &Tree, locations: &Locations) -> Vec<Fact> {
         facts.append(&mut repo.facts);
         if let Err(e) = result {
             let text = format!("Git could not say what is only in {name}: {e}");
-            facts.push(Fact::warn("check-incomplete", &name, 1, text));
+            // Apart from the files only a filter could compare, which are counted.
+            let subject = format!("the rest of {name}");
+            facts.push(Fact::warn("check-incomplete", &subject, 1, text));
         }
     };
     for work_tree in &tree.work_trees {
@@ -123,18 +129,7 @@ impl Repo {
 
     /// The repository itself goes: its commits, its stashes and what other worktrees need.
     fn stores(&mut self, dir: &Path, removed: &Path) -> Checked {
-        let name = &self.name;
-        let needed = match worktrees_outside(dir, removed) {
-            Ok(outside) => outside.map(|outside| {
-                let outside = outside.display();
-                format!("{name} is the repository of the linked worktree {outside}, which would stop working")
-            }),
-            Err(e) => Some(format!(
-                "{name} may be the repository of other worktrees, which cannot be told: {e}"
-            )),
-        };
-        self.facts
-            .extend(needed.map(|text| Fact::refuse("worktrees", text)));
+        self.facts.extend(needed(&self.name, dir, removed));
         // `--all` includes a detached HEAD, here and in every worktree.
         let all = ["--exclude=refs/stash", "--all", "--not", "--remotes"];
         self.commits(dir, &all, "on no remote branch")?;
@@ -357,6 +352,32 @@ fn common_dir(git_dir: &Path) -> PathBuf {
         |_| git_dir.to_path_buf(),
         |dir| canonical(&git_dir.join(dir.trim())),
     )
+}
+
+/// The repository that `path` is a part of, bare or a `.git`; none for a work tree in its folder.
+fn repository_around(path: &Path) -> Option<&Path> {
+    let there = |path: PathBuf| path.symlink_metadata().is_ok();
+    let names = ["HEAD", "objects", "refs"];
+    path.ancestors()
+        .take_while(|dir| !there(dir.join(".git")))
+        .skip(1)
+        .find(|dir| dir.ends_with(".git") || names.iter().all(|name| there(dir.join(name))))
+}
+
+/// Refuses `removed`, which is or is in the repository at `dir`, when a worktree elsewhere needs it.
+fn needed(name: &str, dir: &Path, removed: &Path) -> Option<Fact> {
+    let text = match worktrees_outside(dir, removed) {
+        Ok(outside) => {
+            let outside = outside?.display().to_string();
+            format!(
+                "{name} is the repository of the linked worktree {outside}, which would stop working"
+            )
+        }
+        Err(e) => {
+            format!("{name} may be the repository of other worktrees, which cannot be told: {e}")
+        }
+    };
+    Some(Fact::refuse("worktrees", text))
 }
 
 /// A linked worktree of the repository at `common` that lies outside `removed`. One that is gone

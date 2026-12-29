@@ -135,6 +135,7 @@ fn a_linked_worktree_may_go_but_not_the_repository_others_need() {
     let main = checked(&sandbox, &app);
     assert_eq!(main["verdict"], "refused", "{main:#}");
     assert_eq!(codes(&main, "refuse"), ["worktrees"]);
+    assert_eq!(main["bytes"], 0, "{main:#}");
     assert!(fact(&main, "worktrees").contains("code/linked"));
     let worktree = check(&sandbox, &linked);
     assert_eq!(
@@ -363,4 +364,94 @@ fn the_repository_of_a_deinitialized_submodule_is_looked_at() {
     fs::rename(sandbox.path("home/away"), app.join("outer")).unwrap();
     git(&app, &["submodule", "deinit", "-q", "-f", "outer"]);
     told_once();
+}
+
+/// A linked worktree stops working without any part of its repository, bare or not, and removing
+/// only a part is no way around that.
+#[test]
+fn no_part_of_a_repository_others_need_may_go() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    let alone = check(&sandbox, &app.join(".git/objects"));
+    assert_eq!(alone["verdict"], "confirm", "{alone:#}");
+    assert!(codes(&alone, "warn").contains(&"inside-git"), "{alone:#}");
+
+    let bare = sandbox.path("home/code/bare");
+    let (app_text, bare_text) = (app.to_str().unwrap(), bare.to_str().unwrap());
+    git(&app, &["clone", "-q", "--bare", app_text, bare_text]);
+    let part = check(&sandbox, &bare.join("objects"));
+    assert!(codes(&part, "warn").contains(&"inside-git"), "{part:#}");
+    for (repository, worktrees) in [(&app, ["../one", "../two"]), (&bare, ["main", "idea"])] {
+        for worktree in worktrees {
+            git(repository, &["worktree", "add", "-q", "--detach", worktree]);
+        }
+    }
+    let inside = [
+        app.join(".git/objects"),
+        app.join(".git/worktrees/one"),
+        app.join(".git/HEAD"),
+        bare.join("objects"),
+        bare.join("refs/heads"),
+    ];
+    for path in &inside {
+        let refused = check(&sandbox, path);
+        assert_eq!(codes(&refused, "refuse"), ["worktrees"], "{refused:#}");
+        assert_eq!(refused["token"], Value::Null);
+    }
+    // A worktree in the folder of its repository is no part of it.
+    for path in [bare.join("main"), bare.join("main/a.txt")] {
+        let free = check(&sandbox, &path);
+        assert_eq!(codes(&free, "refuse"), [""; 0], "{free:#}");
+        assert!(!codes(&free, "warn").contains(&"inside-git"), "{free:#}");
+    }
+}
+
+/// Two checks of one repository that could not finish are two warnings, both accepted.
+#[test]
+fn two_unfinished_checks_of_one_repository_can_be_accepted() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    write(&app.join(".gitattributes"), "*.txt filter=own\n");
+    git(&app, &["config", "filter.own.clean", "cat"]);
+    write(&app.join("a.txt"), "z\n");
+    write(&app.join("b.txt"), "z\n");
+    let one = check(&sandbox, &app);
+    // A branch whose commit is gone ends the look at the commits.
+    write(&app.join(".git/refs/heads/gone"), &"1".repeat(40));
+    let two = check(&sandbox, &app);
+    let unfinished = |check: &Value| {
+        let codes = codes(check, "warn");
+        codes.iter().filter(|c| **c == "check-incomplete").count()
+    };
+    assert_eq!((unfinished(&one), unfinished(&two)), (1, 2), "{two:#}");
+    let args = ["remove", app.to_str().unwrap(), "--accept", "--token"];
+    let report = super::json(&sandbox, &[&args[..], &[super::token(&one)]].concat());
+    let item = &report["data"]["items"][0];
+    assert_eq!(item["status"], "changed", "the second is new: {item:#}");
+    let item = act(&sandbox, &app, &two);
+    assert_eq!(item["status"], "held", "{item:#}");
+}
+
+/// What a repository keeps is no tool's output, whatever file lies beside it.
+#[test]
+fn a_signed_build_folder_that_is_a_repository_is_not_build_output() {
+    let sandbox = sandbox();
+    let code = sandbox.path("home/code/app");
+    crate::fixture::cargo_project(&code, true);
+    write(&code.join(".resticignore"), "target/\n");
+    let target = code.join("target");
+    assert_eq!(check(&sandbox, &target)["verdict"], "clear");
+    let app = repository(&sandbox);
+    fs::rename(app.join(".git"), target.join(".git")).unwrap();
+    git(&target, &["add", "-A"]);
+    git(&target, &["commit", "-qm", "kept"]);
+    git(&target, &["push", "-q", "origin", "main"]);
+    for path in [&target, &code] {
+        let check = check(&sandbox, path);
+        assert!(codes(&check, "warn").contains(&"not-selected"), "{check:#}");
+        assert!(
+            !codes(&check, "info").contains(&"build-output"),
+            "{check:#}"
+        );
+    }
 }

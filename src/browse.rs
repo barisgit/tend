@@ -103,6 +103,7 @@ pub fn browse(
         dev: meta.dev(),
         places: Places::new(config, locations),
         private,
+        hold: usage::resolve(&locations.removed_dir()).ok(),
         sample,
         older,
     };
@@ -144,6 +145,8 @@ struct Lister<'a> {
     dev: u64,
     places: Places,
     private: PrivateFolders,
+    /// What the user removed, which no size counts; `tend removed` says what it takes.
+    hold: Option<PathBuf>,
     sample: Option<&'a UsageSample>,
     older: Option<&'a UsageSample>,
 }
@@ -190,7 +193,10 @@ impl Lister<'_> {
 
     /// Whether `path` is a directory to walk: not another volume, which may be a slow one.
     fn measurable(&self, path: &Path, meta: &Metadata) -> bool {
-        meta.is_dir() && meta.dev() == self.dev && !self.private.hold(path)
+        meta.is_dir()
+            && meta.dev() == self.dev
+            && !self.private.hold(path)
+            && self.hold.as_deref() != Some(path)
     }
 
     fn sampled(&self, path: &Path) -> Option<u64> {

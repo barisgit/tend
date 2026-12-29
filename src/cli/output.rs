@@ -86,6 +86,20 @@ pub fn error(message: impl Display) {
     eprintln!("{}: {message}", styled(color, BAD.bold(), "error"));
 }
 
+/// `text`, which may hold file names, with control characters escaped: a name must not start a row
+/// or steer the terminal.
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Terminal columns `text` takes, without escape codes.
 fn width(text: &str) -> usize {
     anstream::adapter::strip_str(text)

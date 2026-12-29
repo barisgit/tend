@@ -464,3 +464,14 @@ fn no_root_may_lie_in_the_hold() {
         }
     }
 }
+
+/// Undo must bring a link back under the name it had, whatever letters it was asked for by.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_link_keeps_the_letters_it_has_on_disk() {
+    let sandbox = sandbox();
+    let link = sandbox.path("home/Link");
+    symlink("nowhere", &link).unwrap();
+    let asked = check(&sandbox, &sandbox.path("home/lINK"));
+    assert_eq!(asked["path"], text(&link), "{asked:#}");
+}

@@ -5,8 +5,9 @@
 //! spellings of one name.
 
 use std::collections::HashSet;
-use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt as _;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, Metadata};
+use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -87,11 +88,26 @@ pub fn spelled(path: &Path) -> Result<PathBuf, Fact> {
         return Ok(plain);
     };
     let real = if meta.is_symlink() {
-        resolve(parent).map(|parent| parent.join(name))
+        resolve(parent).map(|parent| {
+            let name = name_on_disk(&parent, name, &meta);
+            parent.join(name)
+        })
     } else {
         resolve(&plain)
     };
     real.map_err(|e| unreadable(&plain, &e))
+}
+
+/// The name `parent` lists `meta` under, which the filesystem also found as `name`. That one stays
+/// when it is listed itself, or when several names of the object leave it open which was meant.
+fn name_on_disk(parent: &Path, name: &OsStr, meta: &Metadata) -> OsString {
+    let entries = fs::read_dir(parent).into_iter().flatten().flatten();
+    let same = entries.filter(|entry| entry.ino() == meta.ino());
+    let mut names: Vec<OsString> = same.map(|entry| entry.file_name()).collect();
+    match names.pop() {
+        Some(only) if names.is_empty() => only,
+        _ => name.to_owned(),
+    }
 }
 
 /// A path that must stay.

@@ -1,6 +1,7 @@
 //! `tend remove` and `tend removed`: check what removing a path means, move it into the hold,
 //! and list, restore or purge what is held.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
@@ -11,7 +12,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use super::backup::{BUSY, busy};
-use super::output::{self, BAD, GOOD, MUTED, Table, WARN, bytes, paint};
+use super::output::{self, BAD, GOOD, MUTED, Table, WARN, bytes, paint, visible};
 use crate::clean::OpenFiles;
 use crate::config::Config;
 use crate::diagnostic::{Code, Diagnostic};
@@ -230,6 +231,7 @@ fn locked_out(command: &str, json: bool, error: &LockError) -> ExitCode {
 }
 
 fn failed(command: &str, json: bool, why: String) -> ExitCode {
+    let why = if json { why } else { visible(&why) };
     problem(command, json, Diagnostic::error(Code::RemoveFailed, why));
     ExitCode::FAILURE
 }
@@ -261,7 +263,7 @@ fn print_checks(checks: &[Check]) {
             Verdict::Refused => String::new(),
             _ => format!(", {}", bytes(check.bytes)),
         };
-        println!("{}: {}{size}", check.path, paint(style, verdict));
+        println!("{}: {}{size}", visible(&check.path), paint(style, verdict));
         for fact in &check.facts {
             let style = match fact.level {
                 Level::Info => MUTED,
@@ -271,7 +273,7 @@ fn print_checks(checks: &[Check]) {
             println!(
                 "  {} {}",
                 paint(style, format!("{}:", fact.code)),
-                fact.text
+                visible(&fact.text)
             );
         }
     }
@@ -290,9 +292,23 @@ fn print_checks(checks: &[Check]) {
     }
 }
 
-/// `path` as one word for a shell.
+/// `path` as one word for a shell; with control characters in the `$'...'` of bash and zsh.
 fn quoted(path: &str) -> String {
-    format!("'{}'", path.replace('\'', r"'\''"))
+    if !path.contains(char::is_control) {
+        return format!("'{}'", path.replace('\'', r"'\''"));
+    }
+    let mut word = String::from("$'");
+    for c in path.chars() {
+        if c.is_control() {
+            for byte in c.to_string().bytes() {
+                let _ = write!(word, "\\x{byte:02x}");
+            }
+        } else {
+            word.extend(matches!(c, '\'' | '\\').then_some('\\'));
+            word.push(c);
+        }
+    }
+    word + "'"
 }
 
 fn print_outcomes(items: &[Outcome]) {
@@ -308,13 +324,13 @@ fn print_outcomes(items: &[Outcome]) {
             paint(style, status),
             bytes(item.bytes),
             item.id.clone().unwrap_or_else(|| "-".to_owned()),
-            item.path.clone(),
+            visible(&item.path),
         ]);
     }
     print!("{}", table.render());
     for item in items {
         if let Some(error) = &item.error {
-            println!("  {}: {error}", item.path);
+            println!("  {}: {}", visible(&item.path), visible(error));
         }
     }
     if items.iter().any(|item| item.status == Removed::Held) {
@@ -338,12 +354,12 @@ fn print_held(items: &[Item], total: u64, locations: &Locations) {
             Status::NeedsInspection => paint(BAD, "needs a look"),
         };
         table.row(vec![
-            item.id.clone(),
+            visible(&item.id),
             item.removed_at
                 .map_or_else(|| "-".to_owned(), |at| output::age(at, now)),
             item.bytes_left.map_or_else(|| "-".to_owned(), bytes),
             status,
-            locations.display(&item.path),
+            visible(&locations.display(&item.path)),
         ]);
     }
     print!("{}", table.render());
@@ -351,7 +367,7 @@ fn print_held(items: &[Item], total: u64, locations: &Locations) {
         .iter()
         .filter(|item| item.status == Status::NeedsInspection)
     {
-        println!("  {}: {}", item.id, item.problem());
+        println!("  {}: {}", visible(&item.id), visible(item.problem()));
     }
     println!(
         "{} held; it is freed only by tend removed --purge ID --permanent",
@@ -368,13 +384,13 @@ fn print_changes(changes: &Changes, locations: &Locations) {
             Changed::Partial => (WARN, "partly deleted"),
             Changed::Failed => (BAD, "failed"),
         };
-        let path = locations.display(&item.path);
-        table.row(vec![paint(style, status), item.id.clone(), path]);
+        let path = visible(&locations.display(&item.path));
+        table.row(vec![paint(style, status), visible(&item.id), path]);
     }
     print!("{}", table.render());
     for item in &changes.items {
         if let Some(error) = &item.error {
-            println!("  {}: {error}", item.id);
+            println!("  {}: {}", visible(&item.id), visible(error));
         }
     }
     if let (Some(before), Some(after)) = (changes.free_before, changes.free_after) {

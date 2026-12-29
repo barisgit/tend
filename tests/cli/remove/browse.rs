@@ -243,3 +243,85 @@ fn recorded_shows_the_last_sample_and_nothing_without_one() {
     let outside = browse(&sandbox, &[text(Path::new("/usr")), "--recorded"]);
     assert_eq!(outside["sampled_at"], Value::Null);
 }
+
+/// What is held shows, but what it takes is `tend removed`'s to say.
+#[test]
+fn the_hold_is_not_measured() {
+    let sandbox = sandbox();
+    let films = films(&sandbox);
+    fs::write(films.join("big"), vec![1; 3 << 20]).unwrap();
+    super::hold(&sandbox, &films);
+    let state = sandbox.path("state/tend");
+    fs::create_dir_all(state.join("clean")).unwrap();
+    let data = browse(&sandbox, &[text(&state)]);
+    assert_eq!(entry(&data, "removed")["bytes"], Value::Null, "{data:#}");
+    assert!(entry(&data, "clean")["bytes"].is_u64(), "{data:#}");
+
+    let rule = |root: &Path| {
+        let rule = format!("rule(name = \"r\", scan = children(\"{}\"))\n", text(root));
+        sandbox.config(&set(&sandbox, &rule));
+        let plan = json(&sandbox, &["clean", "--dry-run"]);
+        assert_eq!(plan["ok"], true, "{plan:#}");
+        let found = plan["data"]["findings"].as_array().unwrap().iter();
+        let paths = found.map(|f| f["path"].as_str().unwrap().to_owned());
+        paths.collect::<Vec<_>>()
+    };
+    let listed = rule(&state);
+    assert!(listed.contains(&text(&state.join("clean")).to_owned()));
+    let hold = state.join("removed");
+    assert!(!listed.contains(&text(&hold).to_owned()), "{listed:?}");
+    assert_eq!(rule(&sandbox.path("state")), [""; 0]);
+    assert_eq!(rule(&hold), [""; 0]);
+}
+
+/// A name may hold what moves the cursor or starts a new row; `--json` has it as it is.
+#[test]
+fn no_name_reaches_the_terminal_with_its_control_characters() {
+    let sandbox = sandbox();
+    let name = "a\n\u{1b}[2Jb'\u{9b}1mc";
+    let odd = sandbox.path("home/code").join(name);
+    write(&odd.join("f\rg"), "f");
+    let own = |output: std::process::Output, says: &str| {
+        for text in [output.stdout, output.stderr] {
+            let text = String::from_utf8(text).unwrap();
+            let control = |c: char| c.is_control() && c != '\n';
+            assert!(!text.contains(control) && !text.contains("a\n"), "{text:?}");
+            if text.contains(says) {
+                return text;
+            }
+        }
+        panic!("no {says:?}");
+    };
+    let shown = r"a\n\u{1b}[2Jb'\u{9b}1mc";
+    let code = sandbox.path("home/code");
+    own(tend(&sandbox, &["browse", text(&code)]), shown);
+    own(tend(&sandbox, &["browse", text(&odd)]), r"f\rg");
+    let missing = odd.join("none");
+    own(tend(&sandbox, &["browse", text(&missing)]), shown);
+    assert_eq!(browse(&sandbox, &[text(&code)])["entries"][0]["name"], name);
+
+    let asked = own(tend(&sandbox, &["remove", text(&odd), "--dry-run"]), shown);
+    // The command it proposes names the path to a shell all the same.
+    let command = asked.lines().last().unwrap().trim();
+    let words = command.strip_prefix("tend ").unwrap();
+    let script = format!("printf '%s' {words} | tail -n +1");
+    let echoed = std::process::Command::new("bash")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    let echoed = String::from_utf8(echoed.stdout).unwrap();
+    assert!(echoed.contains(text(&odd)), "{echoed:?} from {command}");
+
+    let gone = ["remove", text(&missing), "--accept", "--token", "1-a-1-1-1"];
+    own(tend(&sandbox, &gone), shown);
+    let id = super::hold(&sandbox, &odd);
+    own(tend(&sandbox, &["removed"]), shown);
+    fs::create_dir(&odd).unwrap();
+    own(
+        tend(&sandbox, &["removed", "--restore", &id, "x\ry"]),
+        shown,
+    );
+    fs::remove_dir(&odd).unwrap();
+    let purged = ["removed", "--permanent", "--purge", &id];
+    own(tend(&sandbox, &purged), shown);
+}

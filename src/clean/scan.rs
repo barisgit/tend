@@ -53,7 +53,7 @@ pub struct Measure {
 pub fn scan(roots: &[PathBuf], scan: &Scan, hold: &Path, lockfiles: &Lockfiles) -> Vec<Candidate> {
     let mut found = match scan {
         Scan::Artifacts(table) => artifacts(roots, table, hold),
-        Scan::Children => roots.iter().flat_map(|dir| children(dir)).collect(),
+        Scan::Children => roots.iter().flat_map(|dir| children(dir, hold)).collect(),
     };
     found.sort_by(|a, b| a.0.cmp(&b.0));
     measure_all(&found, lockfiles)
@@ -76,8 +76,12 @@ fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact], hold: &Path) -> Vec<F
     found
 }
 
-/// Files and directories directly inside `dir`, on its filesystem; symlinks are left out.
-fn children(dir: &Path) -> Vec<Found<'static>> {
+/// Files and directories directly inside `dir`, on its filesystem; symlinks are left out, and so is
+/// what is, holds or lies in `hold`: tend refuses to clean any of it, and measuring it would look in.
+fn children(dir: &Path, hold: &Path) -> Vec<Found<'static>> {
+    if dir.starts_with(hold) {
+        return Vec::new();
+    }
     let (Ok(own), Ok(entries)) = (fs::symlink_metadata(dir), fs::read_dir(dir)) else {
         return Vec::new();
     };
@@ -85,6 +89,7 @@ fn children(dir: &Path) -> Vec<Found<'static>> {
         .flatten()
         .filter(|entry| {
             entry.file_name().to_str().is_some()
+                && !hold.starts_with(entry.path())
                 && entry
                     .metadata()
                     .is_ok_and(|meta| meta.dev() == own.dev() && (meta.is_dir() || meta.is_file()))

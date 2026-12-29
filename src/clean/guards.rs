@@ -173,6 +173,7 @@ fn spellings(name: &OsStr) -> Vec<OsString> {
 
 /// Open files and working directories of every process, from one `lsof` per pass.
 pub struct OpenFiles {
+    /// Names, with control characters as [`caret`] writes them.
     files: Vec<PathBuf>,
     cwds: Vec<PathBuf>,
 }
@@ -199,7 +200,7 @@ impl OpenFiles {
             match line.split_first() {
                 Some((b'f', fd)) => cwd = fd == b"cwd",
                 Some((b'n', name)) if name.first() == Some(&b'/') => {
-                    let path = PathBuf::from(OsString::from_vec(unescape(name)));
+                    let path = caret(&unescape(name));
                     if cwd {
                         open.cwds.push(path);
                     } else {
@@ -214,10 +215,11 @@ impl OpenFiles {
 
     /// An open file or working directory at or under `path`.
     pub fn under(&self, path: &Path) -> Option<&Path> {
+        let path = caret(path.as_os_str().as_bytes());
         self.files
             .iter()
             .chain(&self.cwds)
-            .find(|f| f.starts_with(path))
+            .find(|f| f.starts_with(&path))
             .map(PathBuf::as_path)
     }
 
@@ -226,7 +228,8 @@ impl OpenFiles {
         if let Some(file) = self.under(&candidate.path) {
             return Err(format!("{} is open", file.display()));
         }
-        if let Some(cwd) = self.cwds.iter().find(|c| c.starts_with(&candidate.project)) {
+        let project = caret(candidate.project.as_os_str().as_bytes());
+        if let Some(cwd) = self.cwds.iter().find(|c| c.starts_with(&project)) {
             return Err(format!("a process works in {}", cwd.display()));
         }
         Ok(())
@@ -253,6 +256,8 @@ fn unescape(name: &[u8]) -> Vec<u8> {
                 }
             }
             (b'\\', [b'\\', ..]) => (b'\\', 1),
+            (b'\\', [b'b', ..]) => (0x08, 1),
+            (b'\\', [b'f', ..]) => (0x0c, 1),
             (b'\\', [b'n', ..]) => (b'\n', 1),
             (b'\\', [b't', ..]) => (b'\t', 1),
             (b'\\', [b'r', ..]) => (b'\r', 1),
@@ -262,6 +267,21 @@ fn unescape(name: &[u8]) -> Vec<u8> {
         rest = &rest[length..];
     }
     out
+}
+
+/// `name` with each control character as `lsof` prints most of them: `^A` for the byte 1, and `^?`
+/// for the byte 255. A name may hold a real `^A` too, so the two cannot be told apart; written
+/// alike on both sides of a comparison, either matches.
+fn caret(name: &[u8]) -> PathBuf {
+    let mut out = Vec::with_capacity(name.len());
+    for &byte in name {
+        match byte {
+            0..0x20 => out.extend([b'^', byte + 0x40]),
+            0xff => out.extend(*b"^?"),
+            _ => out.push(byte),
+        }
+    }
+    PathBuf::from(OsString::from_vec(out))
 }
 
 /// G4: nothing in the candidate changed within [`IDLE`].
@@ -285,8 +305,17 @@ mod tests {
             ("/a/\u{10c}ep", "/a/\u{10c}ep"),
             (r"/a/b\\xc4", r"/a/b\xc4"),
             (r"/a/b\nc\\", "/a/b\nc\\"),
+            (r"/a/b\bc\fd\x7f", "/a/b\u{8}c\u{c}d\u{7f}"),
         ] {
             assert_eq!(super::unescape(printed.as_bytes()), name.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_control_character_lsof_prints_with_a_caret_matches() {
+        for (printed, name) in [("/a/b^Ac", "/a/b\u{1}c"), ("/a/b^Ac", "/a/b^Ac")] {
+            let printed = super::caret(&super::unescape(printed.as_bytes()));
+            assert_eq!(printed, super::caret(name.as_bytes()), "{name:?}");
         }
     }
 }

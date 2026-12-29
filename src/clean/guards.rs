@@ -2,7 +2,7 @@
 //! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -199,7 +199,7 @@ impl OpenFiles {
             match line.split_first() {
                 Some((b'f', fd)) => cwd = fd == b"cwd",
                 Some((b'n', name)) if name.first() == Some(&b'/') => {
-                    let path = PathBuf::from(OsStr::from_bytes(name));
+                    let path = PathBuf::from(OsString::from_vec(unescape(name)));
                     if cwd {
                         open.cwds.push(path);
                     } else {
@@ -233,6 +233,37 @@ impl OpenFiles {
     }
 }
 
+/// A name as `lsof` prints it, back in the bytes on disk: outside a UTF-8 locale, as under launchd
+/// or ssh, it writes `\xc4` for each byte that is not ASCII, and a backslash as `\\` in any.
+fn unescape(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut rest = name;
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        let (decoded, length) = match (byte, after) {
+            (b'\\', [b'x', high, low, ..]) => {
+                let digit = |d: &u8| {
+                    char::from(*d)
+                        .to_digit(16)
+                        .and_then(|d| u8::try_from(d).ok())
+                };
+                match (digit(high), digit(low)) {
+                    (Some(high), Some(low)) => (high * 16 + low, 3),
+                    _ => (byte, 0),
+                }
+            }
+            (b'\\', [b'\\', ..]) => (b'\\', 1),
+            (b'\\', [b'n', ..]) => (b'\n', 1),
+            (b'\\', [b't', ..]) => (b'\t', 1),
+            (b'\\', [b'r', ..]) => (b'\r', 1),
+            _ => (byte, 0),
+        };
+        out.push(decoded);
+        rest = &rest[length..];
+    }
+    out
+}
+
 /// G4: nothing in the candidate changed within [`IDLE`].
 pub fn g4(candidate: &Candidate, now: SystemTime) -> Result<(), String> {
     let idle = now
@@ -243,4 +274,19 @@ pub fn g4(candidate: &Candidate, now: SystemTime) -> Result<(), String> {
         return Err(format!("changed {hours} h ago (needs 24 h idle)"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_name_lsof_escapes_is_the_one_on_disk() {
+        for (printed, name) in [
+            (r"/a/\xc4\x8cep \xc3\xa9", "/a/\u{10c}ep \u{e9}"),
+            ("/a/\u{10c}ep", "/a/\u{10c}ep"),
+            (r"/a/b\\xc4", r"/a/b\xc4"),
+            (r"/a/b\nc\\", "/a/b\nc\\"),
+        ] {
+            assert_eq!(super::unescape(printed.as_bytes()), name.as_bytes());
+        }
+    }
 }

@@ -212,7 +212,9 @@ root may hold it.
 - Permission is coverage first. Detection never removes a path from backup. A covered path is only
   suggested. An uncovered path is deleted unattended only when a `mode = "delete"` rule claims it,
   the engine guards pass, and a signature the build tool itself writes lies inside the candidate
-  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). Markers alone are not enough:
+  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). It must be a file with content
+  only that tool writes, since an empty `pyvenv.cfg` proves nothing; Bun's store is a directory that is not
+  empty. For a signature from the user's own row, any text will do. Markers alone are not enough:
   they once deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
   Cost: nothing is freed for an artifact type until its signature is known.
 - `node_modules` is the exception (`bun_install` on its row): Bun's hoisted installs and the

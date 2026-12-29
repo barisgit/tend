@@ -18,6 +18,9 @@ use crate::config::{Artifact, Scan};
 /// `CACHEDIR.TAG` must start with this header (<https://bford.info/cachedir/>).
 const CACHEDIR_HEADER: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
+/// Bytes read of a signature file; package managers list every package in theirs.
+const SIGNATURE_LIMIT: u64 = 16 << 20;
+
 /// A directory an artifact row matched, or a child of a listed directory.
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -198,35 +201,52 @@ fn measure_all(found: &[Found<'_>], lockfiles: &Lockfiles) -> Vec<Candidate> {
     })
 }
 
-/// The first of `signatures` present inside `candidate`; `CACHEDIR.TAG` must be valid.
+/// The first of `signatures` inside `candidate` that holds what its tool writes: a name alone
+/// may be anyone's.
 pub fn signature(candidate: &Path, signatures: &[String]) -> Option<String> {
     signatures
         .iter()
-        .find(|name| {
-            let path = candidate.join(name);
-            if name.as_str() == "CACHEDIR.TAG" {
-                valid_cachedir_tag(&path)
-            } else {
-                path.symlink_metadata().is_ok()
-            }
-        })
+        .find(|name| written_by_tool(&candidate.join(name), name))
         .cloned()
 }
 
-fn valid_cachedir_tag(path: &Path) -> bool {
-    use rustix::fs::{Mode, OFlags, open};
-    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-        return false;
+fn written_by_tool(path: &Path, name: &str) -> bool {
+    // Bun's is the store its isolated installs link into.
+    if name == ".bun" && path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
     }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let Ok(fd) = open(path, flags, Mode::empty()) else {
+    let Some(text) = contents(path) else {
         return false;
     };
-    let mut file = File::from(fd);
-    let mut header = [0u8; CACHEDIR_HEADER.len()];
-    file.metadata().is_ok_and(|meta| meta.is_file())
-        && file.read_exact(&mut header).is_ok()
-        && header == CACHEDIR_HEADER
+    let text = String::from_utf8_lossy(&text);
+    match name {
+        "CACHEDIR.TAG" => text.as_bytes().starts_with(CACHEDIR_HEADER),
+        "pyvenv.cfg" => text.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, value)| key.trim() == "home" && !value.trim().is_empty())
+        }),
+        "CMakeCache.txt" => text.contains("CMAKE_CACHE_MAJOR_VERSION:"),
+        ".package-lock.json" => text.contains("\"lockfileVersion\""),
+        ".modules.yaml" => text.contains("layoutVersion"),
+        ".yarn-state.yml" => text.contains("__metadata:"),
+        ".yarn-integrity" => text.contains("\"lockfileEntries\""),
+        // A row of the user's own config: tend does not know what its tool writes.
+        _ => !text.trim().is_empty(),
+    }
+}
+
+/// The start of the regular file `path`, enough of it to know any signature by.
+fn contents(path: &Path) -> Option<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open};
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(open(path, flags, Mode::empty()).ok()?);
+    let mut text = Vec::new();
+    file.metadata().ok().filter(fs::Metadata::is_file)?;
+    file.take(SIGNATURE_LIMIT).read_to_end(&mut text).ok()?;
+    Some(text)
 }
 
 /// Walks a subtree (or takes a lone file) without following symlinks or leaving its filesystem.

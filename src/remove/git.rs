@@ -47,10 +47,18 @@ pub fn facts(path: &Path, tree: &Tree, locations: &Locations) -> Vec<Fact> {
         let name = locations.display(work_tree);
         check(name, &mut facts, &|repo| repo.work_tree(work_tree, path));
     }
+    // A submodule's repository was looked at with its work tree, if it still has one.
+    let seen: Vec<PathBuf> = tree
+        .work_trees
+        .iter()
+        .filter_map(|dir| git_dir(dir).ok())
+        .collect();
     for bare in &tree.bare {
-        check(locations.display(bare), &mut facts, &|repo| {
-            repo.stores(bare, bare, path)
-        });
+        if !seen.contains(&canonical(bare)) {
+            check(locations.display(bare), &mut facts, &|repo| {
+                repo.stores(bare, path)
+            });
+        }
     }
     let enclosing = path
         .ancestors()
@@ -75,11 +83,13 @@ impl Repo {
     fn work_tree(&mut self, work_tree: &Path, removed: &Path) -> Checked {
         let git_dir = git_dir(work_tree)?;
         let common = common_dir(&git_dir);
-        self.status(work_tree, None)?;
+        let status = self.status(work_tree, None);
         let goes = common.starts_with(removed);
+        // What the repository holds, and who needs it, does not depend on a sound index.
         if goes && git_dir == common {
-            return self.stores(work_tree, &common, removed);
+            return self.stores(&common, removed).and(status);
         }
+        status?;
         // A repository that goes with its linked worktree is looked at on its own.
         if !goes && git_dir != common {
             let text = format!(
@@ -102,7 +112,7 @@ impl Repo {
     fn part_of(&mut self, work_tree: &Path, path: &Path) -> Checked {
         let git_dir = work_tree.join(".git");
         if path == git_dir && git_dir.is_dir() {
-            return self.stores(work_tree, &git_dir, path);
+            return self.stores(&git_dir, path);
         }
         if path.starts_with(&git_dir) {
             return Ok(());
@@ -112,15 +122,19 @@ impl Repo {
     }
 
     /// The repository itself goes: its commits, its stashes and what other worktrees need.
-    fn stores(&mut self, dir: &Path, common: &Path, removed: &Path) -> Checked {
-        if let Some(outside) = worktrees_outside(common, removed)? {
-            let text = format!(
-                "{} is the repository of the linked worktree {}, which would stop working",
-                self.name,
-                outside.display()
-            );
-            self.facts.push(Fact::refuse("worktrees", text));
-        }
+    fn stores(&mut self, dir: &Path, removed: &Path) -> Checked {
+        let name = &self.name;
+        let needed = match worktrees_outside(dir, removed) {
+            Ok(outside) => outside.map(|outside| {
+                let outside = outside.display();
+                format!("{name} is the repository of the linked worktree {outside}, which would stop working")
+            }),
+            Err(e) => Some(format!(
+                "{name} may be the repository of other worktrees, which cannot be told: {e}"
+            )),
+        };
+        self.facts
+            .extend(needed.map(|text| Fact::refuse("worktrees", text)));
         // `--all` includes a detached HEAD, here and in every worktree.
         let all = ["--exclude=refs/stash", "--all", "--not", "--remotes"];
         self.commits(dir, &all, "on no remote branch")?;
@@ -294,6 +308,10 @@ fn command(dir: &Path, args: &[impl AsRef<OsStr>]) -> Command {
         .args(args)
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    // In a repository itself, git would go to the work tree it names, which may be gone.
+    if !dir.join(".git").exists() {
+        command.env("GIT_DIR", ".").env("GIT_WORK_TREE", ".");
+    }
     command
 }
 
@@ -350,12 +368,17 @@ fn worktrees_outside(common: &Path, removed: &Path) -> Result<Option<PathBuf>, S
         Err(e) => return Err(format!("{}: {e}", list.display())),
     };
     for entry in entries {
-        let entry = entry
-            .map_err(|e| format!("{}: {e}", list.display()))?
-            .path();
-        let Ok(target) = fs::read_to_string(entry.join("gitdir")) else {
+        let entry = entry.map_err(|e| format!("{}: {e}", list.display()))?;
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
-        };
+        }
+        let entry = entry.path();
+        let gitdir = entry.join("gitdir");
+        let target =
+            fs::read_to_string(&gitdir).map_err(|e| format!("{}: {e}", gitdir.display()))?;
+        if target.trim().is_empty() {
+            return Err(format!("{} is empty", gitdir.display()));
+        }
         let dot_git = entry.join(target.trim());
         let work_tree = canonical(dot_git.parent().unwrap_or(&dot_git));
         if work_tree.starts_with(removed) {

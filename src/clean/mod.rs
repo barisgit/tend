@@ -37,7 +37,7 @@ pub use evaluate::{serve as serve_rule, serve_due};
 pub(crate) use guards::{OpenFiles, Protected, tracked_files};
 use install::Lockfiles;
 pub use quarantine::{Action, ActionResult};
-pub(crate) use quarantine::{hold, publish, remove_tree, remove_verified, restore_to};
+pub(crate) use quarantine::{hold, publish, remove_object, remove_verified, restore_to};
 use scan::Candidate;
 
 /// The engine's verdict on one finding, as if its rule were in delete mode.
@@ -256,11 +256,27 @@ pub(crate) fn regenerable(
     }
 }
 
-/// The row of `table` that directory `path` is build output of, with the signature its tool wrote
-/// inside, when git tracks nothing there. Says what it is, not that cleanup would remove it
-/// ([`regenerable`]): it may be fresh, in use or hold a repository.
-pub(crate) fn build_output(path: &Path, table: &[Artifact]) -> Option<(String, String)> {
-    scan::signed(path, table).filter(|_| tracked_files(path).is_ok())
+/// What the table and a signature say made a directory.
+pub(crate) struct BuildOutput {
+    /// The name of the table's row.
+    pub(crate) name: String,
+    pub(crate) signature: String,
+    /// The signature is a file with its tool's content, not only a directory of that name.
+    pub(crate) proven: bool,
+}
+
+/// The row of `table` that directory `path` is build output of, when git tracks nothing there. Says
+/// what it is, not that cleanup would remove it ([`regenerable`]): it may be fresh, in use or hold a
+/// repository.
+pub(crate) fn build_output(path: &Path, table: &[Artifact]) -> Option<BuildOutput> {
+    let (name, signature) = scan::signed(path, table)?;
+    tracked_files(path).ok()?;
+    let file = path.join(&signature).symlink_metadata();
+    Some(BuildOutput {
+        name,
+        signature,
+        proven: file.is_ok_and(|meta| meta.is_file()),
+    })
 }
 
 fn verdict(

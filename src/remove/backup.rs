@@ -103,8 +103,9 @@ impl Backups {
                     let mut left_out = [HashSet::new(), HashSet::new()];
                     for excluded in report.excluded {
                         let made = clean::build_output(&excluded.path, table);
+                        let made = made.filter(|made| made.proven);
                         left_out[usize::from(made.is_some())].insert(excluded.path);
-                        backups.output.extend(made.map(|(name, _)| name));
+                        backups.output.extend(made.map(|made| made.name));
                     }
                     let [dropped, output] = left_out;
                     let mut errors = report.errors;

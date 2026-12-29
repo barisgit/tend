@@ -302,24 +302,32 @@ cleanup: it is an informed yes, and the undo is the safety net.
   and counts its warnings; a replaced object, a new warning or a higher count stops that item. It is
   no secret: consent is `--accept`.
 - Protected paths are compared by device and inode. macOS shows `/Users` twice, and a
-  case-insensitive filesystem has many spellings of one name.
+  case-insensitive filesystem has many spellings of one name. The links that lead to them are
+  protected too: without a linked state directory tend would start a new one and strand the hold.
+- An open file counts under any of its names, by inode. It is looked for again after the move, and
+  what was opened meanwhile goes back.
 - `changed` compares with when the last *complete* backup began, per destination of the set, since a
   file written while it ran may have been missed. A moved file keeps its times, so a directory whose
   status time is newer than its modification time dates everything in it. Two moves escape: a file
   moved in before that backup but skipped by it, and a move followed by another change in the same
   directory.
-- Signed build output is `clear` whatever the backup says, by the same signatures as cleanup.
+- Signed build output is `clear` whatever the backup says, by the same signatures as cleanup, but
+  only a file proves it: with Bun's directory the backup's warnings stay. Git's always do.
 - Git runs in repositories that may come from anywhere, so it must run nothing they name: filter
   programs are overridden, hooks and `fsmonitor` are off, commits are listed by `rev-list`, which heeds no
   configuration, and the index is not refreshed. The archive's isolated view is not used because it
   refuses worktrees and submodules. A file only its filter could compare is a check that could not finish.
+- What a repository is needed for is asked apart from its work tree's status, which a damaged index
+  ends. Linked worktrees that cannot be told are refused. A submodule's repository in `.git/modules` is
+  looked at even when its folder is gone: `git submodule deinit` leaves unpushed work there.
 - The hold is not cleanup's quarantine: recovery there deletes what a pass left behind. Nothing but
   the user's restore or purge touches `removed/`; the cleanup scan and the usage walk pass over it, or
   a removal would show as growth. It lies on the state volume, because only a rename is atomic, so
   paths on other volumes are refused.
 - The receipt is on disk before the move and keeps the accepted facts. It omits the device number,
-  which may change at reboot. An item that does not match its receipt is `needs_inspection` and
-  neither restored nor purged.
+  which may change at reboot. An item that does not match its receipt, or whose receipt names no
+  plain absolute path, is `needs_inspection` and neither restored nor purged, also after a purge that
+  was interrupted. In its folder tend deletes only its own files; anything else stays and is shown.
 - A restore replaces nothing, creates no directory and follows no link. When the original folder is
   held too, the error names that item. It needs no config, so a broken one never blocks an undo.
 - A purge records its intent first. An interrupted one shows as `partial` and goes on only when the

@@ -35,6 +35,7 @@ fn set(root: &Path, exclude: &[&str], keep: &[&str]) -> BackupSet {
     BackupSet {
         name: "t".to_owned(),
         roots: vec![root.to_path_buf()],
+        written: vec![root.to_path_buf()],
         archive_after: None,
         exclude: lines(exclude),
         keep: lines(keep),

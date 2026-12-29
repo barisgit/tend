@@ -128,7 +128,8 @@ impl Places {
         };
         places.keep(&locations.home, false, "your home folder");
         for set in &config.sets {
-            for root in &set.roots {
+            // Without a link in the root as written, the set finds nothing.
+            for root in set.roots.iter().chain(&set.written) {
                 let what = format!(
                     "{}, a root of backup set {}",
                     locations.display(root),
@@ -137,11 +138,15 @@ impl Places {
                 places.keep(root, false, &what);
             }
         }
+        // The running program, and where the README and `tend agent print` put it: the system may
+        // not say through which link it was started.
         let binary = std::env::current_exe().ok();
+        let installed = locations.expand("~/.local/bin/tend");
         for own in clean::protected(config, locations)
             .own
             .into_iter()
             .chain(binary)
+            .chain([installed])
         {
             let what = format!("{}, which tend needs", locations.display(&own));
             places.keep(&own, true, &what);
@@ -154,18 +159,18 @@ impl Places {
         places
     }
 
-    /// Keeps `path` both as it is written and where a link in it leads. One that does not exist
-    /// needs no keeping.
+    /// Keeps `path` and every link that leads there. What does not exist needs no keeping.
     fn keep(&mut self, path: &Path, whole: bool, what: &str) {
-        let mut spellings = vec![path.to_path_buf()];
-        spellings.extend(resolve(path).ok().filter(|real| real != path));
-        for path in spellings {
+        let (links, real) = follow(path);
+        let link = format!("a link on the way to {what}");
+        let links = links.iter().map(|path| (path, &link));
+        for (path, what) in links.chain([(&real, &what.to_owned())]) {
             if let Ok(meta) = path.symlink_metadata() {
                 self.kept.push(Kept {
                     node: node(&meta),
-                    above: nodes_above(&path),
+                    above: nodes_above(path),
                     whole,
-                    what: what.to_owned(),
+                    what: what.clone(),
                 });
             }
         }
@@ -245,6 +250,37 @@ pub(super) fn unmovable(path: &Path, meta: &Metadata) -> Option<Fact> {
     path.parent()
         .and_then(denied)
         .or_else(|| meta.is_dir().then(|| denied(path)).flatten())
+}
+
+/// The links on the way to `path`, also those that links lead over, and where it ends. No link is in
+/// the parents of any of them.
+fn follow(path: &Path) -> (Vec<PathBuf>, PathBuf) {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let mut links = Vec::new();
+    let mut plain = PathBuf::new();
+    let mut ahead = parts(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    while let Some(part) = ahead.pop() {
+        match part.as_os_str().as_encoded_bytes() {
+            b"." => continue,
+            b".." => {
+                plain.pop();
+                continue;
+            }
+            _ => plain.push(part),
+        }
+        // As many as the system follows, at most.
+        if links.len() < 40
+            && let Ok(target) = plain.read_link()
+        {
+            links.push(plain.clone());
+            plain.pop();
+            ahead.extend(parts(&target));
+        }
+    }
+    (links, plain)
 }
 
 fn nodes_above(path: &Path) -> HashSet<Node> {

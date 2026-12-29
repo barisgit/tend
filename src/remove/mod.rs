@@ -14,11 +14,12 @@ mod place;
 mod token;
 mod tree;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::clean::{self, OpenFiles};
+use crate::clean::{self, BuildOutput, OpenFiles};
 use crate::config::{self, Artifact, Config};
 use crate::locations::Locations;
 use crate::state::StateDir;
@@ -55,6 +56,9 @@ pub struct Check {
     pub token: Option<String>,
     #[serde(skip)]
     object: Option<(PathBuf, Identity)>,
+    /// Inodes of the files with several hard links.
+    #[serde(skip)]
+    linked: HashSet<u64>,
 }
 
 /// How the removal of one path ended.
@@ -111,6 +115,7 @@ impl<'a> Remover<'a> {
             facts: Vec::new(),
             token: None,
             object: None,
+            linked: HashSet::new(),
         };
         if let Err(refused) = self.look(path, open, &mut check) {
             check.bytes = 0;
@@ -150,24 +155,27 @@ impl<'a> Remover<'a> {
         if let Some(refused) = refused.or_else(|| place::unmovable(&path, &meta)) {
             return Err(refused);
         }
-        in_use(&path, open)?;
+        let open = in_use(&path, open)?;
 
         let is_dir = meta.is_dir();
         let made = clean::build_output(&path, &self.table);
         let (config, locations) = (self.config, self.locations);
         let mut backups = Backups::new(config, locations, self.state, &self.table, &path, is_dir);
         let top = backups.top();
-        let tree = tree::survey(&path, &meta, &self.places, &top, &mut backups)?;
+        let tree = tree::survey(&path, &meta, &self.places, open, &top, &mut backups)?;
         check.bytes = tree.bytes;
-        match made {
-            Some((name, signature)) => {
-                let text =
-                    format!("{name}: build output its tool makes again (signed by {signature})");
-                check.facts.push(Fact::info("build-output", text));
-            }
-            None => check.facts.extend(backups.facts()),
+        if let Some(BuildOutput {
+            name, signature, ..
+        }) = &made
+        {
+            let text = format!("{name}: build output its tool makes again (signed by {signature})");
+            check.facts.push(Fact::info("build-output", text));
+        }
+        if !made.is_some_and(|made| made.proven) {
+            check.facts.extend(backups.facts());
         }
         check.facts.extend(git::facts(&path, &tree, locations));
+        check.linked = tree.linked;
         Ok(())
     }
 
@@ -225,20 +233,20 @@ fn act(
         let why = "it has warnings; accept them with --accept";
         return Err((Removed::Refused, why.to_owned()));
     }
-    hold.take(path, *object, check.bytes, check.facts.clone())
-        .map_err(|e| match e {
-            Refusal::OtherObject => changed("something else took its place"),
-            Refusal::Failed(e) => (Removed::Failed, format!("{e:#}")),
-        })
+    hold.take(path, *object, check).map_err(|e| match e {
+        Refusal::Open(why) => (Removed::Refused, why),
+        Refusal::OtherObject => changed("something else took its place"),
+        Refusal::Failed(e) => (Removed::Failed, format!("{e:#}")),
+    })
 }
 
-fn in_use(path: &Path, open: &Result<OpenFiles, String>) -> Result<(), Fact> {
+fn in_use<'o>(path: &Path, open: &'o Result<OpenFiles, String>) -> Result<&'o OpenFiles, Fact> {
     match open {
         Err(e) => {
             let text = format!("may be in use: {e}");
             Err(Fact::refuse("open", text))
         }
-        Ok(open) => open.under(path).map_or(Ok(()), |file| {
+        Ok(open) => open.under(path).map_or(Ok(open), |file| {
             let text = format!(
                 "is in use: a process has {} open or works there",
                 file.display()

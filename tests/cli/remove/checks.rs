@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -363,6 +364,79 @@ fn a_dry_run_answers_for_every_path_and_changes_nothing() {
     );
     assert_eq!(super::contents(&sandbox.path("home")), before);
     assert!(!sandbox.path("state/tend/removed").exists());
+}
+
+/// A path tend is told may lead over links; without them it finds nothing.
+#[test]
+fn a_link_on_the_way_to_what_tend_needs_is_refused() {
+    let sandbox = sandbox();
+    let (links, real) = (sandbox.path("home/links"), sandbox.path("home/real"));
+    for name in ["state", "conf", "repos", "secrets", "work"] {
+        fs::create_dir_all(real.join(name)).unwrap();
+        fs::create_dir_all(&links).unwrap();
+        symlink(Path::new("../real").join(name), links.join(name)).unwrap();
+    }
+    fs::create_dir(real.join("repos/r")).unwrap();
+    write(&real.join("secrets/p"), "p");
+    let binary = sandbox.path("home/.local/bin/tend");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    symlink(env!("CARGO_BIN_EXE_tend"), &binary).unwrap();
+    let config = format!(
+        "machine = \"test\"\n\
+         d = destination(name = \"d\", repo = \"{0}/repos/r\", password = password_file(\"{0}/secrets/p\"))\n\
+         backup_set(name = \"work\", roots = [\"{0}/work\"], to = [d])\n",
+        links.display()
+    );
+    write(&real.join("conf/config.star"), &config);
+    let mut paths = vec![links.clone(), binary];
+    paths.extend(["state", "conf", "repos", "secrets", "work"].map(|name| links.join(name)));
+    let output = Command::new(env!("CARGO_BIN_EXE_tend"))
+        .arg("--config")
+        .arg(links.join("conf/config.star"))
+        .args(["remove", "--dry-run", "--json"])
+        .args(&paths)
+        .env("HOME", sandbox.path("home"))
+        .env("XDG_STATE_HOME", links.join("state"))
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (path, item) in paths
+        .iter()
+        .zip(report["data"]["items"].as_array().unwrap())
+    {
+        let shown = path.display();
+        assert_eq!(codes(item, "refuse"), ["protected"], "{shown}: {item:#}");
+    }
+}
+
+/// `venv/pyvenv.cfg` proves nothing when anything of that name does.
+#[test]
+fn an_empty_or_odd_signature_proves_no_build_output() {
+    let sandbox = sandbox();
+    let code = sandbox.path("home/code");
+    write(&code.join("empty/venv/pyvenv.cfg"), "");
+    write(&code.join("dir/venv/pyvenv.cfg/x"), "");
+    write(&code.join("other/venv/pyvenv.cfg"), "notes = mine\n");
+    write(&code.join("real/venv/pyvenv.cfg"), "home = /usr/bin\n");
+    for name in ["empty", "dir", "other", "real"] {
+        write(&code.join(name).join("venv/original.txt"), "o");
+        write(&code.join(name).join(".resticignore"), "venv/\n");
+        let check = check(&sandbox, &code.join(name).join("venv"));
+        let expected = if name == "real" { "clear" } else { "confirm" };
+        assert_eq!(check["verdict"], expected, "{name}: {check:#}");
+    }
+}
+
+/// The name it was opened by lies elsewhere, but the file is the same.
+#[test]
+fn a_file_open_under_another_name_is_in_use() {
+    let sandbox = sandbox();
+    let films = films(&sandbox);
+    let other = sandbox.path("home/other.mov");
+    fs::hard_link(films.join("more/b.mov"), &other).unwrap();
+    let _open = File::open(&other).unwrap();
+    let open = assert_refused(&sandbox, &films, "open");
+    assert!(fact(&open, "open").contains("more/b.mov"), "{open:#}");
 }
 
 /// What is held is neither backed up nor measured.

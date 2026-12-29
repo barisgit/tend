@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::fact::Fact;
 use super::place::{Places, owned};
 use crate::archive;
+use crate::clean::OpenFiles;
 
 /// What a tree holds.
 #[derive(Default)]
@@ -15,8 +16,11 @@ pub struct Tree {
     /// Allocated bytes, a file with several hard links once.
     pub bytes: u64,
     pub work_trees: Vec<PathBuf>,
-    /// Repositories without a work tree.
+    /// Repositories without a work tree, and those of submodules, which lie in the `.git` above
+    /// them and stay there when the submodule is gone.
     pub bare: Vec<PathBuf>,
+    /// Inodes of the files with several hard links.
+    pub linked: HashSet<u64>,
 }
 
 /// Told of every file with its directory's `mark`; gives a directory's mark from its parent's.
@@ -32,6 +36,7 @@ pub fn survey<V: Visitor>(
     path: &Path,
     meta: &Metadata,
     places: &Places,
+    open: &OpenFiles,
     top: &V::Mark,
     visitor: &mut V,
 ) -> Result<Tree, Fact> {
@@ -40,8 +45,8 @@ pub fn survey<V: Visitor>(
     }
     let mut survey = Survey {
         places,
+        open,
         dev: meta.dev(),
-        linked: HashSet::new(),
         tree: Tree::default(),
     };
     survey.entry(path, meta)?;
@@ -71,7 +76,7 @@ pub fn survey<V: Visitor>(
         }
         if names.git {
             survey.tree.work_trees.push(dir);
-        } else if names.bare == 3 && !in_git_dir(&dir) {
+        } else if names.bare == 3 && !dir.ends_with(".git") {
             survey.tree.bare.push(dir);
         }
     }
@@ -103,8 +108,8 @@ impl Names {
 
 struct Survey<'a> {
     places: &'a Places,
+    open: &'a OpenFiles,
     dev: u64,
-    linked: HashSet<u64>,
     tree: Tree,
 }
 
@@ -118,6 +123,11 @@ impl Survey<'_> {
             let text = format!("holds {}, which belongs to another user", path.display());
             return Err(Fact::refuse("owner", text));
         }
+        if self.open.has(meta) {
+            let name = path.display();
+            let text = format!("is in use: a process has {name} open or works there");
+            return Err(Fact::refuse("open", text));
+        }
         if meta.is_dir() && self.places.private.hold(path) {
             let name = path.display();
             let text = format!("holds {name}, which macOS guards with a privacy prompt");
@@ -130,7 +140,7 @@ impl Survey<'_> {
             );
             return Err(Fact::refuse("archive", text));
         }
-        if meta.is_dir() || meta.nlink() == 1 || self.linked.insert(meta.ino()) {
+        if meta.is_dir() || meta.nlink() == 1 || self.tree.linked.insert(meta.ino()) {
             self.tree.bytes += meta.blocks() * 512;
         }
         Ok(())
@@ -150,14 +160,21 @@ fn unseen(path: &Path, error: &std::io::Error) -> Fact {
 }
 
 /// The directories of the held tree at `path` that its owner may not write to, as package caches
-/// leave them; nothing in them could be deleted. An error when something is mounted in it, or
-/// when that cannot be told.
-pub fn locked(path: &Path) -> Result<Vec<PathBuf>, String> {
+/// leave them; nothing in them could be deleted. An error when something is mounted or open in it,
+/// or when that cannot be told.
+pub fn locked(path: &Path, open: &OpenFiles) -> Result<Vec<PathBuf>, String> {
     let shown = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(mount) = mounted_in(path).map_err(|fact| fact.text)? {
         return Err(mount.text);
     }
+    let used = |path: &Path| format!("{} is open", path.display());
+    if let Some(file) = open.under(path) {
+        return Err(used(file));
+    }
     let top = path.symlink_metadata().map_err(|e| shown(path, e))?;
+    if open.has(&top) {
+        return Err(used(path));
+    }
     let mut locked = Vec::new();
     let mut stack = Vec::new();
     stack.extend(top.is_dir().then(|| (path.to_path_buf(), top.clone())));
@@ -167,6 +184,9 @@ pub fn locked(path: &Path) -> Result<Vec<PathBuf>, String> {
             let meta = entry.metadata().map_err(|e| shown(&entry.path(), e))?;
             if meta.dev() != top.dev() {
                 return Err(mount(&entry.path()).text);
+            }
+            if open.has(&meta) {
+                return Err(used(&entry.path()));
             }
             if meta.is_dir() {
                 stack.push((entry.path(), meta));

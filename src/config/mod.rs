@@ -74,6 +74,8 @@ pub struct BackupSet {
     pub name: String,
     /// Canonical absolute directories.
     pub roots: Vec<PathBuf>,
+    /// The same as the config names them, over whatever links.
+    pub written: Vec<PathBuf>,
     /// Gitignore-syntax lines relative to each root; they can only drop paths.
     pub exclude: Vec<String>,
     /// Patterns, written without `!`, that keep what git ignores, like `!` lines of a
@@ -340,6 +342,7 @@ impl<'a> Validator<'a> {
                     archive_after,
                     name: set.name,
                     roots,
+                    written: set.roots.iter().map(|r| self.locations.expand(r)).collect(),
                     exclude: set.exclude,
                     keep: set.keep,
                     to: set.to,

@@ -86,6 +86,7 @@ struct Change {
     /// Empty when nothing is held under the id.
     path: PathBuf,
     status: Changed,
+    /// Also what is left to look at once it is restored or purged.
     error: Option<String>,
 }
 
@@ -196,11 +197,11 @@ fn change(hold: &Hold, id: &str, purge: bool) -> Change {
     let result = if purge {
         hold.purge(&item, &OpenFiles::snapshot())
             .map(|purged| match purged {
-                Purged::Gone => (Changed::Purged, None),
+                Purged::Gone(left) => (Changed::Purged, left),
                 Purged::Partial(why) => (Changed::Partial, Some(why)),
             })
     } else {
-        hold.restore(&item).map(|()| (Changed::Restored, None))
+        hold.restore(&item).map(|left| (Changed::Restored, left))
     };
     (change.status, change.error) =
         result.unwrap_or_else(|e| (Changed::Failed, Some(format!("{e:#}"))));

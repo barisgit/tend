@@ -1,6 +1,7 @@
 //! Moving into the hold, restoring and purging.
 
 use std::fs::{self, File};
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
@@ -407,4 +408,129 @@ fn everything_else_passes_the_hold_over() {
     assert_eq!(clean["data"]["findings"], json!([]), "{clean:#}");
     let object = folder(&sandbox, &id).join("object");
     assert!(object.join("target/debug/app").exists());
+}
+
+#[test]
+fn a_purge_never_deletes_what_took_the_items_place() {
+    let sandbox = sandbox();
+    let id = hold(&sandbox, &films(&sandbox));
+    let folder = folder(&sandbox, &id);
+    write(&folder.join("purging"), "");
+    fs::rename(folder.join("object"), sandbox.path("home/moved")).unwrap();
+    write(&folder.join("object/mine"), "not tend's");
+    let item = listed(&sandbox)["items"][0].clone();
+    assert_eq!(item["status"], "needs_inspection", "{item:#}");
+    let item = purge(&sandbox, &id);
+    assert_eq!(item["status"], "failed", "{item:#}");
+    assert!(error(&item).contains("not what was removed"), "{item:#}");
+    assert!(folder.join("object/mine").exists());
+}
+
+/// Only tend's own files leave with an item; the rest shows until someone has looked at it.
+#[test]
+fn what_tend_did_not_put_beside_an_item_stays() {
+    let sandbox = sandbox();
+    let films = films(&sandbox);
+    for (done, args) in [
+        ("restored", &["--restore"][..]),
+        ("purged", &["--permanent", "--purge"][..]),
+    ] {
+        let id = hold(&sandbox, &films);
+        let folder = folder(&sandbox, &id);
+        let note = folder.join("notes/n");
+        write(&note, "mine");
+        let report = json(&sandbox, &[&["removed"], args, &[&id]].concat());
+        let item = &report["data"]["items"][0];
+        assert_eq!(item["status"], done, "{report:#}");
+        assert!(error(item).contains("notes"), "{report:#}");
+        assert!(note.exists(), "{done}");
+        let item = listed(&sandbox)["items"][0].clone();
+        assert_eq!(item["status"], "needs_inspection", "{item:#}");
+        assert!(item["facts"].to_string().contains("notes"), "{item:#}");
+        fs::remove_dir_all(folder.join("notes")).unwrap();
+        assert_eq!(purge(&sandbox, &id)["status"], "purged");
+        assert_eq!(listed(&sandbox)["items"], json!([]));
+    }
+}
+
+#[test]
+fn a_receipt_with_a_path_that_is_not_plain_restores_nothing() {
+    let sandbox = sandbox();
+    let id = hold(&sandbox, &films(&sandbox));
+    let folder = folder(&sandbox, &id);
+    let receipt = folder.join("receipt.json");
+    let plain: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    let home = sandbox.path("home");
+    for path in [
+        "elsewhere".to_owned(),
+        format!("{}/code/../elsewhere", text(&home)),
+        format!("{}//elsewhere", text(&home)),
+        format!("{}/./elsewhere", text(&home)),
+        format!("{}/elsewhere/", text(&home)),
+        "/".to_owned(),
+    ] {
+        let mut changed = plain.clone();
+        changed["path"] = json!(path);
+        write(&receipt, &changed.to_string());
+        let item = listed(&sandbox)["items"][0].clone();
+        assert_eq!(item["status"], "needs_inspection", "{path}: {item:#}");
+        let mut command = sandbox.command(&["removed", "--restore", &id]);
+        let output = command.current_dir(&home).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        assert!(!home.join("elsewhere").exists(), "{path}");
+        assert!(folder.join("object/a.mov").exists(), "{path}");
+    }
+}
+
+/// A process that opened something between the check and the move gets it back at once, also when
+/// it knows the file by another name.
+#[test]
+fn what_is_opened_during_the_removal_goes_back() {
+    let sandbox = sandbox();
+    let films = films(&sandbox);
+    let other = sandbox.path("home/other.mov");
+    fs::hard_link(films.join("more/b.mov"), &other).unwrap();
+    let node = fs::metadata(&other).unwrap();
+    let checked = check(&sandbox, &films);
+    let held = sandbox.path("state/tend/removed");
+    for open in [
+        "f3\\nn%s/a.mov\\n' \"$o\"".to_owned(),
+        format!(
+            "f3\\nD{:#x}\\ni{}\\nn{}\\n'",
+            node.dev(),
+            node.ino(),
+            other.display()
+        ),
+    ] {
+        let script = format!(
+            "printf 'p1\\nfcwd\\nn/\\n'\n\
+             for o in '{}'/*/object; do [ -e \"$o\" ] && printf '{open}; done\n\
+             exit 0",
+            held.display()
+        );
+        sandbox.fake_tool("lsof", &script);
+        let item = act(&sandbox, &films, &checked);
+        assert_eq!(item["status"], "refused", "{item:#}");
+        assert!(error(&item).contains("is in use"), "{item:#}");
+        assert!(films.join("a.mov").exists());
+        assert_eq!(listed(&sandbox)["items"], json!([]));
+    }
+}
+
+/// The other name shows as open; the bytes are the same.
+#[test]
+fn a_file_open_under_another_name_is_not_purged() {
+    let sandbox = sandbox();
+    let films = films(&sandbox);
+    let id = hold(&sandbox, &films);
+    let object = folder(&sandbox, &id).join("object");
+    let other = sandbox.path("home/other.mov");
+    fs::hard_link(object.join("more/b.mov"), &other).unwrap();
+    {
+        let _open = File::open(&other).unwrap();
+        let item = purge(&sandbox, &id);
+        assert_eq!(item["status"], "failed", "{item:#}");
+        assert!(error(&item).contains("b.mov is open"), "{item:#}");
+    }
+    assert_eq!(purge(&sandbox, &id)["status"], "purged");
 }

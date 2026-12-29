@@ -261,3 +261,106 @@ fn what_git_cannot_tell_is_said() {
         "{broken:#}"
     );
 }
+
+/// Another worktree needs the repository whatever else git can still tell about it.
+#[test]
+fn a_damaged_repository_still_says_which_worktrees_need_it() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    let linked = sandbox.path("home/code/linked");
+    git(
+        &app,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let index = app.join(".git/index");
+    let intact = fs::read(&index).unwrap();
+    write(&index, "not an index");
+    let corrupt = check(&sandbox, &app);
+    assert_eq!(codes(&corrupt, "refuse"), ["worktrees"], "{corrupt:#}");
+    assert!(
+        codes(&corrupt, "warn").contains(&"check-incomplete"),
+        "{corrupt:#}"
+    );
+
+    // Where the other worktree lies cannot be told.
+    fs::write(&index, intact).unwrap();
+    let registration = app.join(".git/worktrees/linked/gitdir");
+    let mode = |mode| {
+        fs::set_permissions(
+            &registration,
+            std::os::unix::fs::PermissionsExt::from_mode(mode),
+        )
+        .unwrap();
+    };
+    mode(0o000);
+    let unreadable = check(&sandbox, &app);
+    assert_eq!(
+        codes(&unreadable, "refuse"),
+        ["worktrees"],
+        "{unreadable:#}"
+    );
+    mode(0o644);
+    write(&registration, "\n");
+    let empty = check(&sandbox, &app);
+    assert_eq!(codes(&empty, "refuse"), ["worktrees"], "{empty:#}");
+}
+
+/// `git submodule deinit` empties the folder and keeps the repository, with all work in it.
+#[test]
+fn the_repository_of_a_deinitialized_submodule_is_looked_at() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    let origin = |name: &str| {
+        let lib = sandbox.path(name);
+        write(&lib.join("l.c"), "l\n");
+        git(&lib, &["init", "-q"]);
+        git(&lib, &["add", "-A"]);
+        git(&lib, &["commit", "-qm", name]);
+        lib
+    };
+    let add = |dir: &Path, name: &str| {
+        let lib = origin(name);
+        let allow = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+        ];
+        git(dir, &[&allow[..], &[lib.to_str().unwrap(), name]].concat());
+        git(dir, &["commit", "-qm", "submodule"]);
+    };
+    add(&app, "outer");
+    add(&app.join("outer"), "inner");
+    let inner = app.join("outer/inner");
+    git(
+        &inner,
+        &["commit", "-q", "--allow-empty", "-m", "only here"],
+    );
+    write(&inner.join("l.c"), "stashed\n");
+    git(&inner, &["stash", "push", "-qm", "kept"]);
+    git(&app, &["add", "outer"]);
+    git(&app, &["commit", "-qm", "bump"]);
+    git(&app, &["push", "-q", "origin", "main"]);
+
+    let told_once = || {
+        let checked = check(&sandbox, &app);
+        let facts = checked["facts"].to_string();
+        assert_eq!(facts.matches(" only here").count(), 1, "{checked:#}");
+        assert_eq!(facts.matches("On main: kept").count(), 1, "{checked:#}");
+        assert!(!facts.contains("check-incomplete"), "{checked:#}");
+    };
+    told_once();
+    // Its repository still names the folder as its work tree.
+    fs::rename(app.join("outer"), sandbox.path("home/away")).unwrap();
+    told_once();
+    fs::rename(sandbox.path("home/away"), app.join("outer")).unwrap();
+    git(&app, &["submodule", "deinit", "-q", "-f", "outer"]);
+    told_once();
+}

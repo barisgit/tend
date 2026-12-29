@@ -1,7 +1,9 @@
 //! Engine guards, independent of any rule: rules cannot add, skip or weaken
 //! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::fs::Metadata;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
@@ -176,13 +178,15 @@ pub struct OpenFiles {
     /// Names, with control characters as [`caret`] writes them.
     files: Vec<PathBuf>,
     cwds: Vec<PathBuf>,
+    /// Device and inode of each, for a file opened under another name.
+    nodes: HashSet<(u64, u64)>,
 }
 
 impl OpenFiles {
     /// Runs `lsof`; `Err` means every candidate counts as busy.
     pub fn snapshot() -> Result<Self, String> {
         let output = Command::new("lsof")
-            .args(["-nP", "-w", "-F", "fn"])
+            .args(["-nP", "-w", "-F", "fnDi"])
             .output()
             .map_err(|e| format!("cannot run lsof: {e}"))?;
         if !output.status.success() || output.stdout.is_empty() {
@@ -194,11 +198,22 @@ impl OpenFiles {
         let mut open = Self {
             files: Vec::new(),
             cwds: Vec::new(),
+            nodes: HashSet::new(),
         };
-        let mut cwd = false;
+        let (mut cwd, mut dev) = (false, None);
         for line in output.stdout.split(|&b| b == b'\n') {
             match line.split_first() {
-                Some((b'f', fd)) => cwd = fd == b"cwd",
+                Some((b'f', fd)) => (cwd, dev) = (fd == b"cwd", None),
+                Some((b'D', number)) => {
+                    let hex = std::str::from_utf8(number).ok();
+                    let hex = hex.and_then(|text| text.strip_prefix("0x"));
+                    dev = hex.and_then(|text| u64::from_str_radix(text, 16).ok());
+                }
+                Some((b'i', number)) => {
+                    let ino = std::str::from_utf8(number).ok();
+                    open.nodes
+                        .extend(dev.zip(ino.and_then(|text| text.parse().ok())));
+                }
                 Some((b'n', name)) if name.first() == Some(&b'/') => {
                     let path = caret(&unescape(name));
                     if cwd {
@@ -221,6 +236,18 @@ impl OpenFiles {
             .chain(&self.cwds)
             .find(|f| f.starts_with(&path))
             .map(PathBuf::as_path)
+    }
+
+    /// Whether a process has the file or directory `meta` describes open, under any name.
+    pub fn has(&self, meta: &Metadata) -> bool {
+        self.nodes.contains(&(meta.dev(), meta.ino()))
+    }
+
+    /// Whether one of `inodes` on `dev` is open, under any name.
+    pub fn has_any(&self, dev: u64, inodes: &HashSet<u64>) -> bool {
+        self.nodes
+            .iter()
+            .any(|(d, inode)| *d == dev && inodes.contains(inode))
     }
 
     /// G3: a file open at or under the candidate, or a process working in its project.

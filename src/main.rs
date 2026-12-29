@@ -4,6 +4,7 @@
 
 mod archive;
 mod backup;
+mod browse;
 mod clean;
 mod cli;
 mod config;

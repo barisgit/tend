@@ -3,7 +3,7 @@
 tend is a macOS and Linux server tool for restic backups, cleanup of rebuildable clutter, and scheduled repository upkeep.
 
 Foreground and scheduled backups, repository upkeep (forget, prune,
-rotating check, restore drill), alerts, status, removal by hand and cleanup work: rules in `mode = "delete"` remove their
+rotating check, restore drill), alerts, status, browsing, removal by hand and cleanup work: rules in `mode = "delete"` remove their
 would-delete findings and due delete-mode commands prune tools' own stores, by hand or hourly
 from the daemon. Design and its reasons:
 [docs/architecture.md](docs/architecture.md).
@@ -15,6 +15,7 @@ from the daemon. Design and its reasons:
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
 | `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, next run and failures; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend usage [--measure]` | Where the disk space goes: the biggest directories and what grew within the last week, from the daemon's last measurement or, with `--measure`, a new one ([below](#where-the-disk-space-goes)). Exit 1 when `usage(...)` is not declared or measuring failed, 75 when another measurement runs |
+| `tend browse [DIR] [--recorded]` | One level of a directory (default: home) with sizes, growth and what cannot be removed. Directories missing from the last measurement are measured now; `--recorded` shows only the measurement, at once |
 | `tend remove PATH... --dry-run` | What removing each path would mean, and a token for it; with `--token TOKEN...` it moves them into tend's hold ([below](#remove-files-by-hand)). Exit 1 when a path was not removed, 75 when a cleanup runs |
 | `tend removed [--restore ID...] [--purge ID... --permanent]` | What the hold keeps; puts it back, or deletes it for good |
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
@@ -212,6 +213,7 @@ lose, then moves the path into a hold from which it can come back. Nothing is de
 is freed**, until you purge it.
 
 ```sh
+tend browse ~/code                                    # what is big here
 tend remove ~/code/old --dry-run                      # facts and a token; changes nothing
 tend remove ~/code/old --accept --token TOKEN         # into the hold
 tend removed                                          # what is held, with ids

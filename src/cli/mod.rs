@@ -8,6 +8,7 @@
 mod agent;
 mod archive;
 mod backup;
+mod browse;
 mod check;
 mod check_config;
 mod clean;
@@ -172,6 +173,25 @@ enum Command {
         /// Measure now instead of using the last measurement; can take minutes.
         #[arg(long)]
         measure: bool,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List one level of a directory with sizes: what is in it, what grew, what cannot go.
+    ///
+    /// Sizes come from the last usage measurement; what that does not hold is measured now. Links
+    /// are not followed, and folders macOS guards with a privacy prompt are not opened.
+    #[command(
+        after_help = "Examples:\n  tend browse\n  tend browse ~/code\n  tend browse ~/code --recorded --json\n\n\
+                      Exit: 0 listed, 1 the directory cannot be listed."
+    )]
+    Browse {
+        /// Directory to list; your home folder when omitted.
+        dir: Option<PathBuf>,
+        /// Answer at once with what the last usage measurement holds, without files and small
+        /// directories.
+        #[arg(long)]
+        recorded: bool,
         /// Print the JSON envelope instead of text.
         #[arg(long)]
         json: bool,
@@ -362,6 +382,13 @@ pub fn run(cli: Cli) -> ExitCode {
             status::run(&c, &locations, &state, lists, json)
         }),
         Command::Usage { measure, json } => usage::run(&locations, &state, measure, json),
+        Command::Browse {
+            dir,
+            recorded,
+            json,
+        } => with_config(&locations, "browse", json, |c| {
+            browse::run(c, &locations, &state, dir.as_deref(), recorded, json)
+        }),
         Command::Remove(args) => with_config(&locations, "remove", args.json, |c| {
             remove::remove(c, &locations, &state, &args)
         }),

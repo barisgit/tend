@@ -1,5 +1,6 @@
-//! `tend remove` and `tend removed` on real files, repositories and backups.
+//! `tend browse`, `tend remove` and `tend removed` on real files, repositories and backups.
 
+mod browse;
 mod checks;
 mod git;
 mod held;

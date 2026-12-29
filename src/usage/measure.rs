@@ -193,23 +193,21 @@ impl<'a> Walk<'a> {
                 _ => self.unavailable.push(root.clone()),
             }
         }
-        let mut open: Vec<(PathBuf, Arc<Dir>)> = Vec::new();
+        let mut open: BTreeMap<PathBuf, Arc<Dir>> = BTreeMap::new();
         // In order, so an outer root comes before those inside it.
         for path in paths {
             let Ok(stat) = lstat(&path) else {
                 self.unavailable.push(path);
                 continue;
             };
-            let inside = |(root, dir): &(PathBuf, Arc<Dir>)| {
-                path.starts_with(root) && dir.dev == stat.st_dev
-            };
-            if !open.iter().any(inside) {
+            let outer = |root: &Path| open.get(root).is_some_and(|dir| dir.dev == stat.st_dev);
+            if !path.ancestors().any(outer) {
                 let depth = path.components().count();
                 let name = path.clone().into_os_string();
-                open.push((path, Arc::new(Dir::new(None, name, depth, &stat))));
+                open.insert(path, Arc::new(Dir::new(None, name, depth, &stat)));
             }
         }
-        let roots: Vec<_> = open.into_iter().map(|(_, dir)| dir).collect();
+        let roots: Vec<_> = open.into_values().collect();
         let mut queue = lock(&self.queue);
         queue.open = roots.len();
         queue.unread.clone_from(&roots);

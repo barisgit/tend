@@ -47,6 +47,8 @@ pub enum Code {
     UsageNotConfigured,
     /// A disk usage measurement did not finish.
     UsageFailed,
+    /// `tend browse` cannot list the directory.
+    BrowseFailed,
     /// `tend remove` or `tend removed` could not start.
     RemoveFailed,
 }
@@ -83,6 +85,7 @@ impl Code {
             Self::RestoreFailed => "restore-failed",
             Self::UsageNotConfigured => "usage-not-configured",
             Self::UsageFailed => "usage-failed",
+            Self::BrowseFailed => "browse-failed",
             Self::RemoveFailed => "remove-failed",
         }
     }

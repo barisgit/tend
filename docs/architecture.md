@@ -287,7 +287,8 @@ root may hold it.
 
 ## Removal by hand
 
-`tend remove` moves paths into a hold, `tend removed` restores or purges them. The user may remove any file of his own, so permission is not coverage as in
+`tend browse` shows one level of a directory, `tend remove` moves paths into a hold, `tend removed`
+restores or purges them. The user may remove any file of his own, so permission is not coverage as in
 cleanup: it is an informed yes, and the undo is the safety net.
 
 - The check states facts, never "safe" or "backed up": a record says that a backup was complete, not

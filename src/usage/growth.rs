@@ -61,13 +61,34 @@ pub fn latest<'a>(
     Some((&samples[last], &samples[..last]))
 }
 
-/// Compares the newest sample of the `declared` roots with the oldest one of the week before
-/// it that measured the same directories; `None` without one.
-pub fn compare(samples: &[UsageSample], declared: &[PathBuf]) -> Option<Comparison> {
+/// The newest sample of the `declared` roots and what its growth is measured from: the oldest
+/// one of the week before it that measured the same directories. `None` without one.
+pub fn baseline<'a>(
+    samples: &'a [UsageSample],
+    declared: &[PathBuf],
+) -> Option<(&'a UsageSample, &'a UsageSample)> {
     let (new, earlier) = latest(samples, declared)?;
     let old = earlier
         .iter()
         .find(|old| new.at.duration_since(old.at) <= WINDOW && old.roots == new.roots)?;
+    Some((old, new))
+}
+
+/// How much directory `path` grew from `old` to `new` with all it holds, 0 when it did not. The
+/// least it can be when `old` lacks it, since it then held anything below [`THRESHOLD`]. `None`
+/// when a sample does not say.
+pub fn grew(old: &UsageSample, new: &UsageSample, path: &Path) -> Option<u64> {
+    let now = *new.dirs.get(path)?;
+    if path.ancestors().any(|p| old.unreadable_dirs.contains(p)) {
+        return None;
+    }
+    let before = old.dirs.get(path).copied().unwrap_or(THRESHOLD);
+    Some(now.saturating_sub(before))
+}
+
+/// What grew from the [`baseline`] of the `declared` roots to their newest sample.
+pub fn compare(samples: &[UsageSample], declared: &[PathBuf]) -> Option<Comparison> {
+    let (old, new) = baseline(samples, declared)?;
     let mut growth = Growth::new(old, new);
     for root in &new.roots {
         growth.explain(root, 0);

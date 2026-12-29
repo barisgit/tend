@@ -190,6 +190,7 @@ impl Repo {
                 .filter(|n| !unknown.contains(*n))
                 .map(|n| text(n)),
         );
+        changed.sort_unstable();
         let (one, many) = ("uncommitted change", "uncommitted changes");
         self.found("uncommitted", one, many, "", &changed);
         self.found(

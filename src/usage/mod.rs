@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 #[cfg(test)]
 pub use growth::tests::sample;
 use measure::Measured;
+pub(crate) use private_folders::{PrivateFolders, resolve};
 
 pub use growth::{Comparison, Grown, LISTED, biggest, compare, latest};
 
@@ -72,8 +73,9 @@ pub fn run(
     state.write_usage(&lock, &record)?;
 
     let free = disk::free_bytes(&locations.home);
-    let Some(measured) = measure::measure(&config.usage_roots, &locations.home, stop, progress)
-    else {
+    let hold = locations.removed_dir();
+    let roots = &config.usage_roots;
+    let Some(measured) = measure::measure(roots, &locations.home, &hold, stop, progress) else {
         record.task = before;
         after_attempt(&mut record.task.retry, Timestamp::now(), End::Interrupted);
         state.write_usage(&lock, &record)?;

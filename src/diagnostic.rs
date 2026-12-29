@@ -47,6 +47,8 @@ pub enum Code {
     UsageNotConfigured,
     /// A disk usage measurement did not finish.
     UsageFailed,
+    /// `tend remove` or `tend removed` could not start.
+    RemoveFailed,
 }
 
 impl Code {
@@ -81,6 +83,7 @@ impl Code {
             Self::RestoreFailed => "restore-failed",
             Self::UsageNotConfigured => "usage-not-configured",
             Self::UsageFailed => "usage-failed",
+            Self::RemoveFailed => "remove-failed",
         }
     }
 }

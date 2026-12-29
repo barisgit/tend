@@ -166,6 +166,24 @@ pub fn walk_under(
     walker::walk_under(set, state_dir, dir, progress)
 }
 
+/// [`walk_under`] for `path`, a directory or anything else; `None` when the set does not keep it,
+/// `Err` when that cannot be told.
+pub fn selection(
+    set: &BackupSet,
+    state_dir: &Path,
+    path: &Path,
+    is_dir: bool,
+) -> Result<Option<WalkReport>, String> {
+    if !set.roots.iter().any(|root| path.starts_with(root)) {
+        return Ok(None);
+    }
+    match walker::under(set, state_dir, path, is_dir, &mut || {}) {
+        (report, None) => Ok(Some(report)),
+        (_, Some(walker::Chain::Dropped)) => Ok(None),
+        (_, Some(walker::Chain::Unreadable)) => Err("its folder cannot be read".to_owned()),
+    }
+}
+
 /// [`walk`], also measuring what is backed up: `included_bytes` and `included`.
 pub fn walk_measured(set: &BackupSet, state_dir: &Path) -> WalkReport {
     walker::walk(set, state_dir, true, None, &mut || {})

@@ -45,6 +45,12 @@ impl Locations {
         self.state_dir.join("clean/quarantine")
     }
 
+    /// What `tend remove` moved out of the way ([`crate::remove`]), apart from the quarantine,
+    /// whose recovery deletes. Resolved, as every walk that passes it over names it.
+    pub fn removed_dir(&self) -> PathBuf {
+        canonical(&self.state_dir).join("removed")
+    }
+
     /// Expands a leading `~/` (or a bare `~`) to the home directory.
     pub fn expand(&self, raw: &str) -> PathBuf {
         if raw == "~" {
@@ -67,16 +73,31 @@ impl Locations {
             let home = Path::new("~").components().chain(inside.components());
             return home.collect::<PathBuf>().display().to_string();
         }
-        let linked = path.strip_prefix("/private").ok().filter(|rest| {
-            cfg!(target_os = "macos")
-                && ["etc", "tmp", "var"]
-                    .iter()
-                    .any(|dir| rest.starts_with(dir))
-        });
+        let linked = path
+            .strip_prefix("/private")
+            .ok()
+            .filter(|rest| MACOS_LINKED.iter().any(|dir| rest.starts_with(dir)));
         linked.map_or_else(
             || path.display().to_string(),
             |rest| Path::new("/").join(rest).display().to_string(),
         )
+    }
+}
+
+/// What macOS keeps in `/private` and links to from `/`; nothing elsewhere.
+const MACOS_LINKED: &[&str] = if cfg!(target_os = "macos") {
+    &["etc", "tmp", "var"]
+} else {
+    &[]
+};
+
+/// The real spelling of a path [`Locations::display`] shortened: `/var/x` is `/private/var/x`.
+pub fn undisplay(path: &Path) -> PathBuf {
+    match path.strip_prefix("/") {
+        Ok(rest) if MACOS_LINKED.iter().any(|dir| rest.starts_with(dir)) => {
+            Path::new("/private").join(rest)
+        }
+        _ => path.to_path_buf(),
     }
 }
 

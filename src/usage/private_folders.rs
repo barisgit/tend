@@ -72,6 +72,17 @@ impl PrivateFolders {
                 || path.ancestors().any(is_library))
     }
 
+    /// A private folder that exists inside `path`, free of symlinks. Media libraries are only
+    /// found by walking.
+    pub fn inside(&self, path: &Path) -> Option<&Path> {
+        let path = from_top(path);
+        let found = self
+            .folders
+            .iter()
+            .find(|folder| within(folder, &path) && folder.symlink_metadata().is_ok());
+        found.filter(|_| self.macos).map(PathBuf::as_path)
+    }
+
     /// Whether `path` is the second way to what a walk from `/` finds at `/Users` and others.
     pub fn repeat(&self, path: &Path) -> bool {
         self.macos && path == Path::new(DATA_VOLUME)

@@ -45,17 +45,18 @@ pub struct Measure {
     pub unreadable: u64,
 }
 
-/// Candidates under `roots`, measured. A missing root has none.
-pub fn scan(roots: &[PathBuf], scan: &Scan, lockfiles: &Lockfiles) -> Vec<Candidate> {
+/// Candidates under `roots`, measured. A missing root has none. What the user removed by hand
+/// (`hold`) is not looked into: only he decides about it.
+pub fn scan(roots: &[PathBuf], scan: &Scan, hold: &Path, lockfiles: &Lockfiles) -> Vec<Candidate> {
     let mut found = match scan {
-        Scan::Artifacts(table) => artifacts(roots, table),
+        Scan::Artifacts(table) => artifacts(roots, table, hold),
         Scan::Children => roots.iter().flat_map(|dir| children(dir)).collect(),
     };
     found.sort_by(|a, b| a.0.cmp(&b.0));
     measure_all(&found, lockfiles)
 }
 
-fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact]) -> Vec<Found<'t>> {
+fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact], hold: &Path) -> Vec<Found<'t>> {
     let mut found = Vec::new();
     for root in roots {
         let Ok(meta) = fs::symlink_metadata(root) else {
@@ -63,6 +64,9 @@ fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact]) -> Vec<Found<'t>> {
         };
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
+            if dir == hold {
+                continue;
+            }
             visit(&dir, meta.dev(), table, &mut stack, &mut found);
         }
     }
@@ -131,14 +135,8 @@ fn row<'t>(table: &'t [Artifact], dir: &str, has: impl Fn(&str) -> bool) -> Opti
 /// row's markers. The same match as [`scan`], for one known path of the archive, which accepts
 /// a signature as proof but not a lockfile.
 pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
-    if !path.symlink_metadata().ok()?.is_dir() {
-        return None;
-    }
+    let row = row_at(path, table)?;
     let project = path.parent()?;
-    let name = path.file_name()?.to_str()?;
-    let row = row(table, name, |marker| {
-        project.join(marker).symlink_metadata().is_ok()
-    })?;
     Some(Candidate {
         signature: signature(path, &row.signatures),
         lockfile: None,
@@ -146,6 +144,22 @@ pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
         path: path.to_owned(),
         project: project.to_owned(),
         artifact: row.name.clone(),
+    })
+}
+
+/// The row naming the real directory `path` and its signature inside, found without measuring.
+pub fn signed(path: &Path, table: &[Artifact]) -> Option<(String, String)> {
+    let row = row_at(path, table)?;
+    Some((row.name.clone(), signature(path, &row.signatures)?))
+}
+
+fn row_at<'t>(path: &Path, table: &'t [Artifact]) -> Option<&'t Artifact> {
+    if !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let project = path.parent()?;
+    row(table, path.file_name()?.to_str()?, |marker| {
+        project.join(marker).symlink_metadata().is_ok()
     })
 }
 

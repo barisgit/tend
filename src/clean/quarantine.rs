@@ -16,9 +16,8 @@
 mod removal;
 mod rename;
 
-use removal::remove_tree;
-
-pub(crate) use rename::{into_quarantine as hold, restore as publish};
+pub(crate) use removal::remove_tree;
+pub(crate) use rename::{into_quarantine as hold, restore as publish, restore_to};
 
 /// Archive holds are never retried by artifact recovery: a new verification is required.
 pub(crate) fn remove_verified(path: &Path) -> anyhow::Result<()> {

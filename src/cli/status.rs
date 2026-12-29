@@ -11,6 +11,7 @@ use serde::Serialize;
 use super::output::{self, BAD, GOOD, HEADING, Table, WARN, paint};
 use crate::config::Config;
 use crate::locations::Locations;
+use crate::remove;
 use crate::restic::{CHECK_BUCKETS, Outcome};
 use crate::schedule::{self, Alert, DestinationRecords, Hold};
 use crate::state::{
@@ -37,8 +38,16 @@ struct Status {
     sets: Vec<SetStatus>,
     /// The last real cleanup pass.
     cleanup: Option<CleanRecord>,
+    /// What `tend remove` holds, still taking its space; `None` when that cannot be read.
+    removed: Option<Removed>,
     /// Conditions that need the user, as the daemon alerts them.
     needs_you: Vec<Alert>,
+}
+
+#[derive(Serialize)]
+struct Removed {
+    items: usize,
+    bytes: u64,
 }
 
 #[derive(Serialize)]
@@ -103,6 +112,7 @@ pub fn run(
         destinations: Vec::new(),
         sets: Vec::new(),
         cleanup: cleanup.clone(),
+        removed: removed(locations),
         needs_you: [
             schedule::alerts(&records, now),
             schedule::cleanup_alerts(cleanup.as_ref(), cause.as_deref()),
@@ -149,6 +159,7 @@ pub fn run(
         print_pairs(&status, now);
         print_destinations(&status, now);
         print_cleanup(status.cleanup.as_ref(), now);
+        print_removed(status.removed.as_ref());
         if !status.needs_you.is_empty() {
             println!("\n{}", paint(HEADING, "needs you:"));
             for alert in &status.needs_you {
@@ -163,6 +174,26 @@ pub fn run(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn removed(locations: &Locations) -> Option<Removed> {
+    let items = remove::Hold::new(locations.removed_dir()).items().ok()?;
+    Some(Removed {
+        bytes: items.iter().filter_map(|item| item.bytes_left).sum(),
+        items: items.len(),
+    })
+}
+
+fn print_removed(removed: Option<&Removed>) {
+    match removed {
+        None => println!("removed by hand: {}", paint(BAD, "cannot be read")),
+        Some(held) if held.items > 0 => println!(
+            "removed by hand: {} item(s) held, still taking {}; see tend removed",
+            held.items,
+            output::bytes(held.bytes)
+        ),
+        Some(_) => {}
+    }
 }
 
 fn print_daemon(daemon: &DaemonStatus, now: Timestamp) {

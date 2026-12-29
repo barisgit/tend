@@ -11,9 +11,9 @@ use std::path::Path;
 const ERRORS_KEPT: usize = 10;
 
 #[derive(Default)]
-pub(super) struct Removal {
-    pub(super) freed: u64,
-    pub(super) errors: Vec<String>,
+pub(crate) struct Removal {
+    pub(crate) freed: u64,
+    pub(crate) errors: Vec<String>,
     more: usize,
 }
 
@@ -32,7 +32,7 @@ impl Removal {
 /// relative to it (`unlinkat`), so a directory swapped for a symlink mid-removal is refused
 /// instead of followed. A vanished entry is fine; every other error is recorded with its path
 /// and the rest is still removed.
-pub(super) fn remove_tree(path: &Path) -> Removal {
+pub(crate) fn remove_tree(path: &Path) -> Removal {
     let mut removal = Removal::default();
     remove_at(CWD, path.as_os_str(), path, None, &mut removal);
     if removal.more > 0 {

@@ -20,7 +20,7 @@ use crate::locations::Locations;
 use crate::state::StateDir;
 use crate::walk;
 
-pub use marker::restore;
+pub use marker::{is_marker, restore};
 pub use selection::Item;
 use selection::{Judge, Selection};
 

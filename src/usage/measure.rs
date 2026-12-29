@@ -62,15 +62,16 @@ pub struct Measured {
     pub skipped: Vec<PathBuf>,
 }
 
-/// Measures `roots`; `None` when `stop` was set before the end.
+/// Measures `roots`, passing over `hold`; `None` when `stop` was set before the end.
 pub fn measure(
     roots: &[PathBuf],
     home: &Path,
+    hold: &Path,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Option<Measured> {
     let home = resolve(home).unwrap_or_else(|_| home.to_path_buf());
-    let mut walk = Walk::new(&home, stop);
+    let mut walk = Walk::new(&home, hold, stop);
     let roots = walk.open_roots(roots);
     let threads = thread::available_parallelism().map_or(1, |n| n.get().min(THREADS));
     thread::scope(|scope| {
@@ -146,6 +147,8 @@ type Links = HashMap<(Dev, u64), (u64, Arc<Dir>)>;
 
 struct Walk<'a> {
     private: PrivateFolders,
+    /// What the user removed is not where space goes: moving it there must not look like growth.
+    hold: &'a Path,
     stop: &'a AtomicBool,
     queue: Mutex<Queue>,
     changed: Condvar,
@@ -159,8 +162,9 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(home: &Path, stop: &'a AtomicBool) -> Self {
+    fn new(home: &Path, hold: &'a Path, stop: &'a AtomicBool) -> Self {
         Self {
+            hold,
             private: PrivateFolders::new(home, cfg!(target_os = "macos")),
             stop,
             queue: Mutex::default(),
@@ -349,7 +353,7 @@ impl<'a> Walk<'a> {
         if private {
             self.skip(path);
         }
-        private || self.private.repeat(path)
+        private || self.private.repeat(path) || path == self.hold
     }
 
     fn skip(&self, path: &Path) {

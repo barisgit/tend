@@ -383,6 +383,14 @@ fn fresh(checkout: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the regular file at `path` is a marker: all that leads to an archived project. One that
+/// cannot be read may be.
+pub fn is_marker(path: &Path, meta: &fs::Metadata) -> bool {
+    path.extension().is_some_and(|s| s == "tend")
+        && meta.len() <= MAX_BYTES
+        && fs::read(path).map_or(true, |text| serde_json::from_slice::<Marker>(&text).is_ok())
+}
+
 /// Restore from the first intact copy. A failed trial never touches the final path.
 pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
     let _lock = session.state.lock_clean()?;

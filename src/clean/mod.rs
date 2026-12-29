@@ -37,7 +37,7 @@ pub use evaluate::{serve as serve_rule, serve_due};
 pub(crate) use guards::{OpenFiles, Protected, tracked_files};
 use install::Lockfiles;
 pub use quarantine::{Action, ActionResult};
-pub(crate) use quarantine::{hold, publish, remove_verified};
+pub(crate) use quarantine::{hold, publish, remove_tree, remove_verified, restore_to};
 use scan::Candidate;
 
 /// The engine's verdict on one finding, as if its rule were in delete mode.
@@ -187,8 +187,9 @@ fn plan_rules(
     let open = OpenFiles::snapshot();
     let open = open.as_ref().map_err(String::as_str);
     let lockfiles = Lockfiles::default();
+    let hold = locations.removed_dir();
     for rule in rules {
-        let candidates = scan::scan(&rule.roots, &rule.scan, &lockfiles);
+        let candidates = scan::scan(&rule.roots, &rule.scan, &hold, &lockfiles);
         match select(rule, candidates, locations, ctx, now) {
             Ok(selected) => plan
                 .findings
@@ -253,6 +254,13 @@ pub(crate) fn regenerable(
         )),
         Verdict::SuggestCovered => Err(format!("{} is backed up", candidate.artifact)),
     }
+}
+
+/// The row of `table` that directory `path` is build output of, with the signature its tool wrote
+/// inside, when git tracks nothing there. Says what it is, not that cleanup would remove it
+/// ([`regenerable`]): it may be fresh, in use or hold a repository.
+pub(crate) fn build_output(path: &Path, table: &[Artifact]) -> Option<(String, String)> {
+    scan::signed(path, table).filter(|_| tracked_files(path).is_ok())
 }
 
 fn verdict(

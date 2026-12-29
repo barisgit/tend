@@ -142,8 +142,8 @@ the primary concern. The README lists what works today.
 ### State
 
 Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, drill/, sets/<set>.json,
-sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, `usage.json`, `usage.lock`, and `clean/` (quarantine
-and ledger). `usage.json` holds the measurement task and its samples; a damaged one counts as none. One lock per destination, so its upkeep never overlaps its backup and destinations
+sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, `usage.json`, `usage.lock`, `clean/` (quarantine
+and ledger), and `removed/<id>/` (what the user removed: `receipt.json`, `object`, and `purging` once its deletion began). `usage.json` holds the measurement task and its samples; a damaged one counts as none. One lock per destination, so its upkeep never overlaps its backup and destinations
 never wait on each other. `<set>.selection` is the baseline and the full lists of lost paths; the
 pair's `<set>.json` carries counts and examples, since every pass and `status --json` read it. `drill/` is the drill's scratch restore, removed after each drill and
 by the next one when a drill was killed; every walk excludes the state directory and no backup
@@ -284,6 +284,45 @@ root may hold it.
   started it has that name as its executable's basename or any argument's, so a script run by an
   interpreter or launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching
   more than needed only delays the command.
+
+## Removal by hand
+
+`tend remove` moves paths into a hold, `tend removed` restores or purges them. The user may remove any file of his own, so permission is not coverage as in
+cleanup: it is an informed yes, and the undo is the safety net.
+
+- The check states facts, never "safe" or "backed up": a record says that a backup was complete, not
+  that a snapshot holds these bytes. What cannot be undone or known is refused: what tend and its
+  backups need, mounts, open files, other users' files, folders macOS guards, anything unreadable
+  inside. What may exist nowhere else is a warning to accept, and so is a check that could not finish.
+- Two commands with a token between them, not one with a prompt: a window or script shows the facts,
+  and the removal must act on what was shown. The token names the object (device, inode, birth time)
+  and counts its warnings; a replaced object, a new warning or a higher count stops that item. It is
+  no secret: consent is `--accept`.
+- Protected paths are compared by device and inode. macOS shows `/Users` twice, and a
+  case-insensitive filesystem has many spellings of one name.
+- `changed` compares with when the last *complete* backup began, per destination of the set, since a
+  file written while it ran may have been missed. A moved file keeps its times, so a directory whose
+  status time is newer than its modification time dates everything in it. Two moves escape: a file
+  moved in before that backup but skipped by it, and a move followed by another change in the same
+  directory.
+- Signed build output is `clear` whatever the backup says, by the same signatures as cleanup.
+- Git runs in repositories that may come from anywhere, so it must run nothing they name: filter
+  programs are overridden, hooks and `fsmonitor` are off, commits are listed by `rev-list`, which heeds no
+  configuration, and the index is not refreshed. The archive's isolated view is not used because it
+  refuses worktrees and submodules. A file only its filter could compare is a check that could not finish.
+- The hold is not cleanup's quarantine: recovery there deletes what a pass left behind. Nothing but
+  the user's restore or purge touches `removed/`; the cleanup scan and the usage walk pass over it, or
+  a removal would show as growth. It lies on the state volume, because only a rename is atomic, so
+  paths on other volumes are refused.
+- The receipt is on disk before the move and keeps the accepted facts. It omits the device number,
+  which may change at reboot. An item that does not match its receipt is `needs_inspection` and
+  neither restored nor purged.
+- A restore replaces nothing, creates no directory and follows no link. When the original folder is
+  held too, the error names that item. It needs no config, so a broken one never blocks an undo.
+- A purge records its intent first. An interrupted one shows as `partial` and goes on only when the
+  user purges again: resuming by itself would delete without anyone asking. Holding frees nothing,
+  so `tend status` says how much is held.
+- Removing, restoring and purging take the cleanup lock, waiting 5 s before they answer `busy`.
 
 ## Disk usage
 

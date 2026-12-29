@@ -1,12 +1,27 @@
 //! Atomic moves to and from quarantine. Never clobber a replacement.
 
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, renameat_with};
+use std::ffi::OsStr;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
 /// Renames `from` into the quarantine at `to`, refusing when any component of `from`'s parent
 /// is a symlink (including intermediate components): the path the checks judged is the one that moves.
 pub(crate) fn into_quarantine(from: &Path, to: &Path) -> std::io::Result<()> {
-    let (Some(parent), Some(name)) = (from.parent(), from.file_name()) else {
+    let (parent, name) = pinned(from)?;
+    renameat_with(&parent, name, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
+}
+
+/// The way back of [`into_quarantine`]: `to`'s parent is reached through no symlink, and nothing
+/// at `to` is replaced.
+pub(crate) fn restore_to(from: &Path, to: &Path) -> std::io::Result<()> {
+    let (parent, name) = pinned(to)?;
+    renameat_with(CWD, from, &parent, name, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
+}
+
+/// `path`'s parent, opened through no symlink in any component, and its name in there.
+fn pinned(path: &Path) -> std::io::Result<(OwnedFd, &OsStr)> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(std::io::Error::other("no parent directory"));
     };
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
@@ -21,7 +36,7 @@ pub(crate) fn into_quarantine(from: &Path, to: &Path) -> std::io::Result<()> {
         Mode::empty(),
         rustix::fs::ResolveFlags::NO_SYMLINKS,
     )?;
-    renameat_with(&parent, name, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
+    Ok((parent, name))
 }
 
 /// Renames without replacing anything at `to`.

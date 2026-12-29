@@ -1,0 +1,263 @@
+//! Git work that would go with a folder.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::{act, back_up, check, codes, contents, fact, sandbox};
+use crate::fixture::{Sandbox, git, write};
+
+/// A backed-up repository with one commit, pushed to a remote outside the backup set.
+fn repository(sandbox: &Sandbox) -> PathBuf {
+    let app = sandbox.path("home/code/app");
+    write(&app.join("a.txt"), "a\n");
+    write(&app.join("b.txt"), "b\n");
+    let remote = sandbox.path("remote.git");
+    fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&app, &["init", "-q"]);
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-qm", "first"]);
+    git(&app, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&app, &["push", "-q", "origin", "main"]);
+    git(&app, &["fetch", "-q"]);
+    app
+}
+
+/// The check after a backup, so only git's warnings are left.
+fn checked(sandbox: &Sandbox, path: &Path) -> Value {
+    back_up(sandbox);
+    check(sandbox, path)
+}
+
+#[test]
+fn work_that_is_nowhere_else_is_counted_and_named() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    let pushed = checked(&sandbox, &app);
+    assert_eq!(pushed["verdict"], "clear", "{pushed:#}");
+
+    write(&app.join("a.txt"), "stashed\n");
+    git(&app, &["stash", "-q"]);
+    write(&app.join("a.txt"), "stashed again\n");
+    git(&app, &["stash", "-q"]);
+    // On a branch that is not checked out, and on none.
+    git(&app, &["checkout", "-qb", "idea"]);
+    for n in 0..6 {
+        git(
+            &app,
+            &["commit", "-q", "--allow-empty", "-m", &format!("idea {n}")],
+        );
+    }
+    git(&app, &["checkout", "-q", "--detach", "main"]);
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "loose"]);
+    write(&app.join("a.txt"), "changed\n");
+    fs::remove_file(app.join("b.txt")).unwrap();
+    write(&app.join("new/n.txt"), "n");
+    let check = checked(&sandbox, &app);
+    assert_eq!(check["verdict"], "confirm");
+    let expected = ["uncommitted", "untracked", "unpushed", "stashed"];
+    assert_eq!(codes(&check, "warn"), expected, "{check:#}");
+    assert_eq!(
+        fact(&check, "uncommitted"),
+        "~/code/app has 2 uncommitted changes: a.txt, b.txt"
+    );
+    assert_eq!(
+        fact(&check, "untracked"),
+        "~/code/app has 1 untracked file: new/n.txt"
+    );
+    assert_eq!(fact(&check, "stashed").matches("WIP on main").count(), 2);
+    let unpushed = fact(&check, "unpushed");
+    assert!(
+        unpushed.contains("has 7 commits on no remote branch"),
+        "{unpushed}"
+    );
+    assert!(
+        unpushed.contains("loose") && unpushed.ends_with(", ..."),
+        "{unpushed}"
+    );
+
+    // Below the work tree only its own files go; the commits stay.
+    let new = super::check(&sandbox, &app.join("new"));
+    assert_eq!(codes(&new, "warn"), ["untracked"], "{new:#}");
+    let kept = super::check(&sandbox, &app.join(".git"));
+    let expected = ["inside-git", "unpushed", "stashed"];
+    assert_eq!(codes(&kept, "warn"), expected, "{kept:#}");
+}
+
+/// Repositories deeper down, bare ones and ones without any commit are looked at too.
+#[test]
+fn every_repository_inside_is_looked_at() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    let all = sandbox.path("home/code/all");
+    fs::create_dir(&all).unwrap();
+    fs::rename(&app, all.join("app")).unwrap();
+    let nested = all.join("app/vendor/lib");
+    write(&nested.join("l.c"), "l");
+    git(&nested, &["init", "-q"]);
+    let bare = all.join("bare.git");
+    fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    git(
+        &all.join("app"),
+        &["push", "-q", bare.to_str().unwrap(), "main"],
+    );
+    let check = checked(&sandbox, &all);
+    assert_eq!(codes(&check, "warn").len(), 2, "{check:#}");
+    assert_eq!(
+        fact(&check, "untracked"),
+        "~/code/all/app/vendor/lib has 1 untracked file: l.c"
+    );
+    assert!(fact(&check, "unpushed").starts_with("~/code/all/bare.git has 1 commit on no"));
+}
+
+#[test]
+fn a_linked_worktree_may_go_but_not_the_repository_others_need() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    let linked = sandbox.path("home/code/linked");
+    git(
+        &app,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    git(
+        &linked,
+        &["commit", "-q", "--allow-empty", "-m", "on no branch"],
+    );
+    let main = checked(&sandbox, &app);
+    assert_eq!(main["verdict"], "refused", "{main:#}");
+    assert_eq!(codes(&main, "refuse"), ["worktrees"]);
+    assert!(fact(&main, "worktrees").contains("code/linked"));
+    let worktree = check(&sandbox, &linked);
+    assert_eq!(
+        codes(&worktree, "warn"),
+        ["linked-worktree", "unpushed"],
+        "{worktree:#}"
+    );
+    assert!(fact(&worktree, "unpushed").contains("has 1 commit on no branch"));
+
+    // Together they may go.
+    let both = sandbox.path("home/code/both");
+    fs::create_dir(&both).unwrap();
+    for name in ["app", "linked"] {
+        fs::rename(sandbox.path("home/code").join(name), both.join(name)).unwrap();
+    }
+    git(&both.join("app"), &["worktree", "repair", "../linked"]);
+    let both = checked(&sandbox, &both);
+    assert_eq!(codes(&both, "refuse"), [""; 0], "{both:#}");
+    assert_eq!(codes(&both, "warn"), ["unpushed"], "{both:#}");
+
+    // A worktree on a disk that is away is not gone.
+    let app = sandbox.path("home/code/both/app");
+    let linked = sandbox.path("home/code/both/linked");
+    git(&app, &["worktree", "lock", linked.to_str().unwrap()]);
+    fs::rename(&linked, sandbox.path("away")).unwrap();
+    assert_eq!(codes(&check(&sandbox, &app), "refuse"), ["worktrees"]);
+    git(&app, &["worktree", "unlock", linked.to_str().unwrap()]);
+    assert_eq!(codes(&check(&sandbox, &app), "refuse"), [""; 0]);
+}
+
+/// A folder may come from anywhere: looking at it must run nothing its repository names, and leave
+/// the repository as it was. A file only the filter could judge is not called changed or unchanged.
+#[test]
+fn a_repository_can_neither_run_programs_nor_be_written_to() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    write(&app.join(".gitattributes"), "a.txt filter=evil\n");
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-qm", "attributes"]);
+    git(&app, &["push", "-q", "origin", "main"]);
+    let ran = sandbox.path("ran");
+    let program = sandbox.path("evil.sh");
+    write(
+        &program,
+        &format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", ran.display()),
+    );
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let program = program.to_str().unwrap();
+    let hooks = app.join(".git/hooks");
+    for hook in ["post-index-change", "reference-transaction"] {
+        fs::create_dir_all(&hooks).unwrap();
+        fs::copy(program, hooks.join(hook)).unwrap();
+    }
+    for key in [
+        "filter.evil.clean",
+        "filter.evil.smudge",
+        "filter.evil.process",
+        "filter.a=b.clean",
+        "core.fsmonitor",
+        "diff.external",
+        "diff.evil.textconv",
+        "gpg.program",
+        "core.pager",
+        "core.sshCommand",
+    ] {
+        git(&app, &["config", key, program]);
+    }
+    git(&app, &["config", "filter.evil.required", "true"]);
+    git(&app, &["config", "log.showSignature", "true"]);
+    // Same length and an old index: git has to read the file, through the filter.
+    fs::write(app.join("a.txt"), "z\n").unwrap();
+    fs::write(app.join("b.txt"), "z\n").unwrap();
+    let before = contents(&app);
+    back_up(&sandbox);
+    let _ = fs::remove_file(&ran);
+    let check = check(&sandbox, &app);
+    assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
+    assert_eq!(
+        codes(&check, "warn"),
+        ["uncommitted", "check-incomplete"],
+        "{check:#}"
+    );
+    assert_eq!(
+        fact(&check, "uncommitted"),
+        "~/code/app has 1 uncommitted change: b.txt"
+    );
+    assert!(
+        fact(&check, "check-incomplete").ends_with("does not run: a.txt"),
+        "{check:#}"
+    );
+    let item = act(&sandbox, &app, &check);
+    assert_eq!(item["status"], "held", "{item:#}");
+    assert!(!ran.exists(), "{}", fs::read_to_string(&ran).unwrap());
+    let id = item["id"].as_str().unwrap();
+    assert_eq!(
+        contents(&sandbox.path("state/tend/removed").join(id).join("object")),
+        before
+    );
+}
+
+#[test]
+fn what_git_cannot_tell_is_said() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    git(&app, &["update-index", "--assume-unchanged", "a.txt"]);
+    write(&app.join("a.txt"), "hidden change\n");
+    let hidden = checked(&sandbox, &app);
+    assert_eq!(codes(&hidden, "warn"), ["hidden-changes"], "{hidden:#}");
+    git(&app, &["update-index", "--no-assume-unchanged", "a.txt"]);
+    git(&app, &["checkout", "-q", "a.txt"]);
+
+    write(&app.join(".git/HEAD"), "nonsense");
+    let broken = checked(&sandbox, &app);
+    assert!(
+        codes(&broken, "warn").contains(&"check-incomplete"),
+        "{broken:#}"
+    );
+    assert!(
+        broken.to_string().contains("only in ~/code/app"),
+        "{broken:#}"
+    );
+}

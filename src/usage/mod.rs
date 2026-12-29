@@ -8,7 +8,7 @@ mod growth;
 mod measure;
 mod private_folders;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -19,8 +19,9 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 #[cfg(test)]
 pub use growth::tests::sample;
 use measure::Measured;
+pub(crate) use private_folders::{PrivateFolders, resolve};
 
-pub use growth::{Comparison, Grown, LISTED, biggest, compare, latest};
+pub use growth::{Comparison, Grown, LISTED, baseline, biggest, compare, grew, latest};
 
 use crate::cli::output::bytes;
 use crate::config::Config;
@@ -72,8 +73,9 @@ pub fn run(
     state.write_usage(&lock, &record)?;
 
     let free = disk::free_bytes(&locations.home);
-    let Some(measured) = measure::measure(&config.usage_roots, &locations.home, stop, progress)
-    else {
+    let hold = locations.removed_dir();
+    let roots = &config.usage_roots;
+    let Some(measured) = measure::measure(roots, &locations.home, &hold, stop, progress) else {
         record.task = before;
         after_attempt(&mut record.task.retry, Timestamp::now(), End::Interrupted);
         state.write_usage(&lock, &record)?;
@@ -118,6 +120,13 @@ pub fn run(
     after_attempt(&mut record.task.retry, at, End::Success);
     state.write_usage(&lock, &record)?;
     Ok(Outcome::Measured)
+}
+
+/// Allocated bytes of each of `dirs` that can be read, measured now.
+pub fn sizes(dirs: &[PathBuf], locations: &Locations) -> BTreeMap<PathBuf, u64> {
+    let (hold, stop) = (locations.removed_dir(), AtomicBool::new(false));
+    let measured = measure::measure(dirs, &locations.home, &hold, &stop, &mut |_| {});
+    measured.unwrap_or_default().dirs
 }
 
 /// The record without samples whose time cannot be: older than [`KEPT`], or ahead of a clock

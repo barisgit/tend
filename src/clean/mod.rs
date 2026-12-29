@@ -37,7 +37,7 @@ pub use evaluate::{serve as serve_rule, serve_due};
 pub(crate) use guards::{OpenFiles, Protected, tracked_files};
 use install::Lockfiles;
 pub use quarantine::{Action, ActionResult};
-pub(crate) use quarantine::{hold, publish, remove_verified};
+pub(crate) use quarantine::{hold, publish, remove_object, remove_verified, restore_to};
 use scan::Candidate;
 
 /// The engine's verdict on one finding, as if its rule were in delete mode.
@@ -187,8 +187,9 @@ fn plan_rules(
     let open = OpenFiles::snapshot();
     let open = open.as_ref().map_err(String::as_str);
     let lockfiles = Lockfiles::default();
+    let hold = locations.removed_dir();
     for rule in rules {
-        let candidates = scan::scan(&rule.roots, &rule.scan, &lockfiles);
+        let candidates = scan::scan(&rule.roots, &rule.scan, &hold, &lockfiles);
         match select(rule, candidates, locations, ctx, now) {
             Ok(selected) => plan
                 .findings
@@ -253,6 +254,33 @@ pub(crate) fn regenerable(
         )),
         Verdict::SuggestCovered => Err(format!("{} is backed up", candidate.artifact)),
     }
+}
+
+/// What the table and a signature say made a directory.
+pub(crate) struct BuildOutput {
+    /// The name of the table's row.
+    pub(crate) name: String,
+    pub(crate) signature: String,
+    /// The signature is a file with its tool's content, not only a directory of that name.
+    pub(crate) proven: bool,
+}
+
+/// The row of `table` that directory `path` is build output of, when git tracks nothing there. Says
+/// what it is, not that cleanup would remove it ([`regenerable`]): it may be fresh, in use or hold a
+/// repository.
+pub(crate) fn build_output(path: &Path, table: &[Artifact]) -> Option<BuildOutput> {
+    let (name, signature) = scan::signed(path, table)?;
+    // `tracked_files` asks the repository around it, not one of its own.
+    if path.join(".git").symlink_metadata().is_ok() {
+        return None;
+    }
+    tracked_files(path).ok()?;
+    let file = path.join(&signature).symlink_metadata();
+    Some(BuildOutput {
+        name,
+        signature,
+        proven: file.is_ok_and(|meta| meta.is_file()),
+    })
 }
 
 fn verdict(

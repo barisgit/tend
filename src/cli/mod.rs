@@ -8,11 +8,13 @@
 mod agent;
 mod archive;
 mod backup;
+mod browse;
 mod check;
 mod check_config;
 mod clean;
 mod daemon;
 pub(crate) mod output;
+mod remove;
 mod status;
 mod usage;
 
@@ -175,6 +177,45 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List one level of a directory with sizes: what is in it, what grew, what cannot go.
+    ///
+    /// Sizes come from the last usage measurement; what that does not hold is measured now. Links
+    /// are not followed, and folders macOS guards with a privacy prompt are not opened.
+    #[command(
+        after_help = "Examples:\n  tend browse\n  tend browse ~/code\n  tend browse ~/code --recorded --json\n\n\
+                      Exit: 0 listed, 1 the directory cannot be listed."
+    )]
+    Browse {
+        /// Directory to list; your home folder when omitted.
+        dir: Option<PathBuf>,
+        /// Answer at once with what the last usage measurement holds, without files and small
+        /// directories.
+        #[arg(long)]
+        recorded: bool,
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove files or directories you name: check first, then move them into tend's hold.
+    ///
+    /// `--dry-run` says what removing each path would mean and gives a token for it. The removal
+    /// takes the token, checks again, and stops at a path that is no longer what the token saw.
+    /// Nothing is deleted and no space is freed until `tend removed --purge`.
+    #[command(
+        after_help = "Examples:\n  tend remove ~/code/old --dry-run\n  tend remove ~/code/old --token TOKEN\n  tend remove ~/code/old ~/Films --accept --token TOKEN TOKEN --json\n\n\
+                      Exit: 0 all held (or checked), 1 a path was not removed, \
+                      75 another tend process is cleaning."
+    )]
+    Remove(remove::RemoveArgs),
+    /// List what `tend remove` holds; restore it, or delete it for good.
+    ///
+    /// Items stay until you decide: neither cleanup nor the daemon touches them.
+    #[command(
+        after_help = "Examples:\n  tend removed\n  tend removed --restore ID\n  tend removed --purge ID ID --permanent\n\n\
+                      Exit: 0 done, 1 an item was not restored or not wholly deleted, \
+                      75 another tend process is cleaning."
+    )]
+    Removed(remove::RemovedArgs),
     /// Clean once in the foreground; `--dry-run` only plans.
     ///
     /// Delete-mode rules' `would-delete` findings go through the quarantine and are removed;
@@ -252,6 +293,13 @@ enum Command {
     /// The user service that keeps `tend daemon` running.
     #[command(subcommand)]
     Agent(AgentCommand),
+    #[command(flatten)]
+    Internal(Internal),
+}
+
+/// What tend starts itself with.
+#[derive(Subcommand)]
+enum Internal {
     /// Internal: one destination's due work, started by the daemon.
     #[command(hide = true)]
     Worker { destination: String },
@@ -334,19 +382,22 @@ pub fn run(cli: Cli) -> ExitCode {
             status::run(&c, &locations, &state, lists, json)
         }),
         Command::Usage { measure, json } => usage::run(&locations, &state, measure, json),
+        Command::Browse {
+            dir,
+            recorded,
+            json,
+        } => with_config(&locations, "browse", json, |c| {
+            browse::run(c, &locations, &state, dir.as_deref(), recorded, json)
+        }),
+        Command::Remove(args) => with_config(&locations, "remove", args.json, |c| {
+            remove::remove(c, &locations, &state, &args)
+        }),
+        Command::Removed(args) => Ok(remove::removed(&locations, &state, &args)),
         Command::Check { destination, json } => {
             load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination, json))
         }
         Command::Daemon { poll, stall } => daemon::run(&locations, &state, poll, stall),
-        Command::Worker { destination } => {
-            load(&locations).and_then(|c| daemon::worker(&c, &locations, &state, &destination))
-        }
-        Command::CleanWorker { trigger } => {
-            load(&locations).and_then(|c| daemon::clean_worker(&c, &locations, &state, trigger))
-        }
-        Command::UsageWorker => {
-            load(&locations).and_then(|c| daemon::usage_worker(&c, &locations, &state))
-        }
+        Command::Internal(command) => run_internal(command, &locations, &state),
         Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
         Command::Clean {
             rule,
@@ -357,19 +408,37 @@ pub fn run(cli: Cli) -> ExitCode {
             let flags = clean::Flags { dry_run, all, json };
             clean::run(&c, &locations, &state, rule.as_deref(), flags)
         }),
-        Command::RuleEval { rule } => {
-            load_with(config::load_contained, &locations).and_then(|c| clean::serve_rule(&c, &rule))
-        }
-        Command::DueEval { command } => load_with(config::load_contained, &locations)
-            .and_then(|c| clean::serve_due(&c, &command)),
-        Command::ConfigEval => {
-            config::serve_probe(&locations, std::io::stdin().lock()).map(|()| ExitCode::SUCCESS)
-        }
     };
     result.unwrap_or_else(|e| {
         output::error(format_args!("{e:#}"));
         ExitCode::FAILURE
     })
+}
+
+fn run_internal(
+    command: Internal,
+    locations: &Locations,
+    state: &StateDir,
+) -> anyhow::Result<ExitCode> {
+    match command {
+        Internal::Worker { destination } => {
+            load(locations).and_then(|c| daemon::worker(&c, locations, state, &destination))
+        }
+        Internal::CleanWorker { trigger } => {
+            load(locations).and_then(|c| daemon::clean_worker(&c, locations, state, trigger))
+        }
+        Internal::UsageWorker => {
+            load(locations).and_then(|c| daemon::usage_worker(&c, locations, state))
+        }
+        Internal::RuleEval { rule } => {
+            load_with(config::load_contained, locations).and_then(|c| clean::serve_rule(&c, &rule))
+        }
+        Internal::DueEval { command } => load_with(config::load_contained, locations)
+            .and_then(|c| clean::serve_due(&c, &command)),
+        Internal::ConfigEval => {
+            config::serve_probe(locations, std::io::stdin().lock()).map(|()| ExitCode::SUCCESS)
+        }
+    }
 }
 
 fn with_config(

@@ -45,7 +45,7 @@ pub struct Config {
     pub rules: Vec<Rule>,
     pub commands: Vec<DeclaredCommand>,
     /// Where `usage(...)` measures disk usage; empty when it is not declared. Only the
-    /// measurement looks at them: a bad one must not stop backups.
+    /// measurement looks at them: a missing one must not stop backups.
     pub usage_roots: Vec<PathBuf>,
 }
 
@@ -74,6 +74,8 @@ pub struct BackupSet {
     pub name: String,
     /// Canonical absolute directories.
     pub roots: Vec<PathBuf>,
+    /// The same as the config names them, over whatever links.
+    pub written: Vec<PathBuf>,
     /// Gitignore-syntax lines relative to each root; they can only drop paths.
     pub exclude: Vec<String>,
     /// Patterns, written without `!`, that keep what git ignores, like `!` lines of a
@@ -199,7 +201,8 @@ impl<'a> Validator<'a> {
         let rules = self.rules(declarations.rules);
         let commands = self.commands(declarations.commands);
         let usage_roots = declarations.usage_roots.iter();
-        let usage_roots = usage_roots.map(|r| self.locations.expand(r)).collect();
+        let usage_roots: Vec<_> = usage_roots.map(|r| self.locations.expand(r)).collect();
+        self.outside_hold("usage", &usage_roots);
         if self.errors.is_empty() {
             Ok(Config {
                 machine,
@@ -327,6 +330,7 @@ impl<'a> Validator<'a> {
                 }
                 let roots = self.roots(&format!("backup set {}", set.name), &set.roots);
                 self.outside_quarantine(&set.name, &roots);
+                self.outside_hold(&format!("backup set {}", set.name), &roots);
                 self.excludes(&set.name, &set.exclude);
                 self.keeps(&set.name, &set.keep);
                 let archive_after = set.archive_after.as_deref().and_then(|text| {
@@ -338,6 +342,7 @@ impl<'a> Validator<'a> {
                     archive_after,
                     name: set.name,
                     roots,
+                    written: set.roots.iter().map(|r| self.locations.expand(r)).collect(),
                     exclude: set.exclude,
                     keep: set.keep,
                     to: set.to,
@@ -513,6 +518,14 @@ impl<'a> Validator<'a> {
                 .hint("narrow the root, or set XDG_STATE_HOME so tend's state lies outside it"),
             );
         }
+    }
+
+    /// What the user removed is neither backed up nor measured on its own.
+    fn outside_hold(&mut self, owner: &str, roots: &[PathBuf]) {
+        let problems = roots
+            .iter()
+            .filter_map(|r| policy::in_hold(owner, r, self.locations));
+        self.errors.extend(problems);
     }
 
     fn excludes(&mut self, set: &str, lines: &[String]) {

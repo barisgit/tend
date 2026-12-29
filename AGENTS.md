@@ -33,6 +33,8 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
 | `src/archive/` | Repository eligibility, the archive's selection (the set's backup minus standard artifacts; anything else excluded blocks), verified archive copies, durable markers, checkout retirement and restore |
 | `src/clean/` | Cleanup: candidate scan, rule `evaluate` and command `due` in a contained child, engine guards and verdicts, the lockfile proof for `node_modules`, the action-time recheck, quarantine, ledger and recovery, declared commands and their runner |
+| `src/remove/` | Removal by hand: the check (protected places, the tree, backup records, Git work), its token, the hold with receipts, restore and purge |
+| `src/browse.rs` | One level of a directory with sizes, from the usage sample or live |
 | `src/usage/` | Disk usage: the measuring walk, macOS's private folders and second routes, samples, what is biggest and what grew |
 | `src/cli/` | Argument parsing, human tables and the `--json` envelope |
 | `tests/cli/` | The binary end to end against real git and restic repositories; `daemon.rs` replaces `pmset`, `osascript` and one destination's `restic` with scripts on PATH |

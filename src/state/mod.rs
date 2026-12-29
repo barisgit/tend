@@ -10,6 +10,7 @@
 //! | `daemon.json` | the daemon (`daemon.lock`) |
 //! | `usage.json` | a disk usage measurement (`usage.lock`) |
 //! | `clean/last.json`, `clean/ledger.jsonl`, `clean/quarantine/` (`Locations::quarantine_dir`) | a real cleanup pass (`clean/lock`) |
+//! | `removed/<id>/` (`Locations::removed_dir`) | a removal by hand, its restore or purge (`clean/lock`) |
 //!
 //! Every destination's backups and upkeep run under its one lock, so restic's exclusive
 //! `prune` and `check` never overlap a backup there, while destinations never wait for each

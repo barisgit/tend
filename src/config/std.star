@@ -4,7 +4,8 @@
 # Load from config.star with `load("std.star", "std_artifacts", "std_every")`.
 # A row finds a candidate directory named one of `dirs` whose parent holds every file in
 # `markers`. The candidate is claimed regenerable only when one of `signatures`, a file the
-# build tool itself writes, lies inside it. CACHEDIR.TAG must carry the cachedir header.
+# build tool itself writes, lies inside it with content that tool writes, such as the cachedir
+# header in CACHEDIR.TAG. A signature tend does not know only has to be a file that is not blank.
 # With `bun_install = True` a candidate without a signature is also claimed when a git-tracked
 # bun.lock lists its project and records every package in it.
 

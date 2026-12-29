@@ -142,8 +142,8 @@ the primary concern. The README lists what works today.
 ### State
 
 Under `~/.local/state/tend/`: `dests/<dest>/{lock, upkeep.json, drill/, sets/<set>.json,
-sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, `usage.json`, `usage.lock`, and `clean/` (quarantine
-and ledger). `usage.json` holds the measurement task and its samples; a damaged one counts as none. One lock per destination, so its upkeep never overlaps its backup and destinations
+sets/<set>.exclude, sets/<set>.selection}`, `sets/<set>.json`, `daemon.json`, `daemon.lock`, `usage.json`, `usage.lock`, `clean/` (quarantine
+and ledger), and `removed/<id>/` (what the user removed: `receipt.json`, `object`, and `purging` once its deletion began). `usage.json` holds the measurement task and its samples; a damaged one counts as none. One lock per destination, so its upkeep never overlaps its backup and destinations
 never wait on each other. `<set>.selection` is the baseline and the full lists of lost paths; the
 pair's `<set>.json` carries counts and examples, since every pass and `status --json` read it. `drill/` is the drill's scratch restore, removed after each drill and
 by the next one when a drill was killed; every walk excludes the state directory and no backup
@@ -212,7 +212,9 @@ root may hold it.
 - Permission is coverage first. Detection never removes a path from backup. A covered path is only
   suggested. An uncovered path is deleted unattended only when a `mode = "delete"` rule claims it,
   the engine guards pass, and a signature the build tool itself writes lies inside the candidate
-  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). Markers alone are not enough:
+  (`CMakeCache.txt`, `CACHEDIR.TAG`, a package manager's state file). It must be a file with content
+  only that tool writes, since an empty `pyvenv.cfg` proves nothing; Bun's store is a directory that is not
+  empty. For a signature from the user's own row, any text will do. Markers alone are not enough:
   they once deleted hand-made KiCad outputs in a gitignored `build/` beside `sdkconfig` and `CMakeLists.txt`.
   Cost: nothing is freed for an artifact type until its signature is known.
 - `node_modules` is the exception (`bun_install` on its row): Bun's hoisted installs and the
@@ -285,6 +287,55 @@ root may hold it.
   interpreter or launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching
   more than needed only delays the command.
 
+## Removal by hand
+
+`tend browse` shows one level of a directory, `tend remove` moves paths into a hold, `tend removed`
+restores or purges them. The user may remove any file of his own, so permission is not coverage as in
+cleanup: it is an informed yes, and the undo is the safety net.
+
+- The check states facts, never "safe" or "backed up": a record says that a backup was complete, not
+  that a snapshot holds these bytes. What cannot be undone or known is refused: what tend and its
+  backups need, mounts, open files, other users' files, folders macOS guards, anything unreadable
+  inside. What may exist nowhere else is a warning to accept, and so is a check that could not finish.
+- Two commands with a token between them, not one with a prompt: a window or script shows the facts,
+  and the removal must act on what was shown. The token names the object (device, inode, birth time)
+  and counts its warnings; a replaced object, a new warning or a higher count stops that item. It is
+  no secret: consent is `--accept`.
+- Protected paths are compared by device and inode. macOS shows `/Users` twice, and a
+  case-insensitive filesystem has many spellings of one name. The links that lead to them are
+  protected too: without a linked state directory tend would start a new one and strand the hold.
+- An open file counts under any of its names, by inode. It is looked for again after the move, and
+  what was opened meanwhile goes back.
+- `changed` compares with when the last *complete* backup began, per destination of the set, since a
+  file written while it ran may have been missed. A moved file keeps its times, so a directory whose
+  status time is newer than its modification time dates everything in it. Two moves escape: a file
+  moved in before that backup but skipped by it, and a move followed by another change in the same
+  directory.
+- Signed build output is `clear` whatever the backup says, by the same signatures as cleanup, but
+  only a file proves it: with Bun's directory the backup's warnings stay. Git's always do.
+- Git runs in repositories that may come from anywhere, so it must run nothing they name: filter
+  programs are overridden, hooks and `fsmonitor` are off, commits are listed by `rev-list`, which heeds no
+  configuration, and the index is not refreshed. The archive's isolated view is not used because it
+  refuses worktrees and submodules. A file only its filter could compare is a check that could not finish.
+- What a repository is needed for is asked apart from its work tree's status, which a damaged index
+  ends. Linked worktrees that cannot be told are refused. A submodule's repository in `.git/modules` is
+  looked at even when its folder is gone: `git submodule deinit` leaves unpushed work there. A part of
+  a repository is refused like all of it while a worktree elsewhere needs it.
+- The hold is not cleanup's quarantine: recovery there deletes what a pass left behind. Nothing but
+  the user's restore or purge touches `removed/`; the cleanup scan and the usage walk pass over it, or
+  a removal would show as growth. It lies on the state volume, because only a rename is atomic, so
+  paths on other volumes are refused.
+- The receipt is on disk before the move and keeps the accepted facts. It omits the device number,
+  which may change at reboot. An item that does not match its receipt, or whose receipt names no
+  plain absolute path, is `needs_inspection` and neither restored nor purged, also after a purge that
+  was interrupted. In its folder tend deletes only its own files; anything else stays and is shown.
+- A restore replaces nothing, creates no directory and follows no link. When the original folder is
+  held too, the error names that item. It needs no config, so a broken one never blocks an undo.
+- A purge records its intent first. An interrupted one shows as `partial` and goes on only when the
+  user purges again: resuming by itself would delete without anyone asking. Holding frees nothing,
+  so `tend status` says how much is held.
+- Removing, restoring and purging take the cleanup lock, waiting 5 s before they answer `busy`.
+
 ## Disk usage
 
 - `usage(roots)` is opt-in; the report explains, it never decides what to delete. No directory
@@ -295,7 +346,8 @@ root may hold it.
   per file with several hard links: tens of millions of those would take gigabytes.
 - A hard-linked file belongs to its shallowest link's directory, then the first by name. The
   choice must not depend on thread order, or bytes would move between samples and pass for
-  growth. Removing that link still moves them to the next one, which can.
+  growth. Removing that link still moves them to the next one, which can. `tend browse` measures what
+  the sample lacks by itself, so there a file linked from both sides counts twice.
 - APFS clones count in full: finding shared blocks needs `getattrlist` and so unsafe code. When
   the measured sum exceeds what the volume uses, the unmeasured space is left out.
 - Folders macOS guards with a privacy prompt are matched by resolved path before anything opens

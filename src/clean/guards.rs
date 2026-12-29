@@ -1,8 +1,10 @@
 //! Engine guards, independent of any rule: rules cannot add, skip or weaken
 //! them. G1 path invariants, G3 busy (`lsof`), G4 idle. Every failure to check blocks.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt as _;
+use std::fs::Metadata;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -173,15 +175,18 @@ fn spellings(name: &OsStr) -> Vec<OsString> {
 
 /// Open files and working directories of every process, from one `lsof` per pass.
 pub struct OpenFiles {
+    /// Names, with control characters as [`caret`] writes them.
     files: Vec<PathBuf>,
     cwds: Vec<PathBuf>,
+    /// Device and inode of each, for a file opened under another name.
+    nodes: HashSet<(u64, u64)>,
 }
 
 impl OpenFiles {
     /// Runs `lsof`; `Err` means every candidate counts as busy.
     pub fn snapshot() -> Result<Self, String> {
         let output = Command::new("lsof")
-            .args(["-nP", "-w", "-F", "fn"])
+            .args(["-nP", "-w", "-F", "fnDi"])
             .output()
             .map_err(|e| format!("cannot run lsof: {e}"))?;
         if !output.status.success() || output.stdout.is_empty() {
@@ -193,13 +198,24 @@ impl OpenFiles {
         let mut open = Self {
             files: Vec::new(),
             cwds: Vec::new(),
+            nodes: HashSet::new(),
         };
-        let mut cwd = false;
+        let (mut cwd, mut dev) = (false, None);
         for line in output.stdout.split(|&b| b == b'\n') {
             match line.split_first() {
-                Some((b'f', fd)) => cwd = fd == b"cwd",
+                Some((b'f', fd)) => (cwd, dev) = (fd == b"cwd", None),
+                Some((b'D', number)) => {
+                    let hex = std::str::from_utf8(number).ok();
+                    let hex = hex.and_then(|text| text.strip_prefix("0x"));
+                    dev = hex.and_then(|text| u64::from_str_radix(text, 16).ok());
+                }
+                Some((b'i', number)) => {
+                    let ino = std::str::from_utf8(number).ok();
+                    open.nodes
+                        .extend(dev.zip(ino.and_then(|text| text.parse().ok())));
+                }
                 Some((b'n', name)) if name.first() == Some(&b'/') => {
-                    let path = PathBuf::from(OsStr::from_bytes(name));
+                    let path = caret(&unescape(name));
                     if cwd {
                         open.cwds.push(path);
                     } else {
@@ -214,11 +230,24 @@ impl OpenFiles {
 
     /// An open file or working directory at or under `path`.
     pub fn under(&self, path: &Path) -> Option<&Path> {
+        let path = caret(path.as_os_str().as_bytes());
         self.files
             .iter()
             .chain(&self.cwds)
-            .find(|f| f.starts_with(path))
+            .find(|f| f.starts_with(&path))
             .map(PathBuf::as_path)
+    }
+
+    /// Whether a process has the file or directory `meta` describes open, under any name.
+    pub fn has(&self, meta: &Metadata) -> bool {
+        self.nodes.contains(&(meta.dev(), meta.ino()))
+    }
+
+    /// Whether one of `inodes` on `dev` is open, under any name.
+    pub fn has_any(&self, dev: u64, inodes: &HashSet<u64>) -> bool {
+        self.nodes
+            .iter()
+            .any(|(d, inode)| *d == dev && inodes.contains(inode))
     }
 
     /// G3: a file open at or under the candidate, or a process working in its project.
@@ -226,11 +255,60 @@ impl OpenFiles {
         if let Some(file) = self.under(&candidate.path) {
             return Err(format!("{} is open", file.display()));
         }
-        if let Some(cwd) = self.cwds.iter().find(|c| c.starts_with(&candidate.project)) {
+        let project = caret(candidate.project.as_os_str().as_bytes());
+        if let Some(cwd) = self.cwds.iter().find(|c| c.starts_with(&project)) {
             return Err(format!("a process works in {}", cwd.display()));
         }
         Ok(())
     }
+}
+
+/// A name as `lsof` prints it, back in the bytes on disk: outside a UTF-8 locale, as under launchd
+/// or ssh, it writes `\xc4` for each byte that is not ASCII, and a backslash as `\\` in any.
+fn unescape(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    let mut rest = name;
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        let (decoded, length) = match (byte, after) {
+            (b'\\', [b'x', high, low, ..]) => {
+                let digit = |d: &u8| {
+                    char::from(*d)
+                        .to_digit(16)
+                        .and_then(|d| u8::try_from(d).ok())
+                };
+                match (digit(high), digit(low)) {
+                    (Some(high), Some(low)) => (high * 16 + low, 3),
+                    _ => (byte, 0),
+                }
+            }
+            (b'\\', [b'\\', ..]) => (b'\\', 1),
+            (b'\\', [b'b', ..]) => (0x08, 1),
+            (b'\\', [b'f', ..]) => (0x0c, 1),
+            (b'\\', [b'n', ..]) => (b'\n', 1),
+            (b'\\', [b't', ..]) => (b'\t', 1),
+            (b'\\', [b'r', ..]) => (b'\r', 1),
+            _ => (byte, 0),
+        };
+        out.push(decoded);
+        rest = &rest[length..];
+    }
+    out
+}
+
+/// `name` with each control character as `lsof` prints most of them: `^A` for the byte 1, and `^?`
+/// for the byte 255. A name may hold a real `^A` too, so the two cannot be told apart; written
+/// alike on both sides of a comparison, either matches.
+fn caret(name: &[u8]) -> PathBuf {
+    let mut out = Vec::with_capacity(name.len());
+    for &byte in name {
+        match byte {
+            0..0x20 => out.extend([b'^', byte + 0x40]),
+            0xff => out.extend(*b"^?"),
+            _ => out.push(byte),
+        }
+    }
+    PathBuf::from(OsString::from_vec(out))
 }
 
 /// G4: nothing in the candidate changed within [`IDLE`].
@@ -243,4 +321,28 @@ pub fn g4(candidate: &Candidate, now: SystemTime) -> Result<(), String> {
         return Err(format!("changed {hours} h ago (needs 24 h idle)"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_name_lsof_escapes_is_the_one_on_disk() {
+        for (printed, name) in [
+            (r"/a/\xc4\x8cep \xc3\xa9", "/a/\u{10c}ep \u{e9}"),
+            ("/a/\u{10c}ep", "/a/\u{10c}ep"),
+            (r"/a/b\\xc4", r"/a/b\xc4"),
+            (r"/a/b\nc\\", "/a/b\nc\\"),
+            (r"/a/b\bc\fd\x7f", "/a/b\u{8}c\u{c}d\u{7f}"),
+        ] {
+            assert_eq!(super::unescape(printed.as_bytes()), name.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_control_character_lsof_prints_with_a_caret_matches() {
+        for (printed, name) in [("/a/b^Ac", "/a/b\u{1}c"), ("/a/b^Ac", "/a/b^Ac")] {
+            let printed = super::caret(&super::unescape(printed.as_bytes()));
+            assert_eq!(printed, super::caret(name.as_bytes()), "{name:?}");
+        }
+    }
 }

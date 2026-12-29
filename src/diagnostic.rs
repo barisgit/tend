@@ -26,6 +26,7 @@ pub enum Code {
     RootNotDirectory,
     RootOverlap,
     RootHoldsQuarantine,
+    RootInHold,
     InvalidExclude,
     InvalidMode,
     InvalidArtifact,
@@ -47,6 +48,10 @@ pub enum Code {
     UsageNotConfigured,
     /// A disk usage measurement did not finish.
     UsageFailed,
+    /// `tend browse` cannot list the directory.
+    BrowseFailed,
+    /// `tend remove` or `tend removed` could not start.
+    RemoveFailed,
 }
 
 impl Code {
@@ -63,6 +68,7 @@ impl Code {
             Self::RootNotDirectory => "root-not-directory",
             Self::RootOverlap => "root-overlap",
             Self::RootHoldsQuarantine => "root-holds-quarantine",
+            Self::RootInHold => "root-in-hold",
             Self::InvalidExclude => "invalid-exclude",
             Self::InvalidMode => "invalid-mode",
             Self::InvalidArtifact => "invalid-artifact",
@@ -81,6 +87,8 @@ impl Code {
             Self::RestoreFailed => "restore-failed",
             Self::UsageNotConfigured => "usage-not-configured",
             Self::UsageFailed => "usage-failed",
+            Self::BrowseFailed => "browse-failed",
+            Self::RemoveFailed => "remove-failed",
         }
     }
 }

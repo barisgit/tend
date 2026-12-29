@@ -20,6 +20,12 @@ pub fn used_bytes(path: &Path) -> Option<u64> {
     Some(used.saturating_mul(stat.f_frsize))
 }
 
+/// The size of the volume holding `path`.
+pub fn total_bytes(path: &Path) -> Option<u64> {
+    let stat = rustix::fs::statvfs(path).ok()?;
+    Some(stat.f_blocks.saturating_mul(stat.f_frsize))
+}
+
 /// Whether the volume holding `path` is below [`LOW_DISK_BYTES`]; unknown counts as not low.
 pub fn is_low(free: Option<u64>) -> bool {
     free.is_some_and(|f| f < LOW_DISK_BYTES)

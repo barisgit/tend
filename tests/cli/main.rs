@@ -20,6 +20,8 @@ mod loss;
 #[cfg(test)]
 mod node_install;
 #[cfg(test)]
+mod remove;
+#[cfg(test)]
 mod usage;
 
 use std::collections::BTreeSet;

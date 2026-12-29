@@ -4,6 +4,7 @@
 
 mod archive;
 mod backup;
+mod browse;
 mod clean;
 mod cli;
 mod config;
@@ -14,6 +15,7 @@ mod drill;
 mod locations;
 mod loss;
 mod presence;
+mod remove;
 mod restic;
 mod schedule;
 mod scratch;

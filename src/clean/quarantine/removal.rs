@@ -1,6 +1,8 @@
 //! Descriptor-relative removal of a private, already verified tree.
 
-use rustix::fs::{AtFlags, CWD, Dev, Dir, FileType, Mode, OFlags, fstat, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, CWD, Dev, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat, unlinkat,
+};
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -11,9 +13,9 @@ use std::path::Path;
 const ERRORS_KEPT: usize = 10;
 
 #[derive(Default)]
-pub(super) struct Removal {
-    pub(super) freed: u64,
-    pub(super) errors: Vec<String>,
+pub(crate) struct Removal {
+    pub(crate) freed: u64,
+    pub(crate) errors: Vec<String>,
     more: usize,
 }
 
@@ -35,6 +37,24 @@ impl Removal {
 pub(super) fn remove_tree(path: &Path) -> Removal {
     let mut removal = Removal::default();
     remove_at(CWD, path.as_os_str(), path, None, &mut removal);
+    counted(removal)
+}
+
+/// [`remove_tree`], if `path` is still the object with inode `ino`: the directory opened is
+/// compared with it before anything in it goes.
+pub(crate) fn remove_object(path: &Path, ino: u64) -> Removal {
+    let mut removal = Removal::default();
+    match statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if stat.st_ino == ino => {
+            remove_entry(CWD, path.as_os_str(), path, &stat, None, &mut removal);
+        }
+        Ok(_) => removal.error(path, &"is another object now; left in place"),
+        Err(e) => removal.error(path, &e),
+    }
+    counted(removal)
+}
+
+fn counted(mut removal: Removal) -> Removal {
     if removal.more > 0 {
         removal.errors.push(format!("and {} more", removal.more));
     }
@@ -49,6 +69,18 @@ fn remove_at(dir: BorrowedFd, name: &OsStr, path: &Path, dev: Option<Dev>, remov
         Err(Errno::NOENT) => return,
         Err(e) => return removal.error(path, &e),
     };
+    remove_entry(dir, name, path, &stat, dev, removal);
+}
+
+/// Removes the entry `stat` describes; a directory only if the one opened is the same.
+fn remove_entry(
+    dir: BorrowedFd,
+    name: &OsStr,
+    path: &Path,
+    stat: &Stat,
+    dev: Option<Dev>,
+    removal: &mut Removal,
+) {
     let blocks = u64::try_from(stat.st_blocks).unwrap_or(0) * 512;
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
         return settle(unlinkat(dir, name, AtFlags::empty()), path, blocks, removal);

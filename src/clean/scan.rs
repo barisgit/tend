@@ -18,6 +18,9 @@ use crate::config::{Artifact, Scan};
 /// `CACHEDIR.TAG` must start with this header (<https://bford.info/cachedir/>).
 const CACHEDIR_HEADER: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
+/// Bytes read of a signature file; package managers list every package in theirs.
+const SIGNATURE_LIMIT: u64 = 16 << 20;
+
 /// A directory an artifact row matched, or a child of a listed directory.
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -45,17 +48,18 @@ pub struct Measure {
     pub unreadable: u64,
 }
 
-/// Candidates under `roots`, measured. A missing root has none.
-pub fn scan(roots: &[PathBuf], scan: &Scan, lockfiles: &Lockfiles) -> Vec<Candidate> {
+/// Candidates under `roots`, measured. A missing root has none. What the user removed by hand
+/// (`hold`) is not looked into: only he decides about it.
+pub fn scan(roots: &[PathBuf], scan: &Scan, hold: &Path, lockfiles: &Lockfiles) -> Vec<Candidate> {
     let mut found = match scan {
-        Scan::Artifacts(table) => artifacts(roots, table),
-        Scan::Children => roots.iter().flat_map(|dir| children(dir)).collect(),
+        Scan::Artifacts(table) => artifacts(roots, table, hold),
+        Scan::Children => roots.iter().flat_map(|dir| children(dir, hold)).collect(),
     };
     found.sort_by(|a, b| a.0.cmp(&b.0));
     measure_all(&found, lockfiles)
 }
 
-fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact]) -> Vec<Found<'t>> {
+fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact], hold: &Path) -> Vec<Found<'t>> {
     let mut found = Vec::new();
     for root in roots {
         let Ok(meta) = fs::symlink_metadata(root) else {
@@ -63,14 +67,21 @@ fn artifacts<'t>(roots: &[PathBuf], table: &'t [Artifact]) -> Vec<Found<'t>> {
         };
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
+            if dir == hold {
+                continue;
+            }
             visit(&dir, meta.dev(), table, &mut stack, &mut found);
         }
     }
     found
 }
 
-/// Files and directories directly inside `dir`, on its filesystem; symlinks are left out.
-fn children(dir: &Path) -> Vec<Found<'static>> {
+/// Files and directories directly inside `dir`, on its filesystem; symlinks are left out, and so is
+/// what is, holds or lies in `hold`: tend refuses to clean any of it, and measuring it would look in.
+fn children(dir: &Path, hold: &Path) -> Vec<Found<'static>> {
+    if dir.starts_with(hold) {
+        return Vec::new();
+    }
     let (Ok(own), Ok(entries)) = (fs::symlink_metadata(dir), fs::read_dir(dir)) else {
         return Vec::new();
     };
@@ -78,6 +89,7 @@ fn children(dir: &Path) -> Vec<Found<'static>> {
         .flatten()
         .filter(|entry| {
             entry.file_name().to_str().is_some()
+                && !hold.starts_with(entry.path())
                 && entry
                     .metadata()
                     .is_ok_and(|meta| meta.dev() == own.dev() && (meta.is_dir() || meta.is_file()))
@@ -131,14 +143,8 @@ fn row<'t>(table: &'t [Artifact], dir: &str, has: impl Fn(&str) -> bool) -> Opti
 /// row's markers. The same match as [`scan`], for one known path of the archive, which accepts
 /// a signature as proof but not a lockfile.
 pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
-    if !path.symlink_metadata().ok()?.is_dir() {
-        return None;
-    }
+    let row = row_at(path, table)?;
     let project = path.parent()?;
-    let name = path.file_name()?.to_str()?;
-    let row = row(table, name, |marker| {
-        project.join(marker).symlink_metadata().is_ok()
-    })?;
     Some(Candidate {
         signature: signature(path, &row.signatures),
         lockfile: None,
@@ -146,6 +152,22 @@ pub fn candidate(path: &Path, table: &[Artifact]) -> Option<Candidate> {
         path: path.to_owned(),
         project: project.to_owned(),
         artifact: row.name.clone(),
+    })
+}
+
+/// The row naming the real directory `path` and its signature inside, found without measuring.
+pub fn signed(path: &Path, table: &[Artifact]) -> Option<(String, String)> {
+    let row = row_at(path, table)?;
+    Some((row.name.clone(), signature(path, &row.signatures)?))
+}
+
+fn row_at<'t>(path: &Path, table: &'t [Artifact]) -> Option<&'t Artifact> {
+    if !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let project = path.parent()?;
+    row(table, path.file_name()?.to_str()?, |marker| {
+        project.join(marker).symlink_metadata().is_ok()
     })
 }
 
@@ -184,35 +206,53 @@ fn measure_all(found: &[Found<'_>], lockfiles: &Lockfiles) -> Vec<Candidate> {
     })
 }
 
-/// The first of `signatures` present inside `candidate`; `CACHEDIR.TAG` must be valid.
+/// The first of `signatures` inside `candidate` that holds what its tool writes: a name alone
+/// may be anyone's.
 pub fn signature(candidate: &Path, signatures: &[String]) -> Option<String> {
     signatures
         .iter()
-        .find(|name| {
-            let path = candidate.join(name);
-            if name.as_str() == "CACHEDIR.TAG" {
-                valid_cachedir_tag(&path)
-            } else {
-                path.symlink_metadata().is_ok()
-            }
-        })
+        .find(|name| written_by_tool(&candidate.join(name), name))
         .cloned()
 }
 
-fn valid_cachedir_tag(path: &Path) -> bool {
-    use rustix::fs::{Mode, OFlags, open};
-    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-        return false;
+fn written_by_tool(path: &Path, name: &str) -> bool {
+    // Bun's is the store its isolated installs link into.
+    if name == ".bun" {
+        return path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
     }
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let Ok(fd) = open(path, flags, Mode::empty()) else {
+    let Some(text) = contents(path) else {
         return false;
     };
-    let mut file = File::from(fd);
-    let mut header = [0u8; CACHEDIR_HEADER.len()];
-    file.metadata().is_ok_and(|meta| meta.is_file())
-        && file.read_exact(&mut header).is_ok()
-        && header == CACHEDIR_HEADER
+    let text = String::from_utf8_lossy(&text);
+    match name {
+        "CACHEDIR.TAG" => text.as_bytes().starts_with(CACHEDIR_HEADER),
+        "pyvenv.cfg" => text.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, value)| key.trim() == "home" && !value.trim().is_empty())
+        }),
+        "CMakeCache.txt" => text.contains("CMAKE_CACHE_MAJOR_VERSION:"),
+        ".package-lock.json" => text.contains("\"lockfileVersion\""),
+        ".modules.yaml" => text.contains("layoutVersion"),
+        ".yarn-state.yml" => text.contains("__metadata:"),
+        ".yarn-integrity" => text.contains("\"lockfileEntries\""),
+        // A row of the user's own config: tend does not know what its tool writes.
+        _ => !text.trim().is_empty(),
+    }
+}
+
+/// The start of the regular file `path`, enough of it to know any signature by.
+fn contents(path: &Path) -> Option<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open};
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(open(path, flags, Mode::empty()).ok()?);
+    let mut text = Vec::new();
+    file.metadata().ok().filter(fs::Metadata::is_file)?;
+    file.take(SIGNATURE_LIMIT).read_to_end(&mut text).ok()?;
+    Some(text)
 }
 
 /// Walks a subtree (or takes a lone file) without following symlinks or leaving its filesystem.

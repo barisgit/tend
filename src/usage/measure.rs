@@ -62,15 +62,16 @@ pub struct Measured {
     pub skipped: Vec<PathBuf>,
 }
 
-/// Measures `roots`; `None` when `stop` was set before the end.
+/// Measures `roots`, passing over `hold`; `None` when `stop` was set before the end.
 pub fn measure(
     roots: &[PathBuf],
     home: &Path,
+    hold: &Path,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Option<Measured> {
     let home = resolve(home).unwrap_or_else(|_| home.to_path_buf());
-    let mut walk = Walk::new(&home, stop);
+    let mut walk = Walk::new(&home, hold, stop);
     let roots = walk.open_roots(roots);
     let threads = thread::available_parallelism().map_or(1, |n| n.get().min(THREADS));
     thread::scope(|scope| {
@@ -146,6 +147,8 @@ type Links = HashMap<(Dev, u64), (u64, Arc<Dir>)>;
 
 struct Walk<'a> {
     private: PrivateFolders,
+    /// What the user removed is not where space goes: moving it there must not look like growth.
+    hold: &'a Path,
     stop: &'a AtomicBool,
     queue: Mutex<Queue>,
     changed: Condvar,
@@ -159,8 +162,9 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(home: &Path, stop: &'a AtomicBool) -> Self {
+    fn new(home: &Path, hold: &'a Path, stop: &'a AtomicBool) -> Self {
         Self {
+            hold,
             private: PrivateFolders::new(home, cfg!(target_os = "macos")),
             stop,
             queue: Mutex::default(),
@@ -189,23 +193,21 @@ impl<'a> Walk<'a> {
                 _ => self.unavailable.push(root.clone()),
             }
         }
-        let mut open: Vec<(PathBuf, Arc<Dir>)> = Vec::new();
+        let mut open: BTreeMap<PathBuf, Arc<Dir>> = BTreeMap::new();
         // In order, so an outer root comes before those inside it.
         for path in paths {
             let Ok(stat) = lstat(&path) else {
                 self.unavailable.push(path);
                 continue;
             };
-            let inside = |(root, dir): &(PathBuf, Arc<Dir>)| {
-                path.starts_with(root) && dir.dev == stat.st_dev
-            };
-            if !open.iter().any(inside) {
+            let outer = |root: &Path| open.get(root).is_some_and(|dir| dir.dev == stat.st_dev);
+            if !path.ancestors().any(outer) {
                 let depth = path.components().count();
                 let name = path.clone().into_os_string();
-                open.push((path, Arc::new(Dir::new(None, name, depth, &stat))));
+                open.insert(path, Arc::new(Dir::new(None, name, depth, &stat)));
             }
         }
-        let roots: Vec<_> = open.into_iter().map(|(_, dir)| dir).collect();
+        let roots: Vec<_> = open.into_values().collect();
         let mut queue = lock(&self.queue);
         queue.open = roots.len();
         queue.unread.clone_from(&roots);
@@ -349,7 +351,7 @@ impl<'a> Walk<'a> {
         if private {
             self.skip(path);
         }
-        private || self.private.repeat(path)
+        private || self.private.repeat(path) || path == self.hold
     }
 
     fn skip(&self, path: &Path) {

@@ -85,16 +85,38 @@ pub(super) fn walk_under(
     dir: &Path,
     progress: &mut dyn FnMut(),
 ) -> WalkReport {
+    let (mut report, end) = under(set, state_dir, dir, true, progress);
+    match end {
+        Some(Chain::Unreadable) => report
+            .errors
+            .push(format!("cannot read the path to {}", dir.display())),
+        Some(Chain::Dropped) => report
+            .errors
+            .push(format!("{} is not backed up", dir.display())),
+        None => {}
+    }
+    report
+}
+
+/// The walk of `path`, a directory or anything else, as [`walk_under`] does it, or why the set
+/// does not reach it.
+pub(super) fn under(
+    set: &BackupSet,
+    state_dir: &Path,
+    path: &Path,
+    is_dir: bool,
+    progress: &mut dyn FnMut(),
+) -> (WalkReport, Option<Chain>) {
     let start = Instant::now();
     let mut report = WalkReport {
-        roots: vec![dir.to_owned()],
+        roots: vec![path.to_owned()],
         ..WalkReport::default()
     };
-    let Some(root) = set.roots.iter().find(|root| dir.starts_with(root)) else {
+    let Some(root) = set.roots.iter().find(|root| path.starts_with(root)) else {
         report
             .errors
-            .push(format!("{} is outside the set", dir.display()));
-        return report;
+            .push(format!("{} is outside the set", path.display()));
+        return (report, None);
     };
     let (layers, errors) = Layers::root(root, &set.exclude, &set.keep);
     report.errors.extend(errors);
@@ -102,28 +124,28 @@ pub(super) fn walk_under(
         report
             .errors
             .push(format!("root {} is missing", root.display()));
-        return report;
+        return (report, None);
     };
     let mut walker = Walker::new(state_dir, meta.dev(), &mut report, progress);
     walker.add_enclosing_tracked(root);
     let mut out = Vec::new();
-    match walker.chain(root, layers, dir) {
-        Ok((layers, rescue)) => {
+    let dir = path.parent().filter(|_| !is_dir).unwrap_or(path);
+    let end = match walker.chain(root, layers, dir) {
+        Ok((layers, rescue)) if is_dir => {
             walker.visit(dir, &layers, rescue.as_ref(), &mut out);
+            None
         }
-        Err(Chain::Unreadable) => walker
-            .report
-            .errors
-            .push(format!("cannot read the path to {}", dir.display())),
-        Err(Chain::Dropped) => walker
-            .report
-            .errors
-            .push(format!("{} is not backed up", dir.display())),
-    }
+        Ok((layers, rescue)) => walker
+            .lone(path, &layers, rescue.as_ref())
+            .map_or(Some(Chain::Unreadable), |kept| {
+                (!kept).then_some(Chain::Dropped)
+            }),
+        Err(end) => Some(end),
+    };
     report.excluded = out;
     split_unnameable(&mut report);
     report.duration = start.elapsed();
-    report
+    (report, end)
 }
 
 /// Whether the walk of the set would back up `dir` or anything under it, deciding only the
@@ -159,7 +181,7 @@ fn chain_covers(set: &BackupSet, root: &Path, state_dir: &Path, target: &Path) -
 }
 
 /// Why the path from a root down to a directory ends before it.
-enum Chain {
+pub(super) enum Chain {
     /// A directory on the way could not be read.
     Unreadable,
     /// The set drops the directory or an ancestor, or it lies on another filesystem.
@@ -242,6 +264,27 @@ impl<'a> Walker<'a> {
             dir = child;
         }
         Ok((layers, rescue))
+    }
+
+    /// Whether the set keeps `path`, which is no directory; `layers` and `rescue` are those
+    /// its directory is reached with.
+    fn lone(
+        &mut self,
+        path: &Path,
+        layers: &Layers,
+        rescue: Option<&Reason>,
+    ) -> std::io::Result<bool> {
+        let dir = path.parent().unwrap_or(path);
+        let entries = read_dir_sorted(dir, self.progress)?;
+        let (layers, rescue) = self.enter(dir, &entries, layers, rescue);
+        let mut visit = Visit {
+            kept: false,
+            bytes: 0,
+            kept_bytes: 0,
+        };
+        let path = path.to_path_buf();
+        self.child(path, false, &layers, rescue, &mut visit, &mut Vec::new());
+        Ok(visit.kept)
     }
 
     /// A root inside a repository still keeps that repository's tracked files.

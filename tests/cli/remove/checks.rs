@@ -364,3 +364,29 @@ fn a_dry_run_answers_for_every_path_and_changes_nothing() {
     assert_eq!(super::contents(&sandbox.path("home")), before);
     assert!(!sandbox.path("state/tend/removed").exists());
 }
+
+/// What is held is neither backed up nor measured.
+#[test]
+fn no_root_may_lie_in_the_hold() {
+    let sandbox = sandbox();
+    let inner = sandbox.path("state/tend/removed/x/object");
+    fs::create_dir_all(&inner).unwrap();
+    symlink(&inner, sandbox.path("home/link")).unwrap();
+    let roots = [
+        inner.parent().unwrap().parent().unwrap(),
+        &inner,
+        &sandbox.path("home/link"),
+    ];
+    for root in roots {
+        let root = root.display();
+        for config in [
+            format!("backup_set(name = \"s\", roots = [\"{root}\"], to = [dest])\n"),
+            set(&sandbox, &format!("usage(roots = [\"{root}\"])\n")),
+        ] {
+            sandbox.config(&config);
+            let report = json(&sandbox, &["check-config"]);
+            assert_eq!(report["ok"], false, "{config}{report:#}");
+            assert!(report.to_string().contains("root-in-hold"), "{report:#}");
+        }
+    }
+}

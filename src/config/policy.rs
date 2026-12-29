@@ -1,6 +1,9 @@
 //! Backup schedule, retention and minimum archive age. Prune and check cadences are fixed.
 
 use crate::diagnostic::{Code, Diagnostic};
+use crate::locations::{Locations, canonical};
+use crate::usage::resolve;
+use std::path::Path;
 use std::time::Duration;
 
 use jiff::SignedDuration;
@@ -19,6 +22,17 @@ pub(super) fn archive_age(set: &str, text: &str) -> Result<Duration, Diagnostic>
                 ),
             )
         })
+}
+
+/// Why `root` may not be one: it is or lies in what `tend remove` holds.
+pub(super) fn in_hold(owner: &str, root: &Path, locations: &Locations) -> Option<Diagnostic> {
+    let real = |path: &Path| resolve(path).unwrap_or_else(|_| canonical(path));
+    let hold = real(&locations.removed_dir());
+    real(root).starts_with(&hold).then(|| {
+        let (root, hold) = (root.display(), hold.display());
+        let text = format!("{owner}: root {root} lies in what tend remove holds, {hold}");
+        Diagnostic::error(Code::RootInHold, text)
+    })
 }
 
 /// Backup interval when `every` is omitted.

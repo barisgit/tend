@@ -99,6 +99,9 @@ fn a_signature_holds_what_its_tool_writes() {
     }
     let store = dir.path().join(".bun");
     let bun = || super::scan::signature(dir.path(), &[".bun".to_owned()]).is_some();
+    fs::write(&store, "mine").unwrap();
+    assert!(!bun(), "a file is no store");
+    fs::remove_file(&store).unwrap();
     fs::create_dir(&store).unwrap();
     assert!(!bun());
     fs::create_dir(store.join("react@19.0.0")).unwrap();

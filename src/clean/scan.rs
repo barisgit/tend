@@ -212,8 +212,9 @@ pub fn signature(candidate: &Path, signatures: &[String]) -> Option<String> {
 
 fn written_by_tool(path: &Path, name: &str) -> bool {
     // Bun's is the store its isolated installs link into.
-    if name == ".bun" && path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-        return fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
+    if name == ".bun" {
+        return path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some());
     }
     let Some(text) = contents(path) else {
         return false;

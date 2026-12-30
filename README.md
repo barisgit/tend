@@ -15,6 +15,7 @@ from the daemon. Design and its reasons:
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
 | `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, failures and backoff; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend usage [--measure]` | Where the disk space goes: the biggest directories and what grew within the last week, from the daemon's last measurement or, with `--measure`, a new one ([below](#where-the-disk-space-goes)). Exit 1 when `usage(...)` is not declared or measuring failed, 75 when another measurement runs |
+| `tend projects` | Git repositories under backup roots, with local work and recorded sizes ([below](#local-git-work)). Offline; no fetch |
 | `tend browse [DIR] [--recorded]` | One level of a directory (default: home) with sizes, growth and what cannot be removed. Directories missing from the last measurement are measured now; `--recorded` shows only the measurement, at once |
 | `tend remove PATH... --dry-run` | What removing each path would mean, and a token for it; with `--token TOKEN...` it moves them into tend's hold ([below](#remove-files-by-hand)). Exit 1 when a path was not removed, 75 when a cleanup runs |
 | `tend removed [--restore ID...] [--purge ID... --permanent]` | What the hold keeps; puts it back, or deletes it for good |
@@ -23,6 +24,7 @@ from the daemon. Design and its reasons:
 | `tend restore PATH.tend` | Verify and restore one archived checkout beside its marker, without overwriting existing files |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd or systemd runs it |
 | `tend agent print [--program PATH]` | Prints a systemd user unit on Linux or a LaunchAgent plist on macOS; installs nothing |
+| `tend clean --command NAME [--dry-run]` | Run just this declared command, even in suggest mode, without asking `due`. Preview with `--dry-run` |
 | `tend clean [--dry-run] [--rule NAME] [--all]` | Plans cleanup (every candidate with the engine's verdict and size; suggest-only findings fold into one line per verdict unless `--all`), then removes the would-delete findings of `mode = "delete"` rules and runs the due `mode = "delete"` commands; `--rule` plans that rule alone, without commands; `--dry-run` stops after the plan. Exit 1 when a rule failed, a removal did not finish or a command or its `due` failed, 75 when another cleanup runs |
 
 Every command takes `--config PATH` and `--color auto|always|never` (auto: a terminal without
@@ -121,7 +123,13 @@ command(name = "pnpm-store", argv = ["pnpm", "store", "prune"],
         due = std_every("7d", low_disk = True), unless_running = ["pnpm"], mode = "delete")
 ```
 
-`due(ctx)` decides when it runs, evaluated each pass in a limited child process like a rule's
+Preview with `tend clean --command pnpm-store --dry-run`. Without `--dry-run`, naming the
+command gives consent even in suggest mode and skips `due`. Failure backoff, `unless_running`,
+the cleanup lock and timeout still apply. The run counts as `last_run`. Nothing else runs,
+including rules and recovery. With `--json`, read `data.runs` for the decision and `data.ran`
+for the result (empty when blocked or previewed).
+
+On scheduled and ordinary passes, `due(ctx)` decides when it runs, evaluated each pass in a limited child process like a rule's
 `evaluate`. `ctx` holds what rules see (`now`, `home`, `low_disk`, `free_bytes`) and
 `last_run`: `None`, or `finished` (Unix seconds), `low_disk` (whether that run started under low
 disk) and `ok`. `std_every(period, low_disk = False)` is due when the command never ran, its last
@@ -141,7 +149,7 @@ tend is stopped.
 | `not-due` | `due` returned `False`, or a failure holds it back |
 | `error` | `due` failed |
 | `blocked:G3` | A process named in `unless_running` runs, matched by executable and argument basenames (`node …/pnpm` counts as `pnpm`) |
-| `would-run` | Run by `tend clean` when `mode = "delete"`; `--dry-run` and suggest mode only show the argv |
+| `would-run` | Run by `tend clean` when `mode = "delete"`; `--command NAME` also runs suggest mode; `--dry-run` only shows the argv |
 
 A run writes `command-start` and `command-end` to the ledger and reports freed space as the change
 in free bytes around it, which is approximate.
@@ -207,6 +215,24 @@ a new folder tend takes off what vanished beside it: 4 GiB in the place of 2 GiB
 - `--json` stays short whatever the disk holds: the measurement, at most 10 biggest and 10 grown
   directories.
 
+## Local Git work
+
+`tend projects --json` lists `data.projects` in path order, one row per checkout or bare
+repository, including nested repositories and linked worktrees. If sets overlap, the first
+declared set wins. It reads no remote:
+**pushed means as of the last fetch or push**. `unpushed` counts commits on local branches,
+tags or HEADs but no remote-tracking branch. `other_refs` counts commits reachable only from
+other refs and names their namespaces. Stashes are separate. Linked rows share history;
+don't add their counts together.
+
+Each row also gives the set, `bytes` from the last usage sample or `null`, branch (`null`
+when detached), HEAD commit time, whether a remote is configured, changed and untracked
+file counts, linked worktrees outside the directory, and ignored files (count, logical bytes
+and up to five largest names, excluding standard cleanup artifacts and `.DS_Store`).
+Read `error` before interpreting counts: unknown or inapplicable answers are `null`, and
+when Git hides changes the count includes only those it could see.
+A directory that could not be walked appears in `data.walk_errors` and makes the command exit 1.
+
 ## Remove files by hand
 
 `tend remove` takes any file or folder of yours, not only build output. It first says what you would
@@ -225,7 +251,7 @@ tend removed --purge ID --permanent                   # deleted for good
 | Verdict | Meaning |
 |---|---|
 | `clear` | Selected by a backup set, now and in its last complete backup to every destination, and unchanged since, or signed build output |
-| `confirm` | Needs `--accept`: files no set selects or newer than the backup, Git work that is only here (changes, untracked files, unpushed commits, stashes), or a check that could not finish |
+| `confirm` | Needs `--accept`: files no set selects or newer than the backup, Git work that is only here (changes, untracked files, unpushed commits, other local refs, stashes), or a check that could not finish |
 | `refused` | Your home folder, a backup root, what tend or a local repository needs, a folder macOS guards, a mount, another volume, something in use, a repository whose worktrees lie elsewhere, an archive marker |
 
 The removal checks again and stops at a path that was replaced or has more to warn about than the

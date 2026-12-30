@@ -19,6 +19,7 @@ mod forget;
 mod loss;
 #[cfg(test)]
 mod node_install;
+mod projects;
 #[cfg(test)]
 mod remove;
 #[cfg(test)]

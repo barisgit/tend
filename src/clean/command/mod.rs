@@ -3,7 +3,7 @@
 //! A command is due when its `due(ctx)` returns `True`, evaluated in a contained child like a
 //! rule's `evaluate` ([`evaluate::due`]), with its last run from the cleanup ledger in
 //! `ctx.last_run`. The engine holds it back after failures ([`CommandHistory::backoff`]) and
-//! while a process named in its `unless_running` runs. Only `mode = "delete"` commands run, in
+//! while a process named in its `unless_running` runs. Only named or `mode = "delete"` commands run, in
 //! a real pass, each after a fresh `unless_running` check ([`runner`]); the rest are shown with
 //! the argv that would run.
 
@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 use jiff::Timestamp;
 use serde::Serialize;
 
-use super::evaluate;
 use super::quarantine::{self, Quarantine};
+use super::{Only, evaluate};
 use crate::config::{Config, DeclaredCommand, Mode};
 use crate::disk;
 use crate::locations::Locations;
@@ -88,13 +88,14 @@ pub struct Ran {
     pub detail: Option<String>,
 }
 
-/// Every declared command with its verdict at `now`.
+/// An explicit request bypasses the cadence function, not backoff or process checks.
 pub(super) fn plan(
     config: &Config,
     locations: &Locations,
     ctx: &evaluate::Ctx,
-    now: Timestamp,
+    requested: Option<&str>,
 ) -> Vec<Run> {
+    let now = Timestamp::now();
     if config.commands.is_empty() {
         return Vec::new();
     }
@@ -103,6 +104,7 @@ pub(super) fn plan(
     config
         .commands
         .iter()
+        .filter(|command| requested.is_none_or(|name| name == command.name))
         .map(|command| {
             let mut run = Run {
                 command: command.name.clone(),
@@ -134,7 +136,12 @@ pub(super) fn plan(
                 low_disk: r.low_disk,
                 ok: r.ok,
             });
-            match evaluate::due(&locations.config_file, &command.name, ctx.clone(), last_run) {
+            let due = if requested.is_some() {
+                Ok(true)
+            } else {
+                evaluate::due(&locations.config_file, &command.name, ctx.clone(), last_run)
+            };
+            match due {
                 Ok(true) => {
                     if let Some(why) = blocked(
                         &command.unless_running,
@@ -155,20 +162,21 @@ pub(super) fn plan(
         .collect()
 }
 
-/// Runs the delete-mode `would-run` commands in `runs`, each after a fresh `unless_running`
+/// Runs named or delete-mode `would-run` commands in `runs`, each after a fresh `unless_running`
 /// check, and records each in the ledger.
 pub(super) fn run_due(
     config: &Config,
     locations: &Locations,
     quarantine: &mut Quarantine,
     runs: &mut [Run],
+    only: Option<Only<'_>>,
     progress: &mut dyn FnMut(),
 ) -> Vec<Ran> {
     let mut ran = Vec::new();
-    for run in runs
-        .iter_mut()
-        .filter(|r| r.mode == Mode::Delete && r.verdict == RunVerdict::WouldRun)
-    {
+    for run in runs.iter_mut().filter(|r| {
+        (r.mode == Mode::Delete || only == Some(Only::Command(&r.command)))
+            && r.verdict == RunVerdict::WouldRun
+    }) {
         progress();
         stop_if_asked();
         let Some(declared) = config.commands.iter().find(|c| c.name == run.command) else {
@@ -268,6 +276,22 @@ pub(super) fn records(
             (command.name.clone(), record)
         })
         .collect()
+}
+
+/// Refresh just the named command's ledger facts. Its `due` was not evaluated.
+pub(super) fn refresh(
+    config: &Config,
+    locations: &Locations,
+    name: &str,
+    commands: &mut BTreeMap<String, CommandRecord>,
+) {
+    if let Some(mut current) = records(config, locations, &[]).remove(name) {
+        if let Some(before) = commands.get_mut(name) {
+            current.due_error = before.due_error.take();
+            current.due_failures = before.due_failures;
+        }
+        commands.insert(name.to_owned(), current);
+    }
 }
 
 fn ledger(locations: &Locations) -> std::path::PathBuf {

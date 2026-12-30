@@ -15,7 +15,7 @@ use super::guards::{self, OpenFiles, Protected};
 use super::install::Lockfiles;
 use super::quarantine::{Action, ActionResult, Quarantine};
 use super::scan::{self, Candidate};
-use super::{Finding, Guard, Plan, Verdict, plan, protected};
+use super::{Finding, Guard, Only, Plan, Verdict, plan, protected};
 use crate::config::{Config, Mode};
 use crate::disk;
 use crate::locations::Locations;
@@ -52,7 +52,7 @@ pub fn run(
     config: &Config,
     locations: &Locations,
     state: &StateDir,
-    only_rule: Option<&str>,
+    only: Option<Only<'_>>,
     trigger: &str,
     progress: &mut dyn FnMut(),
 ) -> anyhow::Result<Report> {
@@ -62,11 +62,68 @@ pub fn run(
     })?;
     let started = Timestamp::now();
     let mut quarantine = Quarantine::open(&locations.quarantine_dir(), state.ledger_file())?;
-    let recovered = quarantine.recover()?;
+    let requested = matches!(only, Some(Only::Command(_)));
+    let recovered = if requested {
+        Vec::new()
+    } else {
+        quarantine.recover()?
+    };
     progress();
     let free_before = disk::free_bytes(&locations.home);
-    let mut plan = plan(config, locations, only_rule, free_before);
+    let mut plan = plan(config, locations, only, free_before);
     progress();
+    let actions = if requested {
+        Vec::new()
+    } else {
+        remove_findings(config, locations, &mut plan, &mut quarantine, progress)
+    };
+    let ran = command::run_due(
+        config,
+        locations,
+        &mut quarantine,
+        &mut plan.runs,
+        only,
+        progress,
+    );
+    let report = Report {
+        free_after: disk::free_bytes(&locations.home),
+        plan,
+        recovered,
+        actions,
+        ran,
+        free_before,
+    };
+    let previous = state.read_clean()?;
+    if let Some(Only::Command(name)) = only {
+        // A command is not a pass. Never postpone the next pass or overwrite its totals.
+        // Before the first pass, the ledger alone holds the run.
+        if let Some(mut last) = previous
+            && !report.ran.is_empty()
+        {
+            command::refresh(config, locations, name, &mut last.commands);
+            state.write_clean(&lock, &last)?;
+        }
+    } else {
+        let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
+        record.commands = command::records(config, locations, &report.plan.runs);
+        count_due_failures(&mut record, previous.as_ref(), &report.plan.runs);
+        if let (Some(previous), Some(Only::Rule(name))) = (previous, only) {
+            carry_over(&mut record, previous, name);
+        }
+        state.write_clean(&lock, &record)?;
+    }
+    // A stop asked for after the last run, now that the pass is recorded.
+    command::stop_if_asked();
+    Ok(report)
+}
+
+fn remove_findings(
+    config: &Config,
+    locations: &Locations,
+    plan: &mut Plan,
+    quarantine: &mut Quarantine,
+    progress: &mut dyn FnMut(),
+) -> Vec<Action> {
     let protected = protected(config, locations);
     let mut moved = Vec::new();
     let mut actions = Vec::new();
@@ -105,26 +162,7 @@ pub fn run(
             actions.push(quarantine.finish(m, &open));
         }
     }
-    let ran = command::run_due(config, locations, &mut quarantine, &mut plan.runs, progress);
-    let report = Report {
-        free_after: disk::free_bytes(&locations.home),
-        plan,
-        recovered,
-        actions,
-        ran,
-        free_before,
-    };
-    let previous = state.read_clean()?;
-    let mut record = record(&report, previous.as_ref(), started, trigger, &quarantine);
-    record.commands = command::records(config, locations, &report.plan.runs);
-    count_due_failures(&mut record, previous.as_ref(), &report.plan.runs);
-    if let Some(previous) = previous.filter(|_| only_rule.is_some()) {
-        carry_over(&mut record, previous, only_rule);
-    }
-    state.write_clean(&lock, &record)?;
-    // A stop asked for after the last run, now that the pass is recorded.
-    command::stop_if_asked();
-    Ok(report)
+    actions
 }
 
 /// Passes in a row each command's `due` failed. A pass that did not evaluate it (limited to
@@ -149,9 +187,9 @@ fn count_due_failures(record: &mut CleanRecord, previous: Option<&CleanRecord>, 
 
 /// A pass limited to one rule says nothing about the other rules' failures: keep what the
 /// last pass recorded.
-fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only_rule: Option<&str>) {
+fn carry_over(record: &mut CleanRecord, previous: CleanRecord, only: &str) {
     for (rule, failure) in previous.rule_failures {
-        if Some(rule.as_str()) != only_rule {
+        if rule != only {
             record.rule_failures.entry(rule).or_insert(failure);
         }
     }

@@ -33,6 +33,7 @@ behavior. Open work and questions are GitHub issues on `barisgit/tend`.
 | `src/daemon/` | `tend daemon`: passes, worker processes, the stall watchdog, wake and disk probes, notifications |
 | `src/archive/` | Repository eligibility, the archive's selection (the set's backup minus standard artifacts; anything else excluded blocks), verified archive copies, durable markers, checkout retirement and restore |
 | `src/clean/` | Cleanup: candidate scan, rule `evaluate` and command `due` in a contained child, engine guards and verdicts, the lockfile proof for `node_modules`, the action-time recheck, quarantine, ledger and recovery, declared commands and their runner |
+| `src/projects.rs` | Offline repository inventory and ignored files; shares Git queries with removal in `src/remove/git.rs` |
 | `src/remove/` | Removal by hand: the check (protected places, the tree, backup records, Git work), its token, the hold with receipts, restore and purge |
 | `src/browse.rs` | One level of a directory with sizes, from the usage sample or live |
 | `src/usage/` | Disk usage: the measuring walk, macOS's private folders and second routes, samples, what is biggest and what grew |

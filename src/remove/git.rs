@@ -7,6 +7,9 @@
 //! that name programs are overridden instead. What only a filter program could tell is reported
 //! as a check that did not finish.
 
+mod history;
+pub(crate) use history::history;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
@@ -130,17 +133,22 @@ impl Repo {
     /// The repository itself goes: its commits, its stashes and what other worktrees need.
     fn stores(&mut self, dir: &Path, removed: &Path) -> Checked {
         self.facts.extend(needed(&self.name, dir, removed));
-        // `--all` includes a detached HEAD, here and in every worktree.
-        let all = ["--exclude=refs/stash", "--all", "--not", "--remotes"];
-        self.commits(dir, &all, "on no remote branch")?;
-        if git(dir, &["rev-parse", "--verify", "--quiet", "refs/stash"]).is_err() {
-            return Ok(());
-        }
-        // All but the newest are named only by the reference's log, which may be missing.
-        let mut stashes = list(dir, &["--walk-reflogs", "refs/stash"])?;
-        if stashes.is_empty() {
-            stashes = list(dir, &["--no-walk", "refs/stash"])?;
-        }
+        let history = history(dir)?;
+        self.found(
+            "unpushed",
+            "commit",
+            "commits",
+            "on no remote branch",
+            &history.unpushed,
+        );
+        let names = history
+            .namespaces
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let whose = format!("reachable only from other refs ({names})");
+        self.found("other-refs", "commit", "commits", &whose, &history.other);
+        let stashes = stashes(dir)?;
         self.found("stashed", "stash entry", "stash entries", "", &stashes);
         Ok(())
     }
@@ -154,38 +162,12 @@ impl Repo {
     /// Changed and untracked files, only `inside` when given. A submodule or nested repository is
     /// looked at on its own.
     fn status(&mut self, work_tree: &Path, inside: Option<&Path>) -> Checked {
-        let inside = inside.map(Path::as_os_str);
-        let within = |args: &[&'static str]| {
-            let args = args.iter().map(OsStr::new).chain(inside);
-            args.map(OsStr::to_owned).collect::<Vec<_>>()
-        };
-        let filters = filters(work_tree)?;
-        let mut status = command(work_tree, &within(&STATUS));
-        for (n, (key, value)) in filters.iter().enumerate() {
-            status
-                .env(format!("GIT_CONFIG_KEY_{n}"), OsStr::from_bytes(key))
-                .env(format!("GIT_CONFIG_VALUE_{n}"), value);
-        }
-        status.env("GIT_CONFIG_COUNT", filters.len().to_string());
-        let output = run(status)?;
-        let (mut changed, mut untracked, mut unstaged) = (Vec::new(), Vec::new(), Vec::new());
-        for entry in fields(&output).filter(|e| e.len() > 3) {
-            let name = &entry[3..];
-            match &entry[..2] {
-                b"??" if name.ends_with(b"/") => {}
-                b"??" => untracked.push(text(name)),
-                b" M" if !filters.is_empty() => unstaged.push(name),
-                _ => changed.push(text(name)),
-            }
-        }
-        let unknown = filtered(work_tree, &unstaged)?;
-        changed.extend(
-            unstaged
-                .iter()
-                .filter(|n| !unknown.contains(*n))
-                .map(|n| text(n)),
-        );
-        changed.sort_unstable();
+        let Changes {
+            changed,
+            untracked,
+            unknown,
+            hidden,
+        } = changes(work_tree, inside, None)?;
         let (one, many) = ("uncommitted change", "uncommitted changes");
         self.found("uncommitted", one, many, "", &changed);
         self.found(
@@ -196,17 +178,10 @@ impl Repo {
             &untracked,
         );
 
-        let unknown: Vec<String> = unknown.iter().map(|n| text(n)).collect();
         let (one, many) = ("file", "files");
         let why = "whose changes only its own filter program could tell, which tend does not run";
         self.found("check-incomplete", one, many, why, &unknown);
-        let index = run(command(work_tree, &within(&["ls-files", "-v", "-z", "--"])))?;
-        let hidden: Vec<String> = fields(&index)
-            .filter(|entry| {
-                entry.len() > 2 && hides(entry[0], &work_tree.join(OsStr::from_bytes(&entry[2..])))
-            })
-            .map(|entry| text(&entry[2..]))
-            .collect();
+        let hidden = hidden?;
         let why = "Git is told to report no changes of";
         self.found("hidden-changes", one, many, why, &hidden);
         Ok(())
@@ -231,6 +206,181 @@ impl Repo {
         let fact = Fact::warn(code, &self.name, items.len() as u64, text);
         self.facts.push(fact);
     }
+}
+
+/// Keep the other answers even if the second index query failed.
+pub(crate) struct Changes {
+    pub changed: Vec<String>,
+    pub untracked: Vec<String>,
+    pub unknown: Vec<String>,
+    pub hidden: Result<Vec<String>, String>,
+}
+
+/// One protected status walk for both modified and ignored files. Removal does not need
+/// ignored names and leaves ignored directories closed.
+pub(crate) fn checkout(
+    work_tree: &Path,
+) -> (Result<Changes, String>, Result<Vec<PathBuf>, String>) {
+    let mut names = Vec::new();
+    let status = changes(work_tree, None, Some(&mut names));
+    // Even when status fails (for example, in a filter check), Git may still know ignored names.
+    let ignored = if status.is_ok() {
+        Ok(names)
+    } else {
+        ignored(work_tree)
+    };
+    (status, ignored)
+}
+
+fn changes(
+    work_tree: &Path,
+    inside: Option<&Path>,
+    mut ignored: Option<&mut Vec<PathBuf>>,
+) -> Result<Changes, String> {
+    check_root(work_tree)?;
+    let inside = inside.map(Path::as_os_str);
+    let within = |args: &[&'static str]| {
+        let args = args.iter().map(OsStr::new).chain(inside);
+        args.map(OsStr::to_owned).collect::<Vec<_>>()
+    };
+    let filters = filters(work_tree)?;
+    let mut args = STATUS.to_vec();
+    if ignored.is_some() {
+        args.insert(1, "--ignored");
+    }
+    let mut status = command(work_tree, &within(&args));
+    for (n, (key, value)) in filters.iter().enumerate() {
+        status
+            .env(format!("GIT_CONFIG_KEY_{n}"), OsStr::from_bytes(key))
+            .env(format!("GIT_CONFIG_VALUE_{n}"), value);
+    }
+    status.env("GIT_CONFIG_COUNT", filters.len().to_string());
+    let output = run(status)?;
+    let (mut changed, mut untracked, mut unstaged) = (Vec::new(), Vec::new(), Vec::new());
+    for entry in fields(&output).filter(|e| e.len() > 3) {
+        let name = &entry[3..];
+        match &entry[..2] {
+            b"??" | b"!!" if name.ends_with(b"/") => {}
+            b"!!" => {
+                if let Some(names) = &mut ignored {
+                    names.push(PathBuf::from(OsStr::from_bytes(name)));
+                }
+            }
+            b"??" => untracked.push(text(name)),
+            b" M" if !filters.is_empty() => unstaged.push(name),
+            _ => changed.push(text(name)),
+        }
+    }
+    let unknown = filtered(work_tree, &unstaged)?;
+    changed.extend(
+        unstaged
+            .iter()
+            .filter(|n| !unknown.contains(*n))
+            .map(|n| text(n)),
+    );
+    changed.sort_unstable();
+    let unknown: Vec<String> = unknown.iter().map(|n| text(n)).collect();
+    let hidden = run(command(work_tree, &within(&["ls-files", "-v", "-z", "--"]))).map(|index| {
+        fields(&index)
+            .filter(|entry| {
+                entry.len() > 2 && hides(entry[0], &work_tree.join(OsStr::from_bytes(&entry[2..])))
+            })
+            .map(|entry| text(&entry[2..]))
+            .collect()
+    });
+    Ok(Changes {
+        changed,
+        untracked,
+        unknown,
+        hidden,
+    })
+}
+
+pub(crate) fn stashes(dir: &Path) -> Result<Vec<String>, String> {
+    // rev-parse can succeed with a warning and no id for a broken ref.
+    let output = command(dir, &["rev-parse", "--revs-only", "refs/stash"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(format!(
+            "cannot read refs/stash: {}",
+            text(&output.stderr).trim()
+        ));
+    }
+    if output.stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    // All but the newest are named only by the reference's log, which may be missing.
+    let stashes = list(dir, &["--walk-reflogs", "refs/stash"])?;
+    if stashes.is_empty() {
+        list(dir, &["--no-walk", "refs/stash"])
+    } else {
+        Ok(stashes)
+    }
+}
+
+pub(crate) fn is_bare(dir: &Path) -> Result<bool, String> {
+    Ok(git(dir, &["rev-parse", "--is-bare-repository"])? == b"true\n")
+}
+
+/// Don't attribute status from a configured core.worktree elsewhere to this folder.
+fn check_root(dir: &Path) -> Checked {
+    let root = git(dir, &["rev-parse", "--show-toplevel"])?;
+    let root = Path::new(OsStr::from_bytes(root.strip_suffix(b"\n").unwrap_or(&root)));
+    if canonical(root) != canonical(dir) {
+        return Err(format!("Git work tree is elsewhere: {}", root.display()));
+    }
+    Ok(())
+}
+
+fn ignored(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    check_root(dir)?;
+    let output = git(
+        dir,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ],
+    )?;
+    // Git reports a nested repository as a directory; it has its own row.
+    Ok(fields(&output)
+        .filter(|name| !name.ends_with(b"/"))
+        .map(|name| PathBuf::from(OsStr::from_bytes(name)))
+        .collect())
+}
+
+pub(crate) fn head(dir: &Path) -> Result<(Option<String>, Option<jiff::Timestamp>), String> {
+    let head = command(dir, &["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let branch = match head.status.code() {
+        Some(0) => Some(
+            text(&head.stdout)
+                .trim_end()
+                .trim_start_matches("refs/heads/")
+                .to_owned(),
+        ),
+        Some(1) => None, // detached HEAD
+        _ => return Err(text(&head.stderr).trim().to_owned()),
+    };
+    if branch.is_some() && git(dir, &["rev-parse", "--revs-only", "HEAD"])?.is_empty() {
+        return Ok((branch, None));
+    }
+    let last = git(dir, &["rev-list", "-1", "--timestamp", "HEAD", "--"])?;
+    let seconds = text(&last)
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid Git commit time")?;
+    let at = jiff::Timestamp::from_second(seconds).map_err(|e| e.to_string())?;
+    Ok((branch, Some(at)))
+}
+
+pub(crate) fn has_remote(dir: &Path) -> Result<bool, String> {
+    Ok(!git(dir, &["remote"])?.is_empty())
 }
 
 const STATUS: [&str; 7] = [
@@ -305,7 +455,9 @@ fn command(dir: &Path, args: &[impl AsRef<OsStr>]) -> Command {
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
     // In a repository itself, git would go to the work tree it names, which may be gone.
-    if !dir.join(".git").exists() {
+    if dir.join(".git").symlink_metadata().is_ok() {
+        command.env("GIT_DIR", ".git");
+    } else {
         command.env("GIT_DIR", ".").env("GIT_WORK_TREE", ".");
     }
     command
@@ -335,7 +487,7 @@ fn list(dir: &Path, range: &[&str]) -> Result<Vec<String>, String> {
 }
 
 /// The git directory of a work tree: `.git`, or where a `.git` file points.
-fn git_dir(work_tree: &Path) -> Result<PathBuf, String> {
+pub(crate) fn git_dir(work_tree: &Path) -> Result<PathBuf, String> {
     let dot_git = work_tree.join(".git");
     if dot_git.is_dir() {
         return Ok(canonical(&dot_git));
@@ -347,7 +499,7 @@ fn git_dir(work_tree: &Path) -> Result<PathBuf, String> {
 }
 
 /// Where a linked worktree's git directory finds the shared one; itself for any other.
-fn common_dir(git_dir: &Path) -> PathBuf {
+pub(crate) fn common_dir(git_dir: &Path) -> PathBuf {
     fs::read_to_string(git_dir.join("commondir")).map_or_else(
         |_| git_dir.to_path_buf(),
         |dir| canonical(&git_dir.join(dir.trim())),
@@ -368,7 +520,7 @@ fn repository_around(path: &Path) -> Option<&Path> {
 fn needed(name: &str, dir: &Path, removed: &Path) -> Option<Fact> {
     let text = match worktrees_outside(dir, removed) {
         Ok(outside) => {
-            let outside = outside?.display().to_string();
+            let outside = outside.first()?.display().to_string();
             format!(
                 "{name} is the repository of the linked worktree {outside}, which would stop working"
             )
@@ -380,13 +532,14 @@ fn needed(name: &str, dir: &Path, removed: &Path) -> Option<Fact> {
     Some(Fact::refuse("worktrees", text))
 }
 
-/// A linked worktree of the repository at `common` that lies outside `removed`. One that is gone
+/// Linked worktrees of the repository at `common` that lie outside `removed`. One that is gone
 /// does not count, unless it is locked: then its disk may only be away.
-fn worktrees_outside(common: &Path, removed: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn worktrees_outside(common: &Path, removed: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut outside = Vec::new();
     let list = common.join("worktrees");
     let entries = match fs::read_dir(&list) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(outside),
         Err(e) => return Err(format!("{}: {e}", list.display())),
     };
     for entry in entries {
@@ -408,10 +561,11 @@ fn worktrees_outside(common: &Path, removed: &Path) -> Result<Option<PathBuf>, S
         }
         let there = presence::look(&dot_git).map_or(true, |meta| meta.is_some());
         if there || entry.join("locked").exists() {
-            return Ok(Some(work_tree));
+            outside.push(work_tree);
         }
     }
-    Ok(None)
+    outside.sort();
+    Ok(outside)
 }
 
 #[cfg(test)]

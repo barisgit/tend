@@ -551,3 +551,5 @@ fn check_config_rejects_unresolvable_and_invalid_commands() {
     let check = sandbox.tend_json(&["check-config", "--json"]);
     assert_eq!(check["diagnostics"][0]["code"], "starlark", "{check:#}");
 }
+
+mod on_demand;

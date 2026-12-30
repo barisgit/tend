@@ -74,7 +74,7 @@ fn work_that_is_nowhere_else_is_counted_and_named() {
         "{unpushed}"
     );
     assert!(
-        unpushed.contains("loose") && unpushed.ends_with(", ..."),
+        unpushed.matches("idea ").count() == 5 && unpushed.ends_with(", ..."),
         "{unpushed}"
     );
 
@@ -454,4 +454,27 @@ fn a_signed_build_folder_that_is_a_repository_is_not_build_output() {
             "{check:#}"
         );
     }
+}
+
+#[test]
+fn checkpoint_refs_are_not_unpushed_branches_but_removal_still_warns() {
+    let sandbox = sandbox();
+    let app = repository(&sandbox);
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "checkpoint"]);
+    git(&app, &["update-ref", "refs/checkpoints/one", "HEAD"]);
+    git(&app, &["update-ref", "refs/checkpoints/two", "HEAD"]);
+    git(&app, &["reset", "--hard", "-q", "origin/main"]);
+    let report = sandbox.tend_json(&["projects", "--json"]);
+    let row = &report["data"]["projects"][0];
+    assert_eq!(row["unpushed"], 0, "{report}");
+    assert_eq!(
+        row["other_refs"],
+        serde_json::json!({"count":1,"namespaces":["refs/checkpoints"]})
+    );
+    let check = checked(&sandbox, &app);
+    assert_eq!(codes(&check, "warn"), ["other-refs"], "{check}");
+    assert!(
+        fact(&check, "other-refs")
+            .contains("1 commit reachable only from other refs (refs/checkpoints)")
+    );
 }

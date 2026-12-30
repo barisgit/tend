@@ -14,6 +14,7 @@ mod check_config;
 mod clean;
 mod daemon;
 pub(crate) mod output;
+mod projects;
 mod remove;
 mod status;
 mod usage;
@@ -177,6 +178,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List Git repositories under backup roots and local work, offline.
+    ///
+    /// Pushed means as of the last fetch or push. Sizes come only from the last usage sample.
+    #[command(after_help = "Examples:\n  tend projects\n  tend projects --json")]
+    Projects {
+        /// Print the JSON envelope instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// List one level of a directory with sizes: what is in it, what grew, what cannot go.
     ///
     /// Sizes come from the last usage measurement; what that does not hold is measured now. Links
@@ -222,23 +232,10 @@ enum Command {
     /// everything else is listed with the engine's verdict. Suggest-only findings are folded into
     /// one line per verdict unless `--all` is given.
     #[command(
-        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --all\n  tend clean --dry-run --rule artifacts --json\n  tend clean\n\n\
-                      Exit: 0 done, 1 a rule failed or a removal was incomplete, 75 another tend process is cleaning."
+        after_help = "Examples:\n  tend clean --dry-run\n  tend clean --dry-run --all\n  tend clean --dry-run --rule artifacts --json\n  tend clean --command prune\n  tend clean\n\n\
+                      Exit: 0 done, 1 a command, rule or removal failed, 75 another tend process is cleaning."
     )]
-    Clean {
-        /// Plan only: show the findings and verdicts; delete nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Only this rule.
-        #[arg(long, value_name = "NAME")]
-        rule: Option<String>,
-        /// List every finding, including suggest-only ones.
-        #[arg(long)]
-        all: bool,
-        /// Print the JSON envelope instead of text; it always lists every finding.
-        #[arg(long)]
-        json: bool,
-    },
+    Clean(clean::Flags),
     /// Check a destination and run its restore drill now; set or clear `damaged`.
     ///
     /// Checks the structure plus the next of 20 data buckets, then restores a random sample of
@@ -377,6 +374,9 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Usage { measure, json } => with_config(&locations, "usage", json, |c| {
             Ok(usage::run(c, &locations, &state, measure, json))
         }),
+        Command::Projects { json } => with_config(&locations, "projects", json, |c| {
+            projects::run(c, &state, json)
+        }),
         Command::Browse {
             dir,
             recorded,
@@ -401,14 +401,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Daemon { poll, stall } => daemon::run(&locations, &state, poll, stall),
         Command::Internal(command) => run_internal(command, &locations, &state),
         Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
-        Command::Clean {
-            rule,
-            dry_run,
-            all,
-            json,
-        } => with_config(&locations, "clean", json, |c| {
-            let flags = clean::Flags { dry_run, all, json };
-            clean::run(c, &locations, &state, rule.as_deref(), flags)
+        Command::Clean(flags) => with_config(&locations, "clean", flags.json, |c| {
+            clean::run(c, &locations, &state, &flags)
         }),
     };
     result.unwrap_or_else(|e| {

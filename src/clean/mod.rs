@@ -130,12 +130,19 @@ pub struct RuleError {
     pub error: String,
 }
 
-/// Plans a cleanup pass over `config`'s rules (only `only_rule` when given). `free` is the
+/// Limit a pass to one rule or explicitly request one command, never both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Only<'a> {
+    Rule(&'a str),
+    Command(&'a str),
+}
+
+/// Plans a cleanup pass over the selected rules and commands. `free` is the
 /// home volume's free space, which decides `ctx.low_disk`.
 pub fn plan(
     config: &Config,
     locations: &Locations,
-    only_rule: Option<&str>,
+    only: Option<Only<'_>>,
     free: Option<u64>,
 ) -> Plan {
     let now = SystemTime::now();
@@ -147,10 +154,10 @@ pub fn plan(
     };
     let mut plan = Plan {
         findings: Vec::new(),
-        runs: if only_rule.is_none() {
-            command::plan(config, locations, &ctx, jiff::Timestamp::now())
-        } else {
-            Vec::new()
+        runs: match only {
+            Some(Only::Rule(_)) => Vec::new(),
+            Some(Only::Command(name)) => command::plan(config, locations, &ctx, Some(name)),
+            None => command::plan(config, locations, &ctx, None),
         },
         rule_errors: Vec::new(),
         walk_errors: Vec::new(),
@@ -159,7 +166,7 @@ pub fn plan(
     let rules: Vec<&Rule> = config
         .rules
         .iter()
-        .filter(|r| only_rule.is_none_or(|name| r.name == name))
+        .filter(|r| only.is_none_or(|selection| selection == Only::Rule(&r.name)))
         .collect();
     if !rules.is_empty() {
         plan_rules(config, locations, &rules, &ctx, now, &mut plan);
@@ -254,6 +261,14 @@ pub(crate) fn regenerable(
         )),
         Verdict::SuggestCovered => Err(format!("{} is backed up", candidate.artifact)),
     }
+}
+
+/// Recognized build output without measuring it or asking whether it is idle.
+pub(crate) fn is_artifact(path: &Path, table: &[Artifact]) -> bool {
+    build_output(path, table).is_some()
+        || (scan::row_at(path, table).is_some_and(|row| row.bun_install)
+            && Lockfiles::default().prove(path).is_some()
+            && tracked_files(path).is_ok())
 }
 
 /// What the table and a signature say made a directory.

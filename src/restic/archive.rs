@@ -36,9 +36,10 @@ struct Snapshot {
 }
 
 impl Restic<'_> {
-    /// Back up `.` so the snapshot root contains the tree, not its absolute ancestors.
-    /// `exclude` holds exact absolute lines; restic matches them against `path` joined
-    /// with each entry, so `PWD` names `path` as given rather than the inherited directory.
+    /// Back up `path` by its name alone, so the snapshot holds that directory with its own
+    /// metadata, not its absolute ancestors. `exclude` holds exact absolute lines; restic matches
+    /// them against its working directory joined with each entry, so `PWD` names `path`'s parent
+    /// as given rather than the inherited directory.
     pub fn archive(
         &self,
         machine: &str,
@@ -48,11 +49,15 @@ impl Restic<'_> {
     ) -> anyhow::Result<String> {
         let base = std::env::current_dir()?;
         let exclude = base.join(exclude);
+        let (parent, name) = path
+            .parent()
+            .zip(path.file_name())
+            .context("archive path has no name")?;
         let (output, _) = self.archive_output(
             || {
                 let mut cmd = self.command_from(&base);
-                cmd.current_dir(path)
-                    .env("PWD", path)
+                cmd.current_dir(parent)
+                    .env("PWD", parent)
                     .args(["backup", "--exclude-file"]);
                 cmd.arg(&exclude).args([
                     "--json",
@@ -62,8 +67,9 @@ impl Restic<'_> {
                     machine,
                     "--tag",
                     TAG,
-                    ".",
+                    "--",
                 ]);
+                cmd.arg(name);
                 cmd
             },
             progress,
@@ -302,16 +308,18 @@ mod tests {
             &destination.keep,
         )?;
         restic.restore_archive("host", &id, target, &mut || {})?;
-        assert_eq!(fs::read(target.join("ignored"))?, [0, 255]);
+        assert_eq!(fs::read_dir(target)?.count(), 1);
+        let restored = target.join("source");
+        assert_eq!(fs::read(restored.join("ignored"))?, [0, 255]);
         assert_eq!(
-            fs::read_to_string(target.join(".git/HEAD"))?,
+            fs::read_to_string(restored.join(".git/HEAD"))?,
             "ref: refs/heads/main"
         );
         assert_eq!(
-            fs::read_link(target.join("link"))?,
+            fs::read_link(restored.join("link"))?,
             std::path::Path::new("ignored")
         );
-        assert_eq!(fs::read_dir(target)?.count(), 4);
+        assert_eq!(fs::read_dir(&restored)?.count(), 4);
         assert!(
             restic
                 .restore_archive("host", &id, target, &mut || {})

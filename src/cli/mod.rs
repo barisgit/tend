@@ -101,11 +101,19 @@ fn apply_color(choice: ColorChoice) {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Preview or archive inactive, fully pushed repositories in opted-in backup sets.
+    /// Preview or archive fully pushed repositories: the ones you name, or the inactive ones in
+    /// opted-in backup sets.
     #[command(
-        after_help = "Examples:\n  tend archive --dry-run --json\n  tend archive --apply\n\nOnly sets with archive_after participate. Apply verifies every copy, then removes the checkout."
+        after_help = "Examples:\n  tend archive --dry-run --json\n  tend archive --apply\n  tend archive ~/code/demo --dry-run\n  tend archive ~/code/demo --apply\n\n\
+                      Without PATH only sets with archive_after participate. A named project needs neither that nor to be inactive.\n\
+                      Apply verifies every copy, then removes the checkout.\n\n\
+                      Exit: 0 done, 1 an archive failed or a named project was refused by --apply, \
+                      75 another tend process holds the cleanup or a destination."
     )]
     Archive {
+        /// Repositories in a backup set to archive now.
+        #[arg(value_name = "PATH")]
+        paths: Vec<PathBuf>,
         /// Inspect local evidence without contacting remotes or changing repositories.
         #[arg(long, required_unless_present = "apply", conflicts_with = "apply")]
         dry_run: bool,
@@ -353,8 +361,10 @@ pub fn run(cli: Cli) -> ExitCode {
     };
     let state = StateDir::new(locations.state_dir.clone());
     let result = match command {
-        Command::Archive { apply, json, .. } => with_config(&locations, "archive", json, |c| {
-            Ok(archive::run(c, &locations, &state, apply, json))
+        Command::Archive {
+            paths, apply, json, ..
+        } => with_config(&locations, "archive", json, |c| {
+            Ok(archive::run(c, &locations, &state, &paths, apply, json))
         }),
         Command::Restore { marker, json } => with_config(&locations, "restore", json, |c| {
             Ok(archive::restore(c, &locations, &state, &marker, json))

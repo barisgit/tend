@@ -1,5 +1,6 @@
 //! Inspect whole work trees, never following links. The fingerprint covers the same
-//! paths, types, permissions, bytes and symlink targets on both sides of a restore.
+//! paths, types, permissions, bytes and symlink targets on both sides of a restore, and the
+//! permissions of the work tree's own directory.
 //! Discarded paths stay out of it. Their names, types, sizes, times and inodes get a separate
 //! fingerprint to detect changes between selection and removal.
 use std::collections::BTreeSet;
@@ -20,6 +21,8 @@ pub(super) struct Measure {
     pub idle: Duration,
     /// Everything outside omitted subtrees, contents included when measured with contents.
     pub digest: String,
+    /// [`Self::digest`] without the directory itself, as version 1 markers recorded it.
+    pub digest_v1: String,
     /// Metadata of everything inside omitted subtrees.
     pub omitted: String,
 }
@@ -121,11 +124,14 @@ pub(super) fn measure(
         }
     }
     ensure!(found == omit.len(), "an omitted path is missing");
+    let digest_v1 = hash.finalize().to_hex().to_string();
+    hash.update(&top.mode().to_le_bytes());
     Ok(Measure {
         bytes,
         logical,
         idle: SystemTime::now().duration_since(newest).unwrap_or_default(),
         digest: hash.finalize().to_hex().to_string(),
+        digest_v1,
         omitted: omitted.finalize().to_hex().to_string(),
     })
 }

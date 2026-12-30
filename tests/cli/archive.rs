@@ -1,4 +1,7 @@
 //! Archiving leaves a durable pointer, never a partial or overwritten checkout.
+mod named;
+mod restore;
+
 use super::fixture::{Sandbox, assert_success, cargo_project, git, write};
 use std::os::unix::fs::PermissionsExt as _;
 use std::{fs, path::Path, process::Command};
@@ -292,14 +295,17 @@ fn an_archive_without_its_artifacts_restores_what_backup_keeps() {
     let marker = s.path("code/demo.tend");
     assert!(marker.is_file() && !repo.exists(), "{report}");
     let uploaded = s.snapshot_paths();
-    assert!(uploaded.contains(Path::new("/.env")), "{uploaded:?}");
-    assert!(!uploaded.contains(Path::new("/.DS_Store")), "{uploaded:?}");
+    assert!(uploaded.contains(Path::new("/demo/.env")), "{uploaded:?}");
     assert!(
-        uploaded.contains(Path::new("/folder/.DS_Store")),
+        !uploaded.contains(Path::new("/demo/.DS_Store")),
         "{uploaded:?}"
     );
     assert!(
-        !uploaded.iter().any(|p| p.starts_with("/target")),
+        uploaded.contains(Path::new("/demo/folder/.DS_Store")),
+        "{uploaded:?}"
+    );
+    assert!(
+        !uploaded.iter().any(|p| p.starts_with("/demo/target")),
         "{uploaded:?}"
     );
     assert!(s.read("code/demo.tend").contains("\"target\""));
@@ -578,23 +584,4 @@ printf 'fcwd\nn/\n'
     assert_eq!(report["data"]["failed"], 1, "{report}");
     assert_eq!(s.read("code/demo/note"), "edited\n");
     assert!(!s.path("code/demo.tend").exists());
-}
-
-#[test]
-fn restore_never_publishes_over_an_interrupted_retirement() {
-    let s = project();
-    s.init_repo("repo");
-    assert_success(&s, &["archive", "--apply"]);
-    let held = "state/tend/archives/receipt-interrupted/checkout/note";
-    write(&s.path(held), "newer original");
-    write(
-        &s.path("state/tend/archives/receipt-interrupted/path"),
-        s.path("code/demo").to_str().unwrap(),
-    );
-    let marker = s.path("code/demo.tend");
-    let result = s.tend(&["restore", marker.to_str().unwrap()]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("interrupted archive"));
-    assert!(marker.exists() && !s.path("code/demo").exists());
-    assert_eq!(s.read(held), "newer original");
 }

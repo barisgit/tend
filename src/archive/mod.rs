@@ -1,4 +1,5 @@
-//! Opt-in retirement of whole repositories. Preview is offline and non-destructive;
+//! Retirement of whole repositories: inactive ones in sets that opt in, and any the user
+//! names. Preview is offline and non-destructive;
 //! apply independently proves the Git and restic copies before moving any source.
 //! The archive holds the backup set's selection of the checkout. See [`selection`] for
 //! exclusions that allow retirement.
@@ -42,13 +43,40 @@ pub struct Session<'a> {
     pub state: &'a StateDir,
 }
 
+impl Entry {
+    fn blocked(path: &Path, reason: String) -> Self {
+        Self {
+            path: path.to_owned(),
+            bytes: 0,
+            verdict: "blocked",
+            reason,
+            discards: Vec::new(),
+            blockers: Vec::new(),
+        }
+    }
+}
+
 impl Session<'_> {
-    pub fn run(&self, apply: bool, progress: &mut dyn FnMut()) -> Result<Vec<Entry>> {
-        if !self.config.archiving_enabled() {
+    /// One entry per project in `named`; with none, the inactive projects of opted-in sets.
+    /// Naming a project is consent: neither `archive_after` nor its age counts then.
+    pub fn run(
+        &self,
+        named: &[PathBuf],
+        apply: bool,
+        progress: &mut dyn FnMut(),
+    ) -> Result<Vec<Entry>> {
+        if named.is_empty() && !self.config.archiving_enabled() {
             return Ok(Vec::new());
         }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for path in named {
+            let path = resolve(path)?;
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
         if !apply {
-            return self.scan(false, progress);
+            return self.scan(&paths, false, progress);
         }
         let lock = self.state.lock_clean()?;
         // Acquire each participating destination once, before any checkout moves.
@@ -57,14 +85,25 @@ impl Session<'_> {
             .config
             .sets
             .iter()
-            .filter(|set| set.archive_after.is_some())
+            .filter(|set| {
+                if paths.is_empty() {
+                    set.archive_after.is_some()
+                } else {
+                    paths.iter().any(|path| holds(set, path))
+                }
+            })
             .flat_map(|set| &set.to)
             .collect::<std::collections::BTreeSet<_>>();
         let _locks = destinations
             .into_iter()
             .map(|name| self.state.lock_destination(name))
             .collect::<Result<Vec<_>, _>>()?;
-        let result = marker::prepare(self.locations).and_then(|()| self.scan(true, progress));
+        let result =
+            marker::prepare(self.locations).and_then(|()| self.scan(&paths, true, progress));
+        // The record is the scheduled pass's: whoever named the projects sees their outcome.
+        if !paths.is_empty() {
+            return result;
+        }
         let error = match &result {
             Err(e) => Some(format!("{e:#}")),
             Ok(entries) => entries
@@ -76,7 +115,12 @@ impl Session<'_> {
         result
     }
 
-    fn scan(&self, apply: bool, progress: &mut dyn FnMut()) -> Result<Vec<Entry>> {
+    fn scan(
+        &self,
+        named: &[PathBuf],
+        apply: bool,
+        progress: &mut dyn FnMut(),
+    ) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
         let protected = clean::protected(self.config, self.locations);
         let table = config::std_artifacts()?;
@@ -84,6 +128,12 @@ impl Session<'_> {
             table: &table,
             protected: &protected,
         };
+        if !named.is_empty() {
+            return named
+                .iter()
+                .map(|path| self.named(path, &judge, apply, progress))
+                .collect();
+        }
         for set in &self.config.sets {
             let Some(after) = set.archive_after else {
                 continue;
@@ -101,20 +151,7 @@ impl Session<'_> {
                     open,
                 };
                 for path in &report.work_trees {
-                    let mut entry = scan.inspect(path, progress);
-                    if apply && entry.verdict == "candidate" {
-                        match self.archive(set, path, after, &entry.discards, &judge, progress) {
-                            Ok(()) => {
-                                entry.verdict = "archived";
-                                entry.reason.clear();
-                            }
-                            Err(e) => {
-                                entry.verdict = "failed";
-                                entry.reason = format!("{e:#}");
-                            }
-                        }
-                    }
-                    entries.push(entry);
+                    entries.push(self.settle(&scan, path, apply, progress));
                     progress();
                 }
             }
@@ -134,6 +171,100 @@ impl Session<'_> {
         }
         Ok(entries)
     }
+
+    fn named(
+        &self,
+        path: &Path,
+        judge: &Judge<'_>,
+        apply: bool,
+        progress: &mut dyn FnMut(),
+    ) -> Result<Entry> {
+        let set = match self.set_of(path) {
+            Ok(set) => set,
+            Err(e) => return Ok(Entry::blocked(path, format!("{e:#}"))),
+        };
+        let state_dir = &self.locations.state_dir;
+        let scan = Scan {
+            set,
+            sets: &self.config.sets,
+            after: Duration::ZERO,
+            judge,
+            report: &walk::walk_under(set, state_dir, path, progress),
+            state_dir,
+            open: OpenFiles::snapshot().map_err(anyhow::Error::msg)?,
+        };
+        let mut entry = self.settle(&scan, path, apply, progress);
+        // A refusal can come before the measuring; its size is still what the user asked about.
+        if entry.bytes == 0 {
+            entry.bytes = walk::du(path);
+        }
+        Ok(entry)
+    }
+
+    /// The set that backs up the repository at `path`, or why it cannot be archived.
+    fn set_of(&self, path: &Path) -> Result<&BackupSet> {
+        let meta = path
+            .symlink_metadata()
+            .map_err(|_| anyhow::anyhow!("no such directory"))?;
+        ensure!(
+            !meta.is_symlink(),
+            "a symbolic link: name the checkout itself"
+        );
+        ensure!(meta.is_dir(), "not a directory");
+        let mut sets = self.config.sets.iter();
+        let set = sets
+            .find(|set| holds(set, path))
+            .context("not in a backup set")?;
+        ensure!(
+            path.join(".git").symlink_metadata().is_ok(),
+            "not the root of a Git repository"
+        );
+        Ok(set)
+    }
+
+    fn settle(
+        &self,
+        scan: &Scan<'_>,
+        path: &Path,
+        apply: bool,
+        progress: &mut dyn FnMut(),
+    ) -> Entry {
+        let mut entry = scan.inspect(path, progress);
+        if apply && entry.verdict == "candidate" {
+            match self.archive(
+                scan.set,
+                path,
+                scan.after,
+                &entry.discards,
+                scan.judge,
+                progress,
+            ) {
+                Ok(()) => {
+                    entry.verdict = "archived";
+                    entry.reason.clear();
+                }
+                Err(e) => {
+                    entry.verdict = "failed";
+                    entry.reason = format!("{e:#}");
+                }
+            }
+        }
+        entry
+    }
+}
+
+fn holds(set: &BackupSet, path: &Path) -> bool {
+    set.roots.iter().any(|root| path.starts_with(root))
+}
+
+/// `path` as the backup sets spell it. A link stays itself, also when written with a trailing
+/// slash, so that it can be refused.
+fn resolve(path: &Path) -> Result<PathBuf> {
+    let path: PathBuf = std::path::absolute(path)?.components().collect();
+    if path.is_symlink() {
+        return Ok(path);
+    }
+    Ok(path.canonicalize().unwrap_or(path))
 }
 
 /// A complete walk of the checkout alone, for when the set's walk cannot be used.
@@ -164,14 +295,7 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn inspect(&self, path: &Path, progress: &mut dyn FnMut()) -> Entry {
-        let mut entry = Entry {
-            path: path.to_owned(),
-            bytes: 0,
-            verdict: "blocked",
-            reason: String::new(),
-            discards: Vec::new(),
-            blockers: Vec::new(),
-        };
+        let mut entry = Entry::blocked(path, String::new());
         if let Ok(marker) = marker::path_for(path)
             && marker.symlink_metadata().is_ok()
         {
@@ -194,10 +318,13 @@ impl Scan<'_> {
 
     fn eligible(&self, path: &Path, entry: &mut Entry, progress: &mut dyn FnMut()) -> Result<()> {
         safe_path(self.set, self.judge.protected, path)?;
+        let meta = path.symlink_metadata()?;
         ensure!(
-            Some(path.symlink_metadata()?.dev()) == self.judge.protected.quarantine_dev,
+            Some(meta.dev()) == self.judge.protected.quarantine_dev,
             "different volume from state directory"
         );
+        // It could not be moved, and its restored copies would stay behind as scratch.
+        ensure!(meta.mode() & 0o200 != 0, "its directory is not writable");
         ensure!(
             path.join(".git").symlink_metadata()?.is_dir(),
             "linked worktree or submodule"

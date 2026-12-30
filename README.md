@@ -20,6 +20,7 @@ from the daemon. Design and its reasons:
 | `tend removed [--restore ID...] [--purge ID... --permanent]` | What the hold keeps; puts it back, or deletes it for good |
 | `tend check <dest>` | The rotating check now (structure plus the next 1/20 of the data), then the restore drill; exit 1 when either finds damage or could not run, or the destination stays `damaged`, 75 busy |
 | `tend archive --dry-run` | Offline preview of inactive repositories in opted-in sets; `--apply` verifies origin and every archived copy, then replaces eligible checkouts with `.tend` markers |
+| `tend archive PATH... --dry-run` | The same for the repositories you name, in any backup set and however recently used ([below](#archive-a-project-now)); `--apply` archives them now. Exit 1 when one was not archived, 75 when a cleanup or a destination is busy |
 | `tend restore PATH.tend` | Verify and restore one archived checkout beside its marker, without overwriting existing files |
 | `tend daemon` | The scheduler in the foreground until Ctrl-C or SIGTERM; launchd or systemd runs it |
 | `tend agent print [--program PATH]` | Prints a systemd user unit on Linux or a LaunchAgent plist on macOS; installs nothing |
@@ -303,6 +304,26 @@ need no longer enable archiving. It tries other copies on error. The marker is r
 after the complete checkout is published. Only open markers you trust. If one goes missing,
 look for its `path` and `marker.json` in `~/.local/state/tend/archives/receipt-*` or recover
 it from an ordinary backup. Keep any interrupted `checkout` there until you have inspected it.
+
+### Archive a project now
+
+Naming a repository is your consent, so its set needs no `archive_after` and it may have been used
+a minute ago. Everything else above still holds: all of it pushed, no blockers, no open files, a
+verified copy in every destination of the set.
+
+```sh
+tend archive ~/code/demo --dry-run     # verdict, size, what goes, what blocks; changes nothing
+tend archive ~/code/demo --apply       # a .tend marker takes its place
+```
+
+A path that cannot be archived is `blocked` with the reason. Build output modified within the last
+24 hours blocks too, as cleanup leaves it alone; delete it yourself or wait. Refs outside
+branches and tags, such as another tool's checkpoints, block by namespace and count:
+`local refs outside branches and tags: refs/checkpoints (3)`.
+
+With `--json`, `data.entries` has one entry per named repository: `path`, `verdict` (`candidate`,
+`blocked`, `archived` or `failed`), `reason`, `bytes`, and `discards` and `blockers` as lists of
+`path`, `bytes` and `why`. The preview is offline, so a `candidate` can still fail at `--apply`.
 
 ## The daemon
 

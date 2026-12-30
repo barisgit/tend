@@ -1,9 +1,9 @@
-//! Offline candidate preview and explicit archive/restore commands.
+//! Offline preview, archiving of inactive or named projects, and restore.
 use super::{backup, output};
 use crate::archive::{self, Session};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::{config::Config, locations::Locations, state::StateDir};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn report_error(command: &str, error: &anyhow::Error, code: Code, json: bool) -> ExitCode {
@@ -32,6 +32,7 @@ pub fn run(
     config: &Config,
     locations: &Locations,
     state: &StateDir,
+    paths: &[PathBuf],
     apply: bool,
     json: bool,
 ) -> ExitCode {
@@ -40,7 +41,7 @@ pub fn run(
         locations,
         state,
     };
-    let entries = match session.run(apply, &mut crate::daemon::archive_progress()) {
+    let entries = match session.run(paths, apply, &mut crate::daemon::archive_progress()) {
         Ok(entries) => entries,
         Err(e) => return report_error("archive", &e, Code::ArchiveFailed, json),
     };
@@ -48,12 +49,16 @@ pub fn run(
     let eligible = entries
         .iter()
         .filter(|e| matches!(e.verdict, "candidate" | "archived"));
+    // An inactive project that cannot go is no news; one the user asked to archive is.
+    let named = !paths.is_empty();
+    let refused = named && apply && entries.iter().any(|e| e.verdict == "blocked");
+    let ok = failed == 0 && !refused;
     let bytes = eligible.clone().map(|e| e.bytes).sum::<u64>();
     let count = eligible.count();
     if json {
         output::print_json(
             "archive",
-            failed == 0,
+            ok,
             &[],
             serde_json::json!({"dry_run": !apply, "entries": entries, "count":count,"bytes":bytes, "failed":failed}),
         );
@@ -67,7 +72,7 @@ pub fn run(
         );
     } else {
         for entry in &entries {
-            if !apply || entry.verdict != "blocked" {
+            if !apply || named || entry.verdict != "blocked" {
                 println!(
                     "{}  {}  {}  {}",
                     entry.verdict,
@@ -98,11 +103,11 @@ pub fn run(
             "{count} {what}, up to {}; {failed} failed",
             output::bytes(bytes)
         );
-        if !config.archiving_enabled() {
+        if !named && !config.archiving_enabled() {
             println!("No backup set has archive_after configured.");
         }
     }
-    if failed == 0 {
+    if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

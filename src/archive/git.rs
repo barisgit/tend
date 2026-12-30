@@ -227,6 +227,8 @@ fn references(dir: &Path) -> Result<Refs> {
         ],
     )?;
     let mut refs = Refs::new();
+    // Other tools' refs, and those of other remotes, by namespace: origin does not have them.
+    let mut foreign = BTreeMap::<String, usize>::new();
     for line in data.lines() {
         let mut fields = line.split(' ');
         let [Some(oid), Some(kind), Some(name), Some(target)] =
@@ -241,11 +243,25 @@ fn references(dir: &Path) -> Result<Refs> {
             _ if name.starts_with("refs/heads/") || name.starts_with("refs/remotes/origin/") => {
                 ensure!(kind == "commit", "branch does not point to a commit");
             }
-            _ => bail!("unsupported local ref: {name}"),
+            _ => {
+                let depth = 2 + usize::from(name.starts_with("refs/remotes/"));
+                let namespace = name.split('/').take(depth).collect::<Vec<_>>().join("/");
+                *foreign.entry(namespace).or_insert(0) += 1;
+                continue;
+            }
         }
         ensure!(target.is_empty(), "symbolic ref: {name}");
         refs.insert(name.to_owned(), oid.to_owned());
     }
+    let foreign: Vec<_> = foreign
+        .iter()
+        .map(|(n, count)| format!("{n} ({count})"))
+        .collect();
+    ensure!(
+        foreign.is_empty(),
+        "local refs outside branches and tags: {}",
+        foreign.join(", ")
+    );
     Ok(refs)
 }
 

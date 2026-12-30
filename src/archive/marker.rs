@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marker {
+    /// 1: the snapshot and the digest hold what is in the checkout; 2: its directory too.
     version: u8,
     machine: String,
     set: String,
@@ -116,7 +117,7 @@ impl Session<'_> {
             omitted: measure.omitted,
         };
         let mut marker = Marker {
-            version: 1,
+            version: 2,
             machine: self.config.machine.clone(),
             set: set.name.clone(),
             project: path
@@ -207,7 +208,7 @@ impl Marker {
             let id = fs::read_to_string(&checkpoint)?;
             let check = private_dir(dir)?;
             match self.verify(restic, &id, check.path(), progress) {
-                Ok(()) => return Ok(id),
+                Ok(_) => return Ok(id),
                 Err(e) if e.is::<InvalidArchive>() => fs::remove_file(&checkpoint)?,
                 Err(e) => {
                     return Err(e).with_context(|| {
@@ -225,20 +226,29 @@ impl Marker {
         Ok(id)
     }
 
+    /// Restores the copy into the empty directory `scratch` and returns the verified checkout.
     fn verify(
         &self,
         restic: &Restic<'_>,
         id: &str,
-        target: &Path,
+        scratch: &Path,
         progress: &mut dyn FnMut(),
-    ) -> Result<()> {
-        room(target, self.logical)?;
+    ) -> Result<PathBuf> {
+        room(scratch, self.logical)?;
+        let checkout = scratch.join(&self.project);
+        let whole = self.version > 1;
+        if !whole {
+            fs::DirBuilder::new().mode(0o700).create(&checkout)?;
+        }
+        let target = if whole { scratch } else { &checkout };
         restic.restore_archive(&self.machine, id, target, progress)?;
+        let found = tree::measure(&checkout, true, &BTreeSet::new(), progress)?;
+        let digest = if whole { found.digest } else { found.digest_v1 };
         ensure!(
-            tree::measure(target, true, &BTreeSet::new(), progress)?.digest == self.digest,
+            digest == self.digest,
             InvalidArchive("restored tree differs from source")
         );
-        Ok(())
+        Ok(checkout)
     }
 
     /// Persist the marker before the rename. Keep an independent receipt outside the
@@ -404,7 +414,7 @@ pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
     let marker: Marker = serde_json::from_slice(&original)?;
     let target = path.with_extension("");
     ensure!(
-        marker.version == 1 && marker.machine == session.config.machine,
+        matches!(marker.version, 1 | 2) && marker.machine == session.config.machine,
         "unsupported marker or wrong machine"
     );
     ensure!(
@@ -446,20 +456,19 @@ pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
                 .destination(name)
                 .context("unknown destination")?;
             let temp = private_dir(&dir)?;
-            marker.verify(
+            let checkout = marker.verify(
                 &Restic::new(dest, session.locations),
                 id,
                 temp.path(),
                 &mut || {},
             )?;
-            Ok(temp)
+            Ok((temp, checkout))
         };
         match attempt() {
             Err(e) => errors.push(format!("{name}: {e:#}")),
-            Ok(temp) => {
-                fresh(temp.path())?;
-                clean::publish(temp.path(), &target)?;
-                let _ = temp.keep();
+            Ok((_temp, checkout)) => {
+                fresh(&checkout)?;
+                clean::publish(&checkout, &target)?;
                 finish_restore(parent, &path, &meta, &original).with_context(|| {
                     format!(
                         "checkout restored at {}; could not finish marker cleanup",

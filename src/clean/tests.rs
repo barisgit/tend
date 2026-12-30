@@ -157,7 +157,10 @@ fn what_must_go_back_is_held_until_its_name_is_free() {
 
     let recovered = || open().recover().unwrap();
     for _ in 0..2 {
-        assert_eq!(recovered()[0].result, ActionResult::Held);
+        let action = recovered().remove(0);
+        assert_eq!(action.result, ActionResult::Held);
+        // The recorded reason, not a new failure to list open files.
+        assert!(action.detail.unwrap().starts_with("no answer;"));
     }
     fs::remove_dir(&target).unwrap();
     assert_eq!(recovered()[0].result, ActionResult::Restored);

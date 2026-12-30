@@ -16,6 +16,9 @@ the primary concern. The README lists what works today.
   for every repository in the set, like `!` lines of a `.resticignore` at each root: below
   `exclude` and every `.resticignore`, above `.gitignore`. They are opt-in (`std_keep` is
   `.env`, `.env.*`), so no default changes what existing sets back up. Cloud sync is not a backup.
+- Below a `.resticignore` that cannot be read, neither git's ignore files nor the outer
+  `.resticignore` files apply, since it may re-include what they drop, also inside
+  a directory git ignores. The set's `exclude` still does.
 - A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
   commits, stashes and local branches survive. Git state feeds status and cleanup guards, never
   skips history.
@@ -77,7 +80,8 @@ the primary concern. The README lists what works today.
     incomplete, so no forget follows it.
   - Only roots count: a directory excluded inside a root ages out once its
     `selection-shrunk` alert ends, and so does what a root held before it was emptied or partly excluded.
-- tend clears only provably dead restic locks of its own machine, never foreign ones.
+- tend clears only provably dead restic locks of its own machine, never foreign ones, and none
+  while it cannot read one of them: it tries the command once more instead.
 - On repository damage tend alerts, stops forget and prune for that destination and keeps backing
   up; repair is the user's. `damaged` records which verifier found it (check, drill) and clears
   only when each of them passes again (`tend check <dest>` runs both at once): a check reads no
@@ -101,7 +105,7 @@ the primary concern. The README lists what works today.
   A restic error naming a sampled file marks that file, one naming only other paths (a
   parent directory) marks every sampled file of the set, and a file not restored or one that
   differs marks itself; any of them marks `damaged`. Network errors, per file or not, and
-  interrupt, lock and password failures back off like any task; a set that halts after an
+  interrupt, lock and password failures back off like any task; a set that halts or fails after an
   earlier set found damage ends the drill with that damage. Files that failed are
   drawn again by the next drill, so damage is re-tested where it was found, as the check
   re-reads its bucket. Only the drill's walk descends into `.git`. A path that would pass
@@ -237,6 +241,10 @@ root may hold it.
   - Not found, as with a signature: files edited or added inside a package directory, such as a
     `bun patch` left idle without its `--commit`.
   - Archive does not take this proof: it removes the whole checkout, so it wants the signature.
+- G1 refuses a candidate that is or holds a repository: a `.git` in any case, since macOS takes
+  `.Git` too, or a directory with a file `HEAD` and the directories `objects` and `refs`, which is a bare one.
+- What was found open after its rename goes back. When its name is taken by then, the ledger records
+  `held`, and later passes only try to put it back, whether or not it is still open.
 - G1 asks git for tracked files ignoring ASCII case, because on a case-insensitive filesystem an
   index entry under `Build/` is the file in `build/`. A case-sensitive one refuses more than it must.
 - `children(dir)` lists a cache's direct children for rules over tool caches that no command
@@ -311,6 +319,8 @@ cleanup: it is an informed yes, and the undo is the safety net.
   status time is newer than its modification time dates everything in it. Two moves escape: a file
   moved in before that backup but skipped by it, and a move followed by another change in the same
   directory.
+- `left-out` is what the set selects now but its last complete backup did not, by the baseline that
+  backup recorded. Without a baseline of that very snapshot the check could not finish.
 - Signed build output is `clear` whatever the backup says, by the same signatures as cleanup, but
   only a file proves it: with Bun's directory the backup's warnings stay. Git's always do.
 - Git runs in repositories that may come from anywhere, so it must run nothing they name: filter
@@ -321,7 +331,8 @@ cleanup: it is an informed yes, and the undo is the safety net.
   ends. Linked worktrees that cannot be told are refused. A submodule's repository in `.git/modules` is
   looked at even when its folder is gone: `git submodule deinit` leaves unpushed work there. A part of
   a repository is refused like all of it while a worktree elsewhere needs it.
-- The hold is not cleanup's quarantine: recovery there deletes what a pass left behind. Nothing but
+- The hold is not cleanup's quarantine: recovery there deletes what a pass left behind, unless
+  it is recorded as `held`. Nothing but
   the user's restore or purge touches `removed/`; the cleanup scan and the usage walk pass over it, or
   a removal would show as growth. It lies on the state volume, because only a rename is atomic, so
   paths on other volumes are refused.

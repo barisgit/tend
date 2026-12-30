@@ -14,6 +14,7 @@ use std::time::SystemTime;
 
 use super::install::Lockfiles;
 use crate::config::{Artifact, Scan};
+use crate::walk::{RepositoryNames, is_dot_git};
 
 /// `CACHEDIR.TAG` must start with this header (<https://bford.info/cachedir/>).
 const CACHEDIR_HEADER: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -42,7 +43,7 @@ pub struct Measure {
     pub bytes: u64,
     /// Newest modification time of the candidate or anything under it.
     pub newest: SystemTime,
-    /// A `.git` entry lies somewhere inside.
+    /// It is or holds a Git repository, bare or with a work tree.
     pub contains_git: bool,
     /// Entries that could not be read or stat'ed: the measure is a lower bound.
     pub unreadable: u64,
@@ -120,7 +121,7 @@ fn visit<'t>(
         .collect();
     let has = |name: &str| entries.iter().any(|(n, _)| n == name);
     for (name, is_dir) in &entries {
-        if !is_dir || name == ".git" {
+        if !is_dir || is_dot_git(name.as_bytes()) {
             continue;
         }
         let path = dir.join(name);
@@ -277,18 +278,17 @@ pub fn measure(path: &Path) -> Measure {
             measure.unreadable += 1;
             continue;
         };
+        let mut names = RepositoryNames::default();
         for entry in entries {
             let Ok(entry) = entry else {
                 measure.unreadable += 1;
                 continue;
             };
-            if entry.file_name() == ".git" {
-                measure.contains_git = true;
-            }
             let Ok(meta) = entry.metadata() else {
                 measure.unreadable += 1;
                 continue;
             };
+            names.add(entry.file_name().as_encoded_bytes(), meta.file_type());
             if meta.dev() != dev {
                 continue;
             }
@@ -297,6 +297,7 @@ pub fn measure(path: &Path) -> Measure {
                 stack.push(entry.path());
             }
         }
+        measure.contains_git |= names.dot_git || names.is_repository();
     }
     measure
 }

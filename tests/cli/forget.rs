@@ -328,3 +328,23 @@ fn a_root_missing_on_disk_keeps_its_last_snapshot() {
         BTreeSet::from([id(&holder), id(&newest)])
     );
 }
+
+/// A lock that cannot be read may be another machine's, so nothing is unlocked; it may also have
+/// just been released, so the backup is tried once more.
+#[test]
+fn a_lock_that_cannot_be_read_is_retried_and_never_unlocked() {
+    let sandbox = sandbox();
+    let tried = sandbox.path("tried");
+    let cases = format!(
+        "*' backup '*) [ -e '{0}' ] || {{ : > '{0}'; exit 11; }};;\n\
+         *' list locks '*) echo 1f2e; exit 0;;\n\
+         *' cat lock '*) echo 'Fatal: not found' >&2; exit 1;;",
+        tried.display()
+    );
+    fake_restic(&sandbox, &cases);
+    let result = backup(&sandbox, &["data"]);
+    assert_eq!(result["attempt"]["outcome"], "complete", "{result:#}");
+    let commands = sandbox.read("commands");
+    assert!(commands.contains("cat lock 1f2e"), "{commands}");
+    assert!(!commands.contains("unlock"), "{commands}");
+}

@@ -21,7 +21,7 @@ use jiff::Timestamp;
 use crate::config::{BackupSet, Config, Destination};
 use crate::locations::Locations;
 use crate::presence::look;
-use crate::restic::{Halt, Restic, Snapshot, SnapshotFile};
+use crate::restic::{Failure, Halt, Restic, Snapshot, SnapshotFile};
 use crate::scratch::{Scratch, remove_tree};
 use crate::state::{DrillRecord, DrillVerdict, SetDrill, StateDir};
 use crate::walk;
@@ -74,7 +74,16 @@ pub fn run(
         .filter(|set| set.to.contains(&destination.name))
     {
         let retest = previous.and_then(|p| Some((p.at, last(p, &set.name)?)));
-        match drill.set(set, retest, sets.len(), on_activity)? {
+        // An error on this side is no answer about the data either.
+        let drilled = drill
+            .set(set, retest, sets.len(), on_activity)
+            .unwrap_or_else(|e| {
+                Err(Halt::Failed {
+                    failure: Failure::Other,
+                    cause: format!("{e:#}"),
+                })
+            });
+        match drilled {
             Ok(Some((record, found))) => {
                 cause = cause.or(found);
                 sets.push(record);
@@ -299,7 +308,8 @@ impl Drill<'_> {
                 }
             }
         }
-        remove_tree(target)?;
+        // Only frees space early: what stays goes with the scratch directory, or the next drill fails.
+        let _ = remove_tree(target);
         Ok(Ok(tested))
     }
 }

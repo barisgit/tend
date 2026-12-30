@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -82,12 +82,12 @@ pub fn g1(candidate: &Candidate, protected: &Protected) -> Result<(), String> {
     }
     if path
         .components()
-        .any(|c| c == Component::Normal(".git".as_ref()))
+        .any(|c| walk::is_dot_git(c.as_os_str().as_bytes()))
     {
         return Err("lies inside a .git directory".to_owned());
     }
     if candidate.measure.contains_git {
-        return Err("contains a .git entry (a repository)".to_owned());
+        return Err("contains a Git repository".to_owned());
     }
     if candidate.measure.unreadable > 0 {
         let count = candidate.measure.unreadable;

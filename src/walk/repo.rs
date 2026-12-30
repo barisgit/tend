@@ -1,6 +1,6 @@
 //! Git facts the walk needs per repository: `info/exclude` and the tracked files.
 
-use std::fs;
+use std::fs::{self, FileType};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -37,6 +37,34 @@ impl Repo {
             },
         }
     }
+}
+
+/// What the names in one directory say about a repository there, in any case: on a case-insensitive
+/// filesystem git takes `.Git` and `head` too.
+#[derive(Default)]
+pub(crate) struct RepositoryNames {
+    pub dot_git: bool,
+    /// Which of the three entries every repository has at its top.
+    top: [bool; 3],
+}
+
+impl RepositoryNames {
+    pub fn add(&mut self, name: &[u8], kind: FileType) {
+        self.dot_git |= is_dot_git(name);
+        // A file and two directories, or links to them.
+        self.top[0] |= !kind.is_dir() && name.eq_ignore_ascii_case(b"HEAD");
+        self.top[1] |= !kind.is_file() && name.eq_ignore_ascii_case(b"objects");
+        self.top[2] |= !kind.is_file() && name.eq_ignore_ascii_case(b"refs");
+    }
+
+    /// The directory is itself a repository: a bare one, or a `.git`.
+    pub fn is_repository(&self) -> bool {
+        self.top == [true; 3]
+    }
+}
+
+pub(crate) fn is_dot_git(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b".git")
 }
 
 /// The variables that point git at another repository, index or config

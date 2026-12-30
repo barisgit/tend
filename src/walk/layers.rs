@@ -8,7 +8,8 @@
 //! are statements about backup and carry across.
 //!
 //! An ignore file that cannot be read completely fails closed: git's ignore files stop applying
-//! below it, so more is backed up rather than less.
+//! below it, so more is backed up rather than less. Below a `.resticignore` that cannot be read the
+//! ones above it stop too: it may re-include what they drop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,10 +85,11 @@ impl Layers {
     /// Starts a repository: drops outer `.gitignore` layers and applies `info/exclude`.
     #[must_use]
     pub fn enter_repository(&self, info_exclude: Option<Gitignore>, git_ok: bool) -> Self {
+        let git_enabled = git_ok && !self.resticignore_lost;
         Self {
             gitignore: Vec::new(),
-            info_exclude: info_exclude.map(Rc::new),
-            git_enabled: git_ok && !self.resticignore_lost,
+            info_exclude: info_exclude.filter(|_| git_enabled).map(Rc::new),
+            git_enabled,
             ..self.clone()
         }
     }
@@ -103,11 +105,12 @@ impl Layers {
         }
     }
 
-    /// Marks a `.resticignore` here as unreadable: git's files stop applying, in nested
-    /// repositories too.
+    /// Marks a `.resticignore` here as unreadable. Its `!` lines may re-include what the ones above
+    /// or git's files drop, so neither apply below, in nested repositories too.
     #[must_use]
     pub fn resticignore_lost(&self) -> Self {
         Self {
+            resticignore: Vec::new(),
             resticignore_lost: true,
             ..self.without_git()
         }

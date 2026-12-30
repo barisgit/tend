@@ -99,6 +99,11 @@ impl Session<'_> {
     ) -> Result<()> {
         ensure!(!set.to.is_empty(), "no archive destination");
         let head = git::inspect(path, true)?;
+        // It could not be moved, and its restored copies would stay behind as scratch.
+        ensure!(
+            path.symlink_metadata()?.mode() & 0o200 != 0,
+            "its directory is not writable"
+        );
         let omit = selection::omit(path, discards)?;
         let measure = idle(path, after, &omit, progress)?;
         // Confirm the selection after measuring, then compare fingerprints again
@@ -151,6 +156,11 @@ impl Session<'_> {
             "archive hold requires the same volume"
         );
         let exclude = exclude_file(&dir, discards)?;
+        let source = Source {
+            path,
+            metadata: &measure.metadata,
+            exclude: exclude.path(),
+        };
         for name in &set.to {
             let dest = self
                 .config
@@ -162,7 +172,7 @@ impl Session<'_> {
             );
             let restic = Restic::new(dest, self.locations);
             let id = marker
-                .copy(&restic, &dir, path, name, exclude.path(), progress)
+                .copy(&restic, &dir, &source, name, progress)
                 .with_context(|| format!("archive to {name}"))?;
             marker.snapshots.insert(name.clone(), id);
         }
@@ -188,19 +198,33 @@ fn exclude_file(dir: &Path, discards: &[Item]) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+/// What a copy is made of.
+struct Source<'a> {
+    path: &'a Path,
+    metadata: &'a str,
+    exclude: &'a Path,
+}
+
 impl Marker {
     /// Record each new snapshot immediately. If a later copy fails, verify and reuse
-    /// earlier IDs on retry rather than accumulating daily, unretained snapshots.
+    /// earlier IDs on retry rather than accumulating daily, unretained snapshots. The key holds
+    /// the metadata too: verifying cannot tell that a copy lacks a newer extended attribute.
     fn copy(
         &self,
         restic: &Restic<'_>,
         dir: &Path,
-        path: &Path,
+        source: &Source<'_>,
         name: &str,
-        exclude: &Path,
         progress: &mut dyn FnMut(),
     ) -> Result<String> {
-        let key = serde_json::to_vec(&(&self.machine, &self.set, path, &self.digest, name))?;
+        let key = serde_json::to_vec(&(
+            &self.machine,
+            &self.set,
+            source.path,
+            &self.digest,
+            source.metadata,
+            name,
+        ))?;
         let checkpoint = dir.join(format!("{}.id", blake3::hash(&key)));
         progress();
         room(dir, self.logical)?;
@@ -217,7 +241,7 @@ impl Marker {
                 }
             }
         }
-        let id = restic.archive(&self.machine, path, exclude, progress)?;
+        let id = restic.archive(&self.machine, source.path, source.exclude, progress)?;
         write_new(&checkpoint, id.as_bytes()).with_context(|| format!("record snapshot {id}"))?;
         progress();
         let check = private_dir(dir)?;

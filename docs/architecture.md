@@ -199,7 +199,9 @@ root may hold it.
   archives, never inferred from an empty lookup, so a flaky backend keeps its checkpoint.
 - Archive backups use only `tend:archive`, never a `set:` tag. Normal forget cannot select them;
   prune preserves referenced packs. Per-tree, per-destination ID checkpoints let retries reuse
-  a copy after another target failed. No automatic archive expiry or snapshot deletion.
+  a copy after another target failed. They are bound to the tree's metadata, status times included,
+  because verification would not see that a copy lacks an extended attribute set since. One set
+  while the archive runs can still be lost. No automatic archive expiry or snapshot deletion.
 - Each copy is restored into private staging and reread with progress for the watchdog.
   A BLAKE3 fingerprint covers sorted relative names, modes, file contents and link targets of
   the selection and the checkout directory's own mode, not extended metadata, which restic keeps

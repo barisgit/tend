@@ -36,6 +36,29 @@ fn the_checkout_directory_keeps_its_own_mode_and_attributes() {
     assert_eq!(&value[..len], b"kept");
 }
 
+/// The digest does not see attributes, so the first archive's copy would pass for the second's.
+#[test]
+fn an_attribute_set_after_a_restore_is_in_the_next_archive() {
+    let s = project();
+    s.init_repo("repo");
+    let (repo, marker) = (s.path("code/demo"), s.path("code/demo.tend"));
+    let round_trip = || {
+        age(&repo);
+        assert_success(&s, &["archive", "--apply"]);
+        assert_success(&s, &["restore", marker.to_str().unwrap()]);
+    };
+    round_trip();
+    let paths = [repo.clone(), repo.join("note")];
+    for path in &paths {
+        setxattr(path, XATTR, b"new", XattrFlags::empty()).unwrap();
+    }
+    round_trip();
+    for path in &paths {
+        let mut value = [0; 16];
+        assert_eq!(getxattr(path, XATTR, &mut value[..]), Ok(3), "{path:?}");
+    }
+}
+
 /// Its snapshot holds what is in the checkout, not the directory, and its digest says so.
 #[test]
 fn a_version_1_marker_stays_restorable() {

@@ -128,9 +128,40 @@ fn a_checkout_directory_that_cannot_be_moved_is_refused_before_any_copy() {
     let s = sandbox();
     let repo = s.path("code/demo");
     fs::set_permissions(&repo, fs::Permissions::from_mode(0o555)).unwrap();
-    let plan = archive(&s, "--dry-run", "code/demo");
+    let report = archive(&s, "--apply", "code/demo");
     fs::set_permissions(&repo, fs::Permissions::from_mode(0o755)).unwrap();
-    let entry = &plan["data"]["entries"][0];
-    assert_eq!(entry["verdict"], "blocked", "{plan}");
-    assert_eq!(entry["reason"], "its directory is not writable", "{plan}");
+    let entry = &report["data"]["entries"][0];
+    assert_eq!(entry["verdict"], "failed", "{report}");
+    assert_eq!(entry["reason"], "its directory is not writable", "{report}");
+}
+
+#[test]
+fn a_failing_check_of_one_project_does_not_hide_that_another_was_archived() {
+    let s = sandbox();
+    s.init_repo("repo");
+    let origin = s.path("origin");
+    git(
+        &s.path("code"),
+        &["clone", origin.to_str().unwrap(), "next"],
+    );
+    // Open files can be listed only until the first project is gone, from its hold too.
+    s.fake_tool(
+        "lsof",
+        &format!(
+            "ls -d '{0}/code/demo' '{0}'/state/tend/archives/receipt-*/checkout 2>/dev/null \\\n\
+             | grep -q . || exit 1\nprintf 'fcwd\\nn/\\n'",
+            s.path("").display()
+        ),
+    );
+    let (first, second) = (s.path("code/demo"), s.path("code/next"));
+    let (first, second) = (first.to_str().unwrap(), second.to_str().unwrap());
+    let report = s.tend_json(&["archive", first, second, "--apply", "--json"]);
+    let verdicts: Vec<_> = report["data"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"))
+        .iter()
+        .map(|entry| entry["verdict"].as_str().unwrap())
+        .collect();
+    assert_eq!(verdicts, ["archived", "failed"], "{report}");
+    assert!(s.path("code/next/note").exists());
 }

@@ -129,10 +129,10 @@ impl Session<'_> {
             protected: &protected,
         };
         if !named.is_empty() {
-            return named
+            return Ok(named
                 .iter()
                 .map(|path| self.named(path, &judge, apply, progress))
-                .collect();
+                .collect());
         }
         for set in &self.config.sets {
             let Some(after) = set.archive_after else {
@@ -178,10 +178,19 @@ impl Session<'_> {
         judge: &Judge<'_>,
         apply: bool,
         progress: &mut dyn FnMut(),
-    ) -> Result<Entry> {
+    ) -> Entry {
         let set = match self.set_of(path) {
             Ok(set) => set,
-            Err(e) => return Ok(Entry::blocked(path, format!("{e:#}"))),
+            Err(e) => return Entry::blocked(path, format!("{e:#}")),
+        };
+        // An error of this project only: another one may be archived already.
+        let open = match OpenFiles::snapshot() {
+            Ok(open) => open,
+            Err(e) => {
+                let mut entry = Entry::blocked(path, e);
+                entry.verdict = "failed";
+                return entry;
+            }
         };
         let state_dir = &self.locations.state_dir;
         let scan = Scan {
@@ -191,14 +200,14 @@ impl Session<'_> {
             judge,
             report: &walk::walk_under(set, state_dir, path, progress),
             state_dir,
-            open: OpenFiles::snapshot().map_err(anyhow::Error::msg)?,
+            open,
         };
         let mut entry = self.settle(&scan, path, apply, progress);
         // A refusal can come before the measuring; its size is still what the user asked about.
         if entry.bytes == 0 {
             entry.bytes = walk::du(path);
         }
-        Ok(entry)
+        entry
     }
 
     /// The set that backs up the repository at `path`, or why it cannot be archived.
@@ -318,13 +327,10 @@ impl Scan<'_> {
 
     fn eligible(&self, path: &Path, entry: &mut Entry, progress: &mut dyn FnMut()) -> Result<()> {
         safe_path(self.set, self.judge.protected, path)?;
-        let meta = path.symlink_metadata()?;
         ensure!(
-            Some(meta.dev()) == self.judge.protected.quarantine_dev,
+            Some(path.symlink_metadata()?.dev()) == self.judge.protected.quarantine_dev,
             "different volume from state directory"
         );
-        // It could not be moved, and its restored copies would stay behind as scratch.
-        ensure!(meta.mode() & 0o200 != 0, "its directory is not writable");
         ensure!(
             path.join(".git").symlink_metadata()?.is_dir(),
             "linked worktree or submodule"

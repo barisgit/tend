@@ -184,9 +184,15 @@ backup_set(name="another", roots=["{}"], to=[dest])
 fn a_lost_checkpoint_is_replaced_only_after_fresh_verification() {
     let s = project();
     s.init_repo("repo");
-    assert_success(&s, &["archive", "--apply"]);
-    let marker = s.path("code/demo.tend");
-    assert_success(&s, &["restore", marker.to_str().unwrap()]);
+    s.config(&format!(
+        r#"missing = destination(name="other", repo="{}", password=password_file("{}"))
+backup_set(name="code", roots=["{}"], to=[dest, missing], archive_after="60d")
+"#,
+        s.path("missing").display(),
+        s.path("password").display(),
+        s.path("code").display()
+    ));
+    assert!(!s.tend(&["archive", "--apply"]).status.success());
     let checkpoint = s
         .path("state/tend/archives")
         .read_dir()
@@ -196,10 +202,10 @@ fn a_lost_checkpoint_is_replaced_only_after_fresh_verification() {
         .unwrap();
     let missing = "0".repeat(64);
     fs::write(&checkpoint, &missing).unwrap();
-    age(&s.path("code/demo"));
+    s.init_repo("missing");
     assert_success(&s, &["archive", "--apply"]);
     assert_ne!(fs::read_to_string(checkpoint).unwrap(), missing);
-    assert!(marker.exists());
+    assert!(s.path("code/demo.tend").exists());
 }
 
 fn commit(repo: &Path, files: &[&str]) {

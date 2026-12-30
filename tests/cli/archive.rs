@@ -21,19 +21,10 @@ pub fn project() -> Sandbox {
     git(&repo, &["init", "-b", "main"]);
     git(&repo, &["add", "note"]);
     git(&repo, &["commit", "-m", "initial"]);
-    git(
-        &repo,
-        &["init", "--bare", s.path("origin").to_str().unwrap()],
-    );
-    git(
-        &repo,
-        &[
-            "remote",
-            "add",
-            "origin",
-            s.path("origin").to_str().unwrap(),
-        ],
-    );
+    let origin = s.path("origin");
+    let origin = origin.to_str().unwrap();
+    git(&repo, &["init", "--bare", origin]);
+    git(&repo, &["remote", "add", "origin", origin]);
     git(&repo, &["push", "-u", "origin", "main"]);
     age(&repo);
     s.config(&format!(
@@ -137,22 +128,24 @@ backup_set(name="code", roots=["{}"], to=[dest, missing], archive_after="60d")
 #[test]
 fn cannot_archive_from_stale_tracking_refs_or_over_a_marker() {
     let s = project();
-    assert!(!s.tend(&["archive"]).status.success());
-    assert!(
-        !s.tend(&["archive", "--dry-run", "--apply"])
-            .status
-            .success()
-    );
+    s.init_repo("repo");
+    for args in [&["archive"][..], &["archive", "--dry-run", "--apply"]] {
+        assert!(!s.tend(args).status.success());
+    }
+    let apply = || s.tend_json(&["archive", "--apply", "--json"]);
     git(&s.path("origin"), &["update-ref", "-d", "refs/heads/main"]);
-    let report = s.tend_json(&["archive", "--apply", "--json"]);
+    let report = apply();
     assert_eq!(report["data"]["failed"], 1, "{report}");
+    let reason = &report["data"]["entries"][0]["reason"];
+    assert_eq!(reason, "no matching origin tip for refs/heads/main");
     assert!(!s.path("code/demo.tend").exists());
+    git(&s.path("code/demo"), &["push", "origin", "main"]);
     write(&s.path("code/demo.tend"), "other data");
-    let report = s.tend_json(&["archive", "--apply", "--json"]);
-    assert_eq!(
-        report["data"]["entries"][0]["verdict"], "failed",
-        "{report}"
-    );
+    let report = apply();
+    let entry = &report["data"]["entries"][0];
+    assert_eq!(entry["verdict"], "failed", "{report}");
+    let reason = entry["reason"].as_str().unwrap();
+    assert!(reason.starts_with("both checkout and marker exist"));
     assert_eq!(s.read("code/demo.tend"), "other data");
     assert_eq!(s.read("code/demo/note"), "preserve me");
 }
@@ -529,16 +522,23 @@ fn archive_resolves_repository_and_password_from_the_callers_directory() {
 }
 
 #[test]
-fn archive_commands_report_missing_config_in_json() {
+fn commands_report_missing_config_in_json() {
     let s = Sandbox::new();
     for args in [
-        ["archive", "--dry-run", "--json"],
-        ["restore", "demo.tend", "--json"],
+        &["archive", "--dry-run", "--json"][..],
+        &["restore", "demo.tend", "--json"],
+        &["status", "--json"],
+        &["backup", "--json"],
+        &["check", "dest", "--json"],
+        &["init", "dest", "--json"],
+        &["clean", "--dry-run", "--json"],
     ] {
-        let report = s.tend_json(&args);
+        let output = s.tend(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["command"], args[0]);
         assert_eq!(report["ok"], false);
-        assert!(report["diagnostics"][0]["code"].is_string());
+        assert_eq!(report["diagnostics"][0]["code"], "config-unreadable");
     }
 }
 

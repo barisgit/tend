@@ -1,7 +1,7 @@
 # Example tend config: back up one project to a scratch repository in /tmp and plan a
 # cleanup over ~/code. Copy it, then edit the paths (README "Try it").
 #
-# Paths may start with ~/. Roots must exist. Nothing here is a product default.
+# Paths may start with ~/. `check-config` warns about missing roots. Nothing here is a product default.
 
 load("std.star", "std_artifacts", "std_every", "std_idle", "std_keep")
 
@@ -64,9 +64,9 @@ rule(
 
 # A tool's own store is pruned by the tool: weekly, and once more whenever free space turns
 # low, never while the tool runs. due(ctx) is a function like evaluate; std_every is the
-# standard one. argv[0] must resolve on tend's PATH (the daemon's is restic's directory plus
-# system directories: write an absolute or ~/ path for tools elsewhere). Uncomment with the
-# tool installed.
+# standard one. argv[0] must resolve on tend's PATH. On macOS the LaunchAgent uses system
+# directories plus restic's directory if found. Use an absolute or ~/ path for tools elsewhere.
+# Uncomment with the tool installed.
 # command(name = "pnpm-store", argv = ["pnpm", "store", "prune"],
 #         due = std_every("7d", low_disk = True), unless_running = ["pnpm"], mode = "delete")
 # command(name = "uv-cache", argv = ["uv", "cache", "prune"],

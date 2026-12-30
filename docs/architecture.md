@@ -260,8 +260,8 @@ root may hold it.
   Linux removal also refuses nested bind mounts, even on the same device. A failed or empty
   `lsof` listing blocks cleanup. User services cannot see every other user's open files: only
   enable deletion for private trees whose processes are visible to the service.
-- The quarantine sits in the state directory, so no backup set or rule may be rooted at the whole
-  home folder. If that need appears, move it to `/Users/Shared/.tend-<uid>/`.
+- A backup root may not contain the quarantine, so with the default state directory it cannot
+  be the whole home folder. A cleanup rule may scan home; G1 protects the quarantine.
 - Below 50 GiB free on the home filesystem, the daemon triggers early cleanup and sets
   `ctx.low_disk`. The idle drop (7 to 2 days) lives in `std_idle`, not the engine; the engine's 24 h idle
   guard applies to every rule.
@@ -390,9 +390,9 @@ cleanup: it is an informed yes, and the undo is the safety net.
 
 ## Configuration
 
-One `config.star` holds destinations, sets, schedules and rules, with optional `load()` files and
-secret references, never secret values (Keychain items or rclone-managed credentials, resolved at
-runtime). The config is `$XDG_CONFIG_HOME/tend/config.star`,
+One `config.star` holds destinations, sets, schedules and rules, with secret references
+but never secret values (Keychain items or rclone-managed credentials, resolved at
+runtime). Only the embedded `std.star` can be loaded with `load()`. The config is `$XDG_CONFIG_HOME/tend/config.star`,
 `~/.config/tend/config.star` when that is unset; `--config` overrides both. A deployment tool
 can run `tend check-config` on activation: secret problems are warnings, so a locked keychain
 cannot block an unrelated rebuild. Full Disk Access needs a fixed binary path, and an upgrade must

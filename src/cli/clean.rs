@@ -14,8 +14,8 @@ use serde::Serialize;
 use super::backup::{self, BUSY};
 use super::output::{self, BAD, GOOD, MUTED, Table, WARN, paint};
 use crate::clean::{
-    self, Action, ActionResult, Busy, Finding, Plan, Ran, RuleError, Run, RunResult, RunVerdict,
-    Verdict,
+    self, Action, ActionResult, Busy, Finding, Only, Plan, Ran, RuleError, Run, RunResult,
+    RunVerdict, Verdict,
 };
 use crate::config::{Config, Mode, Scan};
 use crate::disk;
@@ -52,11 +52,22 @@ struct Total {
 }
 
 /// The command-line flags that shape a run and its report.
-#[derive(Clone, Copy)]
+#[derive(clap::Args)]
 pub struct Flags {
-    pub dry_run: bool,
-    /// List suggest-only findings one by one.
-    pub all: bool,
+    /// Plan only: show the findings and verdicts; delete nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Only this rule.
+    #[arg(long, value_name = "NAME")]
+    rule: Option<String>,
+    /// Run only this declared command, even in suggest mode and regardless of its due function.
+    #[arg(long, value_name = "NAME", conflicts_with = "rule")]
+    command: Option<String>,
+    /// List every finding, including suggest-only ones.
+    #[arg(long)]
+    all: bool,
+    /// Print the JSON envelope instead of text; it always lists every finding.
+    #[arg(long)]
     pub json: bool,
 }
 
@@ -64,42 +75,67 @@ pub fn run(
     config: &Config,
     locations: &Locations,
     state: &StateDir,
-    rule: Option<&str>,
-    flags: Flags,
+    flags: &Flags,
 ) -> anyhow::Result<ExitCode> {
-    let Flags { dry_run, all, json } = flags;
-    if let Some(name) = rule
+    let only = flags
+        .rule
+        .as_deref()
+        .map(Only::Rule)
+        .or_else(|| flags.command.as_deref().map(Only::Command));
+    let json = flags.json;
+    if let Some(Only::Rule(name)) = only
         && !config.rules.iter().any(|r| r.name == name)
     {
         anyhow::bail!("no rule named {name}");
     }
+    if let Some(Only::Command(name)) = only
+        && !config.commands.iter().any(|c| c.name == name)
+    {
+        let names = config
+            .commands
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>();
+        let known = if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(", ")
+        };
+        let why = format!("no command named {name}; known commands: {known}");
+        if json {
+            use crate::diagnostic::{Code, Diagnostic};
+            output::print_json(
+                "clean",
+                false,
+                &[Diagnostic::error(Code::InvalidCommand, why)],
+                (),
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        anyhow::bail!("{}", output::visible(&why));
+    }
+    pass(config, locations, state, only, flags)
+}
+
+fn pass(
+    config: &Config,
+    locations: &Locations,
+    state: &StateDir,
+    only: Option<Only<'_>>,
+    flags: &Flags,
+) -> anyhow::Result<ExitCode> {
+    let Flags {
+        dry_run, all, json, ..
+    } = *flags;
     let (mut plan, recovered, actions, ran) = if dry_run {
         let free = disk::free_bytes(&locations.home);
-        let plan = clean::plan(config, locations, rule, free);
+        let plan = clean::plan(config, locations, only, free);
         (plan, vec![], vec![], vec![])
     } else {
-        match clean::run(config, locations, state, rule, "manual", &mut || {}) {
+        match clean::run(config, locations, state, only, "manual", &mut || {}) {
             Ok(report) => (report.plan, report.recovered, report.actions, report.ran),
             Err(e) if e.is::<Busy>() => {
-                eprintln!("tend clean: {e}; try again when it ends");
-                if json {
-                    let data = Data {
-                        dry_run,
-                        low_disk: false,
-                        findings: &[],
-                        runs: &[],
-                        totals: BTreeMap::new(),
-                        rule_errors: &[],
-                        walk_errors: &[],
-                        actions: &[],
-                        recovered: &[],
-                        freed_bytes: 0,
-                        ran: &[],
-                        skipped: Some(e.to_string()),
-                    };
-                    output::print_json("clean", false, &[backup::busy(e.to_string())], data);
-                }
-                return Ok(ExitCode::from(BUSY));
+                return Ok(busy(&e.to_string(), json));
             }
             Err(e) => return Err(e),
         }
@@ -128,10 +164,15 @@ pub fn run(
         };
         output::print_json("clean", ok, &[], data);
     } else {
-        print_plan(config, &plan, locations, all);
+        let named = matches!(only, Some(Only::Command(_)));
+        if !named {
+            print_plan(config, &plan, locations, all);
+        }
         print_runs(&plan.runs);
         if dry_run {
             println!("Dry run: nothing was deleted or run.");
+        } else if named {
+            print_ran(&ran);
         } else {
             print_actions(&recovered, &actions, &ran, state, locations);
         }
@@ -142,6 +183,28 @@ pub fn run(
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn busy(why: &str, json: bool) -> ExitCode {
+    eprintln!("tend clean: {why}; try again when it ends");
+    if json {
+        let data = Data {
+            dry_run: false,
+            low_disk: false,
+            findings: &[],
+            runs: &[],
+            totals: BTreeMap::new(),
+            rule_errors: &[],
+            walk_errors: &[],
+            actions: &[],
+            recovered: &[],
+            freed_bytes: 0,
+            ran: &[],
+            skipped: Some(why.to_owned()),
+        };
+        output::print_json("clean", false, &[backup::busy(why.to_owned())], data);
+    }
+    ExitCode::from(BUSY)
 }
 
 /// `tend due-eval <command>`: reads the request on stdin, prints `true` or `false`.

@@ -8,7 +8,7 @@
 
 mod backup;
 mod fact;
-mod git;
+pub(crate) mod git;
 mod held;
 mod place;
 mod token;

@@ -269,6 +269,11 @@ root may hold it.
   `command(name, argv, due, ...)`, not part of any rule. The declaration is the user's trust
   statement, so a run has no coverage, claim or signature; it is gated by its `mode`, its
   `unless_running`, its `due` and failure backoff.
+- `clean --command NAME` selects one command instead of rules, recovery or the full command
+  list. Naming it gives consent regardless of mode and skips only `due`, not failure backoff.
+  The existing lock, process checks, timeout and ledger apply; the next `due` sees the run.
+  Refresh only that command in the last pass record, if any. Do not move the next pass,
+  replace its totals or clear rule or `due` failures; no rule or `due` was evaluated.
 - Cadence is config, not engine policy: `due(ctx)` is a Starlark function evaluated like a
   rule's `evaluate` (contained child, same limits), seeing the pass's facts and the command's
   `last_run` from the ledger (`finished`, `low_disk` at its start, `ok`). `std_every` in
@@ -294,6 +299,24 @@ root may hold it.
   started it has that name as its executable's basename or any argument's, so a script run by an
   interpreter or launcher (`node …/pnpm`, `corepack pnpm`) is found by its own name. Matching
   more than needed only delays the command.
+
+## Local Git work
+
+`projects` inventories backup roots, not the filtered backup selection. Look inside ignored
+and excluded directories but not through symlinks, inside `.git`, or inside bare stores. A nested
+repository (including a checked-out submodule) or linked worktree gets its own row, not files
+on its parent's row. When roots overlap, list a path once under the first declared set.
+Linked checkouts show their own HEAD and file status but the repository's
+shared history and stashes. Inspect repositories in parallel. Size is an exact directory lookup
+in the latest matching usage sample, never a new measurement. Git lists ignored names; skip
+`.DS_Store` and standard cleanup output proven by a signature or Bun lockfile, then stat the
+remaining names without following links. Show incomplete checks on the row, not zero counts.
+
+Removal and inventory share Git queries. Pushed is relative to local remote-tracking refs,
+not a live check. Count local branches first for examples, then commits added by tags and
+worktree HEADs, excluding remote history in both. The remaining commits reachable only from
+other refs get their own count and namespaces (`other-refs` on removal). A commit with several
+names counts once. Exclude `refs/stash` from that walk and count stash entries by reflog.
 
 ## Removal by hand
 

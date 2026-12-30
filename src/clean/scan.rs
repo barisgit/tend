@@ -162,7 +162,7 @@ pub fn signed(path: &Path, table: &[Artifact]) -> Option<(String, String)> {
     Some((row.name.clone(), signature(path, &row.signatures)?))
 }
 
-fn row_at<'t>(path: &Path, table: &'t [Artifact]) -> Option<&'t Artifact> {
+pub(super) fn row_at<'t>(path: &Path, table: &'t [Artifact]) -> Option<&'t Artifact> {
     if !path.symlink_metadata().ok()?.is_dir() {
         return None;
     }

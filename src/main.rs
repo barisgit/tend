@@ -15,6 +15,7 @@ mod drill;
 mod locations;
 mod loss;
 mod presence;
+mod projects;
 mod remove;
 mod restic;
 mod schedule;

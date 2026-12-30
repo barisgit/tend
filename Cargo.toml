@@ -30,6 +30,8 @@ anstream = "1"
 anyhow = "1"
 # config.star and cleanup rules; pinned exactly because its API is unstable.
 starlark = "=0.14.3"
+# Share uneven directory and Git inspection work across the available CPUs.
+rayon = "1.12"
 # Gitignore-syntax matching for .gitignore, .resticignore and set `exclude` lines.
 ignore = "0.4.35"
 # State files, restic --json output and tend's --json output.

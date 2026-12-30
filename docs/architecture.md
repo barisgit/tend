@@ -307,7 +307,12 @@ and excluded directories but not through symlinks, inside `.git`, or inside bare
 repository (including a checked-out submodule) or linked worktree gets its own row, not files
 on its parent's row. When roots overlap, list a path once under the first declared set.
 Linked checkouts show their own HEAD and file status but the repository's
-shared history and stashes. Inspect repositories in parallel. Size is an exact directory lookup
+shared history and stashes. Query those once per common Git directory on each invocation.
+Discovery and inspection use the same work-stealing pool: whole subtrees and batches of adjacent
+checkouts vary too much in cost for fixed assignments. Eight concurrent walks were faster than
+using every core on a laptop. One protected `git status` lists ignored and untracked files
+together; if status fails, still ask Git for the ignored files separately.
+Size is an exact directory lookup
 in the latest matching usage sample, never a new measurement. Git lists ignored names; skip
 `.DS_Store` and standard cleanup output proven by a signature or Bun lockfile, then stat the
 remaining names without following links. Show incomplete checks on the row, not zero counts.

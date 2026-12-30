@@ -172,3 +172,31 @@ fn projects_keeps_a_separate_git_directory_out_of_file_counts() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1]["untracked"], 0, "{rows:?}");
 }
+
+#[test]
+fn projects_still_reports_ignored_files_when_git_cannot_compare_head() {
+    let s = sandbox();
+    let root = s.path("code");
+    write(&root.join(".gitignore"), ".env\n");
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-qm", "first"]);
+    write(&root.join(".env"), "local");
+    // Status needs HEAD's tree, but Git can still enumerate ignored files from the index.
+    let output = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["rev-parse", "HEAD^{tree}"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap();
+    let (dir, file) = oid.trim().split_at(2);
+    fs::rename(
+        root.join(".git/objects").join(dir).join(file),
+        s.path("tree"),
+    )
+    .unwrap();
+    let row = &s.tend_json(&["projects", "--json"])["data"]["projects"][0];
+    assert!(row["error"].is_string(), "{row}");
+    assert!(row["changed"].is_null());
+    assert_eq!(row["ignored"]["largest"], json!([".env"]), "{row}");
+}

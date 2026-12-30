@@ -167,7 +167,7 @@ impl Repo {
             untracked,
             unknown,
             hidden,
-        } = changes(work_tree, inside)?;
+        } = changes(work_tree, inside, None)?;
         let (one, many) = ("uncommitted change", "uncommitted changes");
         self.found("uncommitted", one, many, "", &changed);
         self.found(
@@ -216,7 +216,27 @@ pub(crate) struct Changes {
     pub hidden: Result<Vec<String>, String>,
 }
 
-pub(crate) fn changes(work_tree: &Path, inside: Option<&Path>) -> Result<Changes, String> {
+/// One protected status walk for both modified and ignored files. Removal does not need
+/// ignored names and leaves ignored directories closed.
+pub(crate) fn checkout(
+    work_tree: &Path,
+) -> (Result<Changes, String>, Result<Vec<PathBuf>, String>) {
+    let mut names = Vec::new();
+    let status = changes(work_tree, None, Some(&mut names));
+    // Even when status fails (for example, in a filter check), Git may still know ignored names.
+    let ignored = if status.is_ok() {
+        Ok(names)
+    } else {
+        ignored(work_tree)
+    };
+    (status, ignored)
+}
+
+fn changes(
+    work_tree: &Path,
+    inside: Option<&Path>,
+    mut ignored: Option<&mut Vec<PathBuf>>,
+) -> Result<Changes, String> {
     check_root(work_tree)?;
     let inside = inside.map(Path::as_os_str);
     let within = |args: &[&'static str]| {
@@ -224,7 +244,11 @@ pub(crate) fn changes(work_tree: &Path, inside: Option<&Path>) -> Result<Changes
         args.map(OsStr::to_owned).collect::<Vec<_>>()
     };
     let filters = filters(work_tree)?;
-    let mut status = command(work_tree, &within(&STATUS));
+    let mut args = STATUS.to_vec();
+    if ignored.is_some() {
+        args.insert(1, "--ignored");
+    }
+    let mut status = command(work_tree, &within(&args));
     for (n, (key, value)) in filters.iter().enumerate() {
         status
             .env(format!("GIT_CONFIG_KEY_{n}"), OsStr::from_bytes(key))
@@ -236,7 +260,12 @@ pub(crate) fn changes(work_tree: &Path, inside: Option<&Path>) -> Result<Changes
     for entry in fields(&output).filter(|e| e.len() > 3) {
         let name = &entry[3..];
         match &entry[..2] {
-            b"??" if name.ends_with(b"/") => {}
+            b"??" | b"!!" if name.ends_with(b"/") => {}
+            b"!!" => {
+                if let Some(names) = &mut ignored {
+                    names.push(PathBuf::from(OsStr::from_bytes(name)));
+                }
+            }
             b"??" => untracked.push(text(name)),
             b" M" if !filters.is_empty() => unstaged.push(name),
             _ => changed.push(text(name)),
@@ -304,7 +333,7 @@ fn check_root(dir: &Path) -> Checked {
     Ok(())
 }
 
-pub(crate) fn ignored(dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn ignored(dir: &Path) -> Result<Vec<PathBuf>, String> {
     check_root(dir)?;
     let output = git(
         dir,

@@ -19,7 +19,7 @@ struct LockFile {
 }
 
 impl Restic<'_> {
-    /// Removes the repository's locks when every one is a dead process of this host.
+    /// Removes the repository's locks when every one was read and is a dead process of this host.
     /// Returns whether the caller should try again.
     pub(super) fn clear_dead_locks(&self) -> anyhow::Result<bool> {
         let ids = self.output(&["list", "locks", "--no-lock"])?;
@@ -34,8 +34,8 @@ impl Restic<'_> {
             .into_owned();
         for id in ids {
             let Ok(text) = self.output(&["cat", "lock", id, "--no-lock"]) else {
-                // Removed meanwhile by its owner.
-                continue;
+                // Its owner may have removed it, or it is only unreadable: try again, unlock nothing.
+                return Ok(true);
             };
             let lock: LockFile =
                 serde_json::from_str(&text).with_context(|| format!("restic lock {id}"))?;

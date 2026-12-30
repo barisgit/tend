@@ -259,6 +259,23 @@ fn an_unreadable_resticignore_turns_git_ignore_files_off_below_it() {
     assert_eq!(report.fell_back.as_ref(), report.errors.first());
 }
 
+/// It may re-include what an outer `.resticignore` drops; the set's own `exclude` it never could.
+#[test]
+fn an_unreadable_resticignore_stops_the_ones_above_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    write(&root.join(".resticignore"), "*.db\n");
+    write(&root.join("outer.db"), "dropped");
+    write(&root.join("app/.resticignore/not-a-file"), "");
+    write(&root.join("app/data/only.db"), "maybe re-included");
+    write(&root.join("app/data/a.log"), "dropped by the set");
+    git(&root.join("app/data"), &["init", "-q"]);
+    write(&root.join("app/data/.git/info/exclude"), "only.db\n");
+    let report = walk(&root, &["*.log"]);
+    assert_eq!(excluded(&report, &root), ["app/data/a.log", "outer.db"]);
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+}
+
 #[test]
 fn a_byte_order_mark_does_not_cost_the_first_line() {
     let dir = tempfile::tempdir().unwrap();

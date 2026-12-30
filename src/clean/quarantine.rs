@@ -6,7 +6,8 @@
 //! The ledger (`clean/ledger.jsonl`) is append-only JSON lines, a stable on-disk contract:
 //! `{"at", "id", "event": "intent", "rule", "path"}`, then one of `removed` (`freed`),
 //! `restored` (`why`) or `failed` (`why`, nothing was moved), with `partial` (`freed`,
-//! `errors`) when entries could not be removed and the rest stays for the next start.
+//! `errors`) when entries could not be removed and the rest stays for the next start, or `held`
+//! (`why`) when it must go back but its name is taken: from then on it is only ever put back.
 //! Quarantine entries are named by their ledger id. A declared command's run is
 //! `{"event": "command-start", "command", "argv", "low_disk"}`, then `command-end` (`result`:
 //! `done`, `failed`, `timed-out` or `interrupted`; `exit`; `freed_about`, the change in free
@@ -67,6 +68,9 @@ enum Event {
     Restored {
         why: String,
     },
+    Held {
+        why: String,
+    },
     Failed {
         why: String,
     },
@@ -106,7 +110,7 @@ pub enum ActionResult {
     Partial,
     /// Something had it open after the rename: renamed back.
     Restored,
-    /// Open, and its name was taken again: stays in the quarantine for the next start.
+    /// Open, and its name was taken again: stays in the quarantine until it can go back.
     Held,
     /// Never moved.
     Failed,
@@ -133,6 +137,8 @@ pub struct Moved {
     held: PathBuf,
     /// Found pending in the ledger by recovery, rather than moved by this pass.
     retried: bool,
+    /// Why it must go back: set once that was decided and its name was taken.
+    put_back: Option<String>,
 }
 
 /// The quarantine directory and its ledger, under the cleanup lock.
@@ -227,17 +233,20 @@ impl Quarantine {
             path: path.to_path_buf(),
             held,
             retried: false,
+            put_back: None,
         })
     }
 
-    /// Removes `moved`, or renames it back when `open` shows it in use (or cannot tell).
+    /// Removes `moved`, or renames it back when `open` shows it in use (or cannot tell), or when
+    /// an earlier look did.
     pub fn finish(&self, moved: &Moved, open: &Result<OpenFiles, String>) -> Action {
-        let busy = match open {
+        let in_use = || match open {
             Err(e) => Some(format!("cannot check open files: {e}")),
             Ok(open) => open
                 .under(&moved.held)
                 .map(|file| format!("{} was open", file.display())),
         };
+        let busy = moved.put_back.clone().or_else(in_use);
         let (result, freed, detail, event) = if let Some(why) = busy {
             match rename::restore(&moved.held, &moved.path) {
                 Ok(()) => (
@@ -252,7 +261,7 @@ impl Quarantine {
                     Some(format!(
                         "{why}; cannot rename back ({e}); left in the quarantine"
                     )),
-                    None,
+                    Some(Event::Held { why }),
                 ),
             }
         } else {
@@ -276,9 +285,12 @@ impl Quarantine {
                 )
             }
         };
-        // A retry that removed nothing new leaves the intent pending without another line.
-        let event =
-            event.filter(|e| !(moved.retried && matches!(e, Event::Partial { freed: 0, .. })));
+        // A retry that changed nothing leaves the ledger as it is.
+        let event = event.filter(|e| match e {
+            Event::Partial { freed: 0, .. } => !moved.retried,
+            Event::Held { .. } => moved.put_back.is_none(),
+            _ => true,
+        });
         let mut detail = detail;
         if let Some(event) = event
             && let Err(e) = self.append(&moved.id, event)
@@ -296,7 +308,8 @@ impl Quarantine {
     }
 
     /// Resolves every intent without a completion: removes what is still in the quarantine
-    /// unless something has it open (then it goes back when its name is free).
+    /// unless something has it open, or had when it was held: then it goes back once its name is
+    /// free.
     pub fn recover(&self) -> anyhow::Result<Vec<Action>> {
         let pending = self.pending()?;
         if pending.is_empty() {
@@ -339,37 +352,38 @@ impl Quarantine {
         })
     }
 
-    /// Intents whose last event is the intent itself or a partial removal.
+    /// Intents without a completion.
     fn pending(&self) -> anyhow::Result<Vec<Moved>> {
-        let mut state: BTreeMap<String, (Option<(String, PathBuf)>, bool)> = BTreeMap::new();
+        let mut pending = BTreeMap::new();
         for line in read_lines(&self.ledger)? {
             // Ids name entries in the quarantine; anything else (a hand edit) is ignored.
             if !valid_id(&line.id) {
                 continue;
             }
-            let entry = state.entry(line.id).or_default();
             match line.event {
-                Event::Intent { rule, path } => *entry = (Some((rule, path)), true),
-                Event::Partial { .. } => entry.1 = true,
-                Event::Removed { .. } | Event::Restored { .. } | Event::Failed { .. } => {
-                    entry.1 = false;
+                Event::Intent { rule, path } => {
+                    let moved = Moved {
+                        held: self.dir.join(&line.id),
+                        id: line.id.clone(),
+                        rule,
+                        path,
+                        retried: true,
+                        put_back: None,
+                    };
+                    pending.insert(line.id, moved);
                 }
-                Event::CommandStart { .. } | Event::CommandEnd { .. } => {}
+                Event::Held { why } => {
+                    if let Some(moved) = pending.get_mut(&line.id) {
+                        moved.put_back = Some(why);
+                    }
+                }
+                Event::Removed { .. } | Event::Restored { .. } | Event::Failed { .. } => {
+                    pending.remove(&line.id);
+                }
+                Event::Partial { .. } | Event::CommandStart { .. } | Event::CommandEnd { .. } => {}
             }
         }
-        Ok(state
-            .into_iter()
-            .filter_map(|(id, (intent, pending))| {
-                let (rule, path) = intent.filter(|_| pending)?;
-                Some(Moved {
-                    held: self.dir.join(&id),
-                    id,
-                    rule,
-                    path,
-                    retried: true,
-                })
-            })
-            .collect())
+        Ok(pending.into_values().collect())
     }
 
     fn append(&self, id: &str, event: Event) -> anyhow::Result<()> {

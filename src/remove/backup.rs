@@ -6,6 +6,7 @@ use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
 use jiff::Timestamp;
 
 use super::fact::{Fact, count};
@@ -39,7 +40,43 @@ impl Sum {
 struct Destination {
     name: String,
     last: Option<Timestamp>,
+    /// What that backup selected; `None` when it is not known.
+    selected: Option<Recorded>,
+    /// Selected now, but left out by that backup.
+    left_out: Sum,
     changed: Sum,
+}
+
+/// The selection a backup recorded.
+struct Recorded {
+    roots: Vec<PathBuf>,
+    excluded: HashSet<PathBuf>,
+}
+
+impl Recorded {
+    /// What `snapshot` holds at, above and below `path`, by the baseline its backup left.
+    fn read(
+        state: &StateDir,
+        set: &str,
+        destination: &str,
+        snapshot: &str,
+        path: &Path,
+    ) -> anyhow::Result<Self> {
+        let baseline = state.read_baseline(destination, set)?;
+        let Some(baseline) = baseline.filter(|b| b.snapshot == snapshot) else {
+            bail!("what its last complete backup to {destination} left out is not known");
+        };
+        let near = |e: &PathBuf| e.starts_with(path) || path.starts_with(e);
+        Ok(Self {
+            roots: baseline.roots,
+            excluded: baseline.excluded.into_iter().filter(near).collect(),
+        })
+    }
+
+    fn leaves_out(&self, path: &Path) -> bool {
+        !self.roots.iter().any(|root| path.starts_with(root))
+            || !self.excluded.is_empty() && path.ancestors().any(|a| self.excluded.contains(a))
+    }
 }
 
 /// What one set selects of the path.
@@ -109,7 +146,7 @@ impl Backups {
                     }
                     let [dropped, output] = left_out;
                     let mut errors = report.errors;
-                    let destinations = destinations(set, state, &mut errors);
+                    let destinations = destinations(set, state, path, &mut errors);
                     backups.selections.push(Selection {
                         set: set.name.clone(),
                         dropped,
@@ -138,9 +175,12 @@ impl Backups {
     /// The facts: those of the set that keeps most of the path and has the newest backup.
     pub fn facts(mut self) -> Vec<Fact> {
         let mut facts = self.errors;
-        let changed = |s: &Selection| s.destinations.iter().map(|d| d.changed).max();
+        let missing = |s: &Selection| {
+            let missing = |d: &Destination| d.left_out.files + d.changed.files;
+            s.destinations.iter().map(missing).max()
+        };
         self.selections
-            .sort_by_key(|s| (s.unselected, changed(s), s.errors.len()));
+            .sort_by_key(|s| (s.unselected, missing(s), s.errors.len()));
         let Some(best) = self.selections.into_iter().next() else {
             let text = format!("no backup set selects it: {}", self.all.text());
             facts.push(Fact::warn("not-selected", "", self.all.files.max(1), text));
@@ -186,6 +226,11 @@ impl Destination {
         let text =
             format!("the last complete backup of set {set} to {name} began {when} ({last:.0})");
         let mut facts = vec![Fact::info("last-backup", text)];
+        if self.left_out.files > 0 {
+            let what = self.left_out.text();
+            let text = format!("the last complete backup to {name} left out {what} here");
+            facts.push(Fact::warn("left-out", &subject, self.left_out.files, text));
+        }
         if self.changed.files > 0 {
             let what = self.changed.text();
             let text = format!(
@@ -222,7 +267,10 @@ impl Visitor for Backups {
                     let changed = changed.max(selection.moved);
                     for destination in &mut selection.destinations {
                         let last = destination.last.map_or(i64::MIN, instant);
-                        if changed > last {
+                        let recorded = destination.selected.as_ref();
+                        if recorded.is_some_and(|r| r.leaves_out(path)) {
+                            destination.left_out.add(meta);
+                        } else if changed > last {
                             destination.changed.add(meta);
                         }
                     }
@@ -242,22 +290,33 @@ impl Selection {
     }
 }
 
-fn destinations(set: &BackupSet, state: &StateDir, errors: &mut Vec<String>) -> Vec<Destination> {
-    let record = |name: &String| {
+fn destinations(
+    set: &BackupSet,
+    state: &StateDir,
+    path: &Path,
+    errors: &mut Vec<String>,
+) -> Vec<Destination> {
+    let mut destination = |name: &String| {
         let last = match state.read_pair(&set.name, name) {
-            Ok(record) => record.and_then(|r| r.last_complete).map(|c| c.at),
+            Ok(record) => record.and_then(|r| r.last_complete),
             Err(e) => {
                 errors.push(format!("{e:#}"));
                 None
             }
         };
+        let recorded = last.as_ref().map(|last| {
+            Recorded::read(state, &set.name, name, &last.id, path)
+                .map_err(|e| errors.push(format!("{e:#}")))
+        });
         Destination {
             name: name.clone(),
-            last,
+            last: last.map(|last| last.at),
+            selected: recorded.and_then(Result::ok),
+            left_out: Sum::default(),
             changed: Sum::default(),
         }
     };
-    set.to.iter().map(record).collect()
+    set.to.iter().map(&mut destination).collect()
 }
 
 fn incomplete(set: &str, errors: &[String]) -> Fact {

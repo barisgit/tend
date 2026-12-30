@@ -267,6 +267,29 @@ fn what_is_newer_than_a_complete_backup_needs_consent() {
     assert_eq!(codes(&within, "warn"), ["changed"], "{within:#}");
 }
 
+/// A file the last complete backup left out is in no snapshot, though the set selects it now and
+/// it is older than that backup. Without that backup's own selection nothing can be told.
+#[test]
+fn what_the_last_backup_left_out_needs_consent() {
+    let sandbox = sandbox();
+    let app = sandbox.path("home/code/app");
+    write(&app.join("a.txt"), "a");
+    write(&app.join("films/b.mov"), "b");
+    write(&app.join(".resticignore"), "films/\n");
+    back_up(&sandbox);
+    write(&app.join(".resticignore"), "");
+    for path in ["films", "films/b.mov"] {
+        let film = check(&sandbox, &app.join(path));
+        assert_eq!(codes(&film, "warn"), ["left-out"], "{film:#}");
+        assert!(fact(&film, "left-out").contains("1 file ("), "{film:#}");
+    }
+    assert_eq!(check(&sandbox, &app.join("a.txt"))["verdict"], "clear");
+
+    fs::remove_file(sandbox.path("state/tend/dests/dest/sets/code.selection")).unwrap();
+    let unknown = check(&sandbox, &app.join("a.txt"));
+    assert_eq!(codes(&unknown, "warn"), ["check-incomplete"], "{unknown:#}");
+}
+
 /// A second destination without a complete backup is named, though the first has one.
 #[test]
 fn every_destination_of_the_set_counts() {

@@ -491,7 +491,7 @@ impl<'a> Walker<'a> {
         layers::read_ignore_file(dir, &dir.join(name))
             .map_err(|error| {
                 self.report.fall_back(format!(
-                    "{error}; backing up {} without git's ignore files",
+                    "{error}; backing up more of {} than its ignore files ask",
                     dir.display()
                 ));
             })

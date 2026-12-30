@@ -96,7 +96,7 @@ sequenceDiagram
     C->>C: one fresh lsof over the quarantine
     alt a file inside is open
         C->>Q: rename back
-        C->>L: restored
+        C->>L: restored, or held while its name is taken
     else
         C->>Q: remove, never following symlinks
         C->>L: removed (freed bytes from st_blocks)
@@ -224,7 +224,7 @@ tend removed --purge ID --permanent                   # deleted for good
 
 | Verdict | Meaning |
 |---|---|
-| `clear` | Selected by a backup set and unchanged since its last complete backup to every destination, or signed build output |
+| `clear` | Selected by a backup set, now and in its last complete backup to every destination, and unchanged since, or signed build output |
 | `confirm` | Needs `--accept`: files no set selects or newer than the backup, Git work that is only here (changes, untracked files, unpushed commits, stashes), or a check that could not finish |
 | `refused` | Your home folder, a backup root, what tend or a local repository needs, a folder macOS guards, a mount, another volume, something in use, a repository whose worktrees lie elsewhere, an archive marker |
 

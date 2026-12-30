@@ -9,6 +9,7 @@ use super::fact::Fact;
 use super::place::{Places, owned};
 use crate::archive;
 use crate::clean::OpenFiles;
+use crate::walk::RepositoryNames;
 
 /// What a tree holds.
 #[derive(Default)]
@@ -56,7 +57,7 @@ pub fn survey<V: Visitor>(
     }
     let mut stack = vec![(path.to_path_buf(), visitor.enter(path, meta, top))];
     while let Some((dir, mark)) = stack.pop() {
-        let mut names = Names::default();
+        let mut names = RepositoryNames::default();
         for entry in fs::read_dir(&dir).map_err(|e| unseen(&dir, &e))? {
             let entry = entry.map_err(|e| unseen(&dir, &e))?;
             let path = entry.path();
@@ -66,7 +67,7 @@ pub fn survey<V: Visitor>(
                 Err(e) => return Err(unseen(&path, &e)),
             };
             survey.entry(&path, &meta)?;
-            names.add(entry.file_name().as_encoded_bytes());
+            names.add(entry.file_name().as_encoded_bytes(), meta.is_file());
             if meta.is_dir() {
                 let mark = visitor.enter(&path, &meta, &mark);
                 stack.push((path, mark));
@@ -74,9 +75,9 @@ pub fn survey<V: Visitor>(
                 visitor.file(&path, &meta, &mark);
             }
         }
-        if names.git {
+        if names.dot_git {
             survey.tree.work_trees.push(dir);
-        } else if names.bare == 3 && !dir.ends_with(".git") {
+        } else if names.is_repository() && !dir.ends_with(".git") {
             survey.tree.bare.push(dir);
         }
     }
@@ -86,24 +87,6 @@ pub fn survey<V: Visitor>(
 /// Whether `path` is or lies in a `.git`.
 pub fn in_git_dir(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == ".git")
-}
-
-/// What the names in a directory say about it.
-#[derive(Default)]
-struct Names {
-    git: bool,
-    /// How many of the three names every repository has at its top.
-    bare: u8,
-}
-
-impl Names {
-    fn add(&mut self, name: &[u8]) {
-        match name {
-            b".git" => self.git = true,
-            b"HEAD" | b"objects" | b"refs" => self.bare += 1,
-            _ => {}
-        }
-    }
 }
 
 struct Survey<'a> {

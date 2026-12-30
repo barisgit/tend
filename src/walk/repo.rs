@@ -39,6 +39,34 @@ impl Repo {
     }
 }
 
+/// What the names in one directory say about a repository there, in any case: on a case-insensitive
+/// filesystem git takes `.Git` and `head` too.
+#[derive(Default)]
+pub(crate) struct RepositoryNames {
+    pub dot_git: bool,
+    /// Which of the three entries every repository has at its top.
+    top: [bool; 3],
+}
+
+impl RepositoryNames {
+    pub fn add(&mut self, name: &[u8], is_file: bool) {
+        self.dot_git |= is_dot_git(name);
+        self.top[0] |= name.eq_ignore_ascii_case(b"HEAD");
+        // Directories, or links to them.
+        self.top[1] |= !is_file && name.eq_ignore_ascii_case(b"objects");
+        self.top[2] |= !is_file && name.eq_ignore_ascii_case(b"refs");
+    }
+
+    /// The directory is itself a repository: a bare one, or a `.git`.
+    pub fn is_repository(&self) -> bool {
+        self.top == [true; 3]
+    }
+}
+
+pub(crate) fn is_dot_git(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b".git")
+}
+
 /// The variables that point git at another repository, index or config
 /// (`git rev-parse --local-env-vars`). A git hook sets some of them for its children.
 const REPOSITORY_ENV: [&str; 15] = [

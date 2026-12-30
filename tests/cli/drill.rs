@@ -389,7 +389,8 @@ fn a_network_error_while_restoring_is_retried_not_damage() {
     );
 }
 
-/// Damage the first set's restore found stands when the second set's restore then halts.
+/// Damage the first set's restore found stands when its scratch files cannot be removed, and when
+/// the second set's restore then halts or its record cannot be read.
 #[test]
 fn damage_found_before_a_later_set_halts_is_kept() {
     let sandbox = Sandbox::new();
@@ -414,6 +415,20 @@ fn damage_found_before_a_later_set_halts_is_kept() {
         serde_json::json!(["drill"]),
         "{check:#}"
     );
+
+    let drilled = |upkeep: &str| {
+        write(&sandbox.path("state/tend/dests/dest/upkeep.json"), upkeep);
+        fs::remove_file(sandbox.path("restore-calls")).unwrap();
+        self::check(&sandbox)
+    };
+    let mut fresh: Value =
+        serde_json::from_str(&sandbox.read("state/tend/dests/dest/upkeep.json")).unwrap();
+    for finding in ["damaged", "last_drill"] {
+        fresh[finding] = Value::Null;
+    }
+    write(&sandbox.path("state/tend/dests/dest/sets/two.json"), "torn");
+    let check = drilled(&fresh.to_string());
+    assert_eq!(check["data"]["drill"]["result"], "damaged", "{check:#}");
 }
 
 const NETWORK: &str =
@@ -421,12 +436,14 @@ const NETWORK: &str =
 const CORRUPT: &str = "decrypting blob 1f2e failed: ciphertext verification failed";
 
 /// Replaces `restic restore` with one that reports `errors[n]` for its `n`th call as a
-/// per-file error on the restore root and exits 1, as restic does; other commands run restic.
+/// per-file error on the restore root and exits 1, as restic does; other commands run restic. It
+/// leaves a file where the restored tree should be, which removing that tree fails on.
 fn fake_restore(sandbox: &Sandbox, errors: &[&str]) {
     let calls = sandbox.path("restore-calls");
     let mut script = format!(
         "case \" $* \" in *\" restore --json \"*)\n\
          echo x >> '{}'\n\
+         for a; do [ \"$last\" = --target ] && : > \"$a\"; last=$a; done\n\
          case $(wc -l < '{}' | tr -d ' ') in\n",
         calls.display(),
         calls.display()

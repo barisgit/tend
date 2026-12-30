@@ -276,6 +276,25 @@ fn an_unreadable_resticignore_stops_the_ones_above_it() {
     assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
 }
 
+/// Also inside a directory git ignores, which would otherwise fold into one exclusion.
+#[test]
+fn an_unreadable_resticignore_keeps_what_lies_below_it_in_an_ignored_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    git(&root, &["init", "-q"]);
+    write(&root.join(".gitignore"), "app/\n");
+    write(&root.join("app/build.o"), "dropped");
+    write(&root.join("app/config/.resticignore/not-a-file"), "");
+    write(&root.join("app/config/only.db"), "maybe re-included");
+    write(&root.join("app/config/a.log"), "dropped by the set");
+    let report = walk(&root, &["*.log"]);
+    assert_eq!(
+        excluded(&report, &root),
+        ["app/build.o", "app/config/a.log"]
+    );
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+}
+
 #[test]
 fn a_byte_order_mark_does_not_cost_the_first_line() {
     let dir = tempfile::tempdir().unwrap();

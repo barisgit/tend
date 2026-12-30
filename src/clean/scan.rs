@@ -284,12 +284,11 @@ pub fn measure(path: &Path) -> Measure {
                 measure.unreadable += 1;
                 continue;
             };
-            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-            names.add(entry.file_name().as_encoded_bytes(), is_file);
             let Ok(meta) = entry.metadata() else {
                 measure.unreadable += 1;
                 continue;
             };
+            names.add(entry.file_name().as_encoded_bytes(), meta.file_type());
             if meta.dev() != dev {
                 continue;
             }

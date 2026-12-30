@@ -133,6 +133,10 @@ fn a_repository_of_any_kind_inside_a_candidate_is_seen() {
         fs::write(output.join(name), "x").unwrap();
     }
     assert!(!holds_one("output"));
+    for name in ["HEAD", "objects", "refs"] {
+        fs::create_dir_all(dir.path().join("folders").join(name)).unwrap();
+    }
+    assert!(!holds_one("folders"));
 }
 
 /// What was in use and could not go back, because a build had made its directory again, is never

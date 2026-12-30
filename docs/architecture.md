@@ -17,7 +17,8 @@ the primary concern. The README lists what works today.
   `exclude` and every `.resticignore`, above `.gitignore`. They are opt-in (`std_keep` is
   `.env`, `.env.*`), so no default changes what existing sets back up. Cloud sync is not a backup.
 - Below a `.resticignore` that cannot be read, neither git's ignore files nor the outer
-  `.resticignore` files apply, since it may re-include what they drop. The set's `exclude` still does.
+  `.resticignore` files apply, since it may re-include what they drop, also inside
+  a directory git ignores. The set's `exclude` still does.
 - A git repository is backed up whole: the filtered working tree plus all of `.git`, so unpushed
   commits, stashes and local branches survive. Git state feeds status and cleanup guards, never
   skips history.
@@ -241,7 +242,7 @@ root may hold it.
     `bun patch` left idle without its `--commit`.
   - Archive does not take this proof: it removes the whole checkout, so it wants the signature.
 - G1 refuses a candidate that is or holds a repository: a `.git` in any case, since macOS takes
-  `.Git` too, or a directory with a `HEAD` and the directories `objects` and `refs`, which is a bare one.
+  `.Git` too, or a directory with a file `HEAD` and the directories `objects` and `refs`, which is a bare one.
 - What was found open after its rename goes back. When its name is taken by then, the ledger records
   `held`, and later passes only try to put it back, whether or not it is still open.
 - G1 asks git for tracked files ignoring ASCII case, because on a case-insensitive filesystem an

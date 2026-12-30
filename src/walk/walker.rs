@@ -370,12 +370,15 @@ impl<'a> Walker<'a> {
         } else {
             layers.clone()
         };
-        let rescue = if is_repository { None } else { rescue };
+        let mut rescue = if is_repository { None } else { rescue };
         if has(".resticignore") {
-            layers = match self.ignore_file(dir, ".resticignore") {
-                Some(file) => layers.with_resticignore(file),
-                None => layers.resticignore_lost(),
-            };
+            if let Some(file) = self.ignore_file(dir, ".resticignore") {
+                layers = layers.with_resticignore(file);
+            } else {
+                layers = layers.resticignore_lost();
+                // It may re-include what git's files drop with a directory above.
+                rescue = None;
+            }
         }
         if rescue.is_none() && has(".gitignore") && layers.git_enabled() {
             layers = match self.ignore_file(dir, ".gitignore") {

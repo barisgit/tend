@@ -67,7 +67,7 @@ pub fn survey<V: Visitor>(
                 Err(e) => return Err(unseen(&path, &e)),
             };
             survey.entry(&path, &meta)?;
-            names.add(entry.file_name().as_encoded_bytes(), meta.is_file());
+            names.add(entry.file_name().as_encoded_bytes(), meta.file_type());
             if meta.is_dir() {
                 let mark = visitor.enter(&path, &meta, &mark);
                 stack.push((path, mark));

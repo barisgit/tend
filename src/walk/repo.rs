@@ -1,6 +1,6 @@
 //! Git facts the walk needs per repository: `info/exclude` and the tracked files.
 
-use std::fs;
+use std::fs::{self, FileType};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -49,12 +49,12 @@ pub(crate) struct RepositoryNames {
 }
 
 impl RepositoryNames {
-    pub fn add(&mut self, name: &[u8], is_file: bool) {
+    pub fn add(&mut self, name: &[u8], kind: FileType) {
         self.dot_git |= is_dot_git(name);
-        self.top[0] |= name.eq_ignore_ascii_case(b"HEAD");
-        // Directories, or links to them.
-        self.top[1] |= !is_file && name.eq_ignore_ascii_case(b"objects");
-        self.top[2] |= !is_file && name.eq_ignore_ascii_case(b"refs");
+        // A file and two directories, or links to them.
+        self.top[0] |= !kind.is_dir() && name.eq_ignore_ascii_case(b"HEAD");
+        self.top[1] |= !kind.is_file() && name.eq_ignore_ascii_case(b"objects");
+        self.top[2] |= !kind.is_file() && name.eq_ignore_ascii_case(b"refs");
     }
 
     /// The directory is itself a repository: a bare one, or a `.git`.

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marker {
+    /// 1: the snapshot and the digest hold what is in the checkout; 2: its directory too.
     version: u8,
     machine: String,
     set: String,
@@ -98,6 +99,11 @@ impl Session<'_> {
     ) -> Result<()> {
         ensure!(!set.to.is_empty(), "no archive destination");
         let head = git::inspect(path, true)?;
+        // It could not be moved, and its restored copies would stay behind as scratch.
+        ensure!(
+            path.symlink_metadata()?.mode() & 0o200 != 0,
+            "its directory is not writable"
+        );
         let omit = selection::omit(path, discards)?;
         let measure = idle(path, after, &omit, progress)?;
         // Confirm the selection after measuring, then compare fingerprints again
@@ -116,7 +122,7 @@ impl Session<'_> {
             omitted: measure.omitted,
         };
         let mut marker = Marker {
-            version: 1,
+            version: 2,
             machine: self.config.machine.clone(),
             set: set.name.clone(),
             project: path
@@ -150,6 +156,11 @@ impl Session<'_> {
             "archive hold requires the same volume"
         );
         let exclude = exclude_file(&dir, discards)?;
+        let source = Source {
+            path,
+            metadata: &measure.metadata,
+            exclude: exclude.path(),
+        };
         for name in &set.to {
             let dest = self
                 .config
@@ -161,7 +172,7 @@ impl Session<'_> {
             );
             let restic = Restic::new(dest, self.locations);
             let id = marker
-                .copy(&restic, &dir, path, name, exclude.path(), progress)
+                .copy(&restic, &dir, &source, name, progress)
                 .with_context(|| format!("archive to {name}"))?;
             marker.snapshots.insert(name.clone(), id);
         }
@@ -187,19 +198,33 @@ fn exclude_file(dir: &Path, discards: &[Item]) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+/// What a copy is made of.
+struct Source<'a> {
+    path: &'a Path,
+    metadata: &'a str,
+    exclude: &'a Path,
+}
+
 impl Marker {
     /// Record each new snapshot immediately. If a later copy fails, verify and reuse
-    /// earlier IDs on retry rather than accumulating daily, unretained snapshots.
+    /// earlier IDs on retry rather than accumulating daily, unretained snapshots. The key holds
+    /// the metadata too: verifying cannot tell that a copy lacks a newer extended attribute.
     fn copy(
         &self,
         restic: &Restic<'_>,
         dir: &Path,
-        path: &Path,
+        source: &Source<'_>,
         name: &str,
-        exclude: &Path,
         progress: &mut dyn FnMut(),
     ) -> Result<String> {
-        let key = serde_json::to_vec(&(&self.machine, &self.set, path, &self.digest, name))?;
+        let key = serde_json::to_vec(&(
+            &self.machine,
+            &self.set,
+            source.path,
+            &self.digest,
+            source.metadata,
+            name,
+        ))?;
         let checkpoint = dir.join(format!("{}.id", blake3::hash(&key)));
         progress();
         room(dir, self.logical)?;
@@ -207,7 +232,7 @@ impl Marker {
             let id = fs::read_to_string(&checkpoint)?;
             let check = private_dir(dir)?;
             match self.verify(restic, &id, check.path(), progress) {
-                Ok(()) => return Ok(id),
+                Ok(_) => return Ok(id),
                 Err(e) if e.is::<InvalidArchive>() => fs::remove_file(&checkpoint)?,
                 Err(e) => {
                     return Err(e).with_context(|| {
@@ -216,7 +241,7 @@ impl Marker {
                 }
             }
         }
-        let id = restic.archive(&self.machine, path, exclude, progress)?;
+        let id = restic.archive(&self.machine, source.path, source.exclude, progress)?;
         write_new(&checkpoint, id.as_bytes()).with_context(|| format!("record snapshot {id}"))?;
         progress();
         let check = private_dir(dir)?;
@@ -225,20 +250,29 @@ impl Marker {
         Ok(id)
     }
 
+    /// Restores the copy into the empty directory `scratch` and returns the verified checkout.
     fn verify(
         &self,
         restic: &Restic<'_>,
         id: &str,
-        target: &Path,
+        scratch: &Path,
         progress: &mut dyn FnMut(),
-    ) -> Result<()> {
-        room(target, self.logical)?;
+    ) -> Result<PathBuf> {
+        room(scratch, self.logical)?;
+        let checkout = scratch.join(&self.project);
+        let whole = self.version > 1;
+        if !whole {
+            fs::DirBuilder::new().mode(0o700).create(&checkout)?;
+        }
+        let target = if whole { scratch } else { &checkout };
         restic.restore_archive(&self.machine, id, target, progress)?;
+        let found = tree::measure(&checkout, true, &BTreeSet::new(), progress)?;
+        let digest = if whole { found.digest } else { found.digest_v1 };
         ensure!(
-            tree::measure(target, true, &BTreeSet::new(), progress)?.digest == self.digest,
+            digest == self.digest,
             InvalidArchive("restored tree differs from source")
         );
-        Ok(())
+        Ok(checkout)
     }
 
     /// Persist the marker before the rename. Keep an independent receipt outside the
@@ -404,7 +438,7 @@ pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
     let marker: Marker = serde_json::from_slice(&original)?;
     let target = path.with_extension("");
     ensure!(
-        marker.version == 1 && marker.machine == session.config.machine,
+        matches!(marker.version, 1 | 2) && marker.machine == session.config.machine,
         "unsupported marker or wrong machine"
     );
     ensure!(
@@ -446,20 +480,19 @@ pub fn restore(session: &Session<'_>, input: &Path) -> Result<PathBuf> {
                 .destination(name)
                 .context("unknown destination")?;
             let temp = private_dir(&dir)?;
-            marker.verify(
+            let checkout = marker.verify(
                 &Restic::new(dest, session.locations),
                 id,
                 temp.path(),
                 &mut || {},
             )?;
-            Ok(temp)
+            Ok((temp, checkout))
         };
         match attempt() {
             Err(e) => errors.push(format!("{name}: {e:#}")),
-            Ok(temp) => {
-                fresh(temp.path())?;
-                clean::publish(temp.path(), &target)?;
-                let _ = temp.keep();
+            Ok((_temp, checkout)) => {
+                fresh(&checkout)?;
+                clean::publish(&checkout, &target)?;
                 finish_restore(parent, &path, &meta, &original).with_context(|| {
                     format!(
                         "checkout restored at {}; could not finish marker cleanup",

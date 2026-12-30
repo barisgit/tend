@@ -216,3 +216,18 @@ fn never_executes_local_config_or_discloses_credentials() {
         assert!(!p.join("marker").exists());
     }
 }
+
+#[test]
+fn refs_of_other_tools_are_refused_by_namespace_and_count() {
+    let root = fixture();
+    let p = root.path();
+    let commit = git(p, &["commit-tree", "HEAD^{tree}", "-m", "checkpoint"]);
+    git(p, &["update-ref", "refs/tool/checkpoints/1", &commit]);
+    git(p, &["update-ref", "refs/tool/checkpoints/2", "HEAD"]);
+    git(p, &["update-ref", "refs/other", "HEAD"]);
+    let error = inspect(p, false).expect_err("local-only refs");
+    assert_eq!(
+        error.to_string(),
+        "local refs outside branches and tags: refs/other (1), refs/tool (2)"
+    );
+}

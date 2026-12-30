@@ -1,5 +1,6 @@
 //! Inspect whole work trees, never following links. The fingerprint covers the same
-//! paths, types, permissions, bytes and symlink targets on both sides of a restore.
+//! paths, types, permissions, bytes and symlink targets on both sides of a restore, and the
+//! permissions of the work tree's own directory.
 //! Discarded paths stay out of it. Their names, types, sizes, times and inodes get a separate
 //! fingerprint to detect changes between selection and removal.
 use std::collections::BTreeSet;
@@ -20,6 +21,11 @@ pub(super) struct Measure {
     pub idle: Duration,
     /// Everything outside omitted subtrees, contents included when measured with contents.
     pub digest: String,
+    /// [`Self::digest`] without the directory itself, as version 1 markers recorded it.
+    pub digest_v1: String,
+    /// Metadata of the directory and everything outside omitted subtrees. Status times are in it,
+    /// so it changes with an extended attribute, which `digest` does not see.
+    pub metadata: String,
     /// Metadata of everything inside omitted subtrees.
     pub omitted: String,
 }
@@ -49,12 +55,14 @@ pub(super) fn measure(
     progress: &mut dyn FnMut(),
 ) -> Result<Measure> {
     let mut hash = Hasher::new();
+    let mut metadata = Hasher::new();
     let mut omitted = Hasher::new();
     let top = root.symlink_metadata()?;
     ensure!(
         top.is_dir() && top.uid() == rustix::process::geteuid().as_raw(),
         "not an owned directory"
     );
+    fingerprint(&mut metadata, Path::new(""), &top);
     let mut newest = SystemTime::UNIX_EPOCH;
     let mut bytes = 0;
     let mut logical = 0u64;
@@ -65,16 +73,7 @@ pub(super) fn measure(
             progress();
             let rel = path.strip_prefix(root)?;
             let meta = path.symlink_metadata()?;
-            ensure!(meta.dev() == top.dev(), "nested filesystem");
-            ensure!(meta.uid() == top.uid(), "mixed ownership");
-            ensure!(
-                path.file_name().is_none_or(|n| n != ".git") || rel == Path::new(".git"),
-                "nested repository"
-            );
-            ensure!(
-                path.extension().is_none_or(|s| s != "tend"),
-                "contains an archive marker"
-            );
+            ensure_plain(rel, &meta, &top)?;
             // Files, not directories: removing a build directory (tend's own cleanup)
             // changes its parent's mtime but is not work on the project.
             if !meta.is_dir() {
@@ -94,6 +93,7 @@ pub(super) fn measure(
                 }
                 continue;
             }
+            fingerprint(&mut metadata, rel, &meta);
             field(&mut hash, rel.as_os_str().as_encoded_bytes());
             // macOS gives a restored symlink umask-dependent permission bits.
             let mode = if meta.is_symlink() {
@@ -121,13 +121,32 @@ pub(super) fn measure(
         }
     }
     ensure!(found == omit.len(), "an omitted path is missing");
+    let digest_v1 = hash.finalize().to_hex().to_string();
+    hash.update(&top.mode().to_le_bytes());
     Ok(Measure {
         bytes,
         logical,
         idle: SystemTime::now().duration_since(newest).unwrap_or_default(),
         digest: hash.finalize().to_hex().to_string(),
+        digest_v1,
+        metadata: metadata.finalize().to_hex().to_string(),
         omitted: omitted.finalize().to_hex().to_string(),
     })
+}
+
+/// Refuses what neither an archive nor a discard may hold.
+fn ensure_plain(rel: &Path, meta: &fs::Metadata, top: &fs::Metadata) -> Result<()> {
+    ensure!(meta.dev() == top.dev(), "nested filesystem");
+    ensure!(meta.uid() == top.uid(), "mixed ownership");
+    ensure!(
+        rel.file_name().is_none_or(|n| n != ".git") || rel == Path::new(".git"),
+        "nested repository"
+    );
+    ensure!(
+        rel.extension().is_none_or(|s| s != "tend"),
+        "contains an archive marker"
+    );
+    Ok(())
 }
 
 fn discard_type_matches(path: &Path, meta: &fs::Metadata) -> bool {
@@ -138,7 +157,7 @@ fn discard_type_matches(path: &Path, meta: &fs::Metadata) -> bool {
     }
 }
 
-/// Metadata only: discarded contents can be large and are never read.
+/// Metadata only, so it is cheap for discarded contents, which can be large and are never read.
 fn fingerprint(hash: &mut Hasher, rel: &Path, meta: &fs::Metadata) {
     field(hash, rel.as_os_str().as_encoded_bytes());
     for value in [

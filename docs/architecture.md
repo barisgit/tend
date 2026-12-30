@@ -162,6 +162,13 @@ root may hold it.
   without waiting. Its attempt timestamp survives restarts. The watchdog sees entries visited,
   bytes hashed and restic progress. If cleanup holds the lock after a watchdog kill, the
   daemon retries the alert until it obtains the lock or a newer archive result supersedes it.
+- `tend archive PATH...` archives what the user names. The name is the consent, so it waives
+  `archive_after` and its age and nothing else; cleanup's 24 h guard on artifacts stays. It walks
+  only the named checkout. A refusal is an entry with its reason and size, and fails `--apply`,
+  unlike an inactive project the scheduled pass finds blocked. It leaves the `archive-error` record
+  alone: that is the scheduled pass's, and whoever named the project sees the outcome.
+- Refs outside branches, tags and `origin` block, named by namespace and count: origin cannot
+  vouch for them.
 - Preview checks tracking refs in an isolated Git view. Apply checks live origin tips twice.
   The newest file mtime in the tree, including Git metadata, sets the age; directory times
   are ignored because cleanup's deletions touch them, and this is not last access. Restore
@@ -192,10 +199,15 @@ root may hold it.
   archives, never inferred from an empty lookup, so a flaky backend keeps its checkpoint.
 - Archive backups use only `tend:archive`, never a `set:` tag. Normal forget cannot select them;
   prune preserves referenced packs. Per-tree, per-destination ID checkpoints let retries reuse
-  a copy after another target failed. No automatic archive expiry or snapshot deletion.
+  a copy after another target failed. They are bound to the tree's metadata, status times included,
+  because verification would not see that a copy lacks an extended attribute set since. One set
+  while the archive runs can still be lost. No automatic archive expiry or snapshot deletion.
 - Each copy is restored into private staging and reread with progress for the watchdog.
   A BLAKE3 fingerprint covers sorted relative names, modes, file contents and link targets of
-  the selection, not extended metadata; the marker lists the discarded artifacts. Persist a receipt
+  the selection and the checkout directory's own mode, not extended metadata, which restic keeps
+  but tend does not compare; the marker lists the discarded artifacts. The snapshot holds the
+  checkout directory itself. Version 1 markers point at snapshots of only what is in it, with a
+  digest to match; they stay restorable, with mode 0700 for the directory. Persist a receipt
   and a sibling marker before the no-replace rename into the receipt. Check the held tree and
   open files again before descriptor-relative removal. Never feed an interrupted checkout to
   cleanup recovery: surface it for inspection; only abandoned verification scratch is disposable.

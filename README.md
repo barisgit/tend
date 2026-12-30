@@ -13,7 +13,7 @@ from the daemon. Design and its reasons:
 | `tend check-config` | Validates `config.star`; missing roots, secrets and repositories are warnings |
 | `tend init <dest>` | Runs `restic init` for a local-path destination |
 | `tend backup [SET] [--dest NAME]` | Walks the set's roots, writes the exact exclude file, runs one restic backup per destination, then forget; exit 0 complete, 3 incomplete, 1 failed, 75 a destination skipped because the daemon is working on it, 130 interrupted |
-| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, next run and failures; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
+| `tend status [--excluded] [--included]` | Per (set, destination): state, last complete backup, next backup, forget; per destination: prune and check ages and when each runs next or what holds it (waits for backups, paused while damaged), check bucket, the last drill's result and age, `damaged`; each cleanup command's last run, failures and backoff; whether the daemon runs; what needs you. `--excluded` lists the largest excluded paths, `--included` the folders holding the most backed-up bytes |
 | `tend usage [--measure]` | Where the disk space goes: the biggest directories and what grew within the last week, from the daemon's last measurement or, with `--measure`, a new one ([below](#where-the-disk-space-goes)). Exit 1 when `usage(...)` is not declared or measuring failed, 75 when another measurement runs |
 | `tend browse [DIR] [--recorded]` | One level of a directory (default: home) with sizes, growth and what cannot be removed. Directories missing from the last measurement are measured now; `--recorded` shows only the measurement, at once |
 | `tend remove PATH... --dry-run` | What removing each path would mean, and a token for it; with `--token TOKEN...` it moves them into tend's hold ([below](#remove-files-by-hand)). Exit 1 when a path was not removed, 75 when a cleanup runs |
@@ -47,7 +47,7 @@ it restic cannot open the repository.
 ## Try it
 
 This backs up one real project into a scratch repository under `/tmp` and plans a cleanup of
-`~/code`. It reads your files and writes only to `/tmp/tend-try`.
+`~/code`. The alias and exports below apply only in this shell. Keep it open for the daemon trial.
 
 ```sh
 cargo build --release
@@ -359,12 +359,18 @@ the same conditions under "needs you":
 | `command-error` | A `mode = "delete"` command failed or timed out two runs in a row (cleared by its next successful run), or its `due` failed two passes in a row (cleared when it evaluates) |
 | `low-disk` | Free space is still below 50 GiB after a cleanup pass ran under low disk. With `usage(...)` it names up to three directories that grew, as of the last measurement |
 
-Try it in the foreground against the scratch repository, with `every = "2m"` on the `scratch`
-destination:
+In the shell from [Try it](#try-it), set `every = "2m"` on the `scratch` destination in
+`/tmp/tend-try/config.star`, then run:
 
 ```sh
 tend daemon                  # Ctrl-C stops it; workers end their task as interrupted
-tend status                  # from a second shell: next backup, forget/prune/check ages
+```
+
+In a second shell at the checkout root, point status at the same scratch state and config:
+
+```sh
+export XDG_STATE_HOME=/tmp/tend-try/state RESTIC_CACHE_DIR=/tmp/tend-try/cache
+./target/release/tend --config /tmp/tend-try/config.star status
 ```
 
 Remove `/tmp/tend-try` when done.
@@ -421,7 +427,7 @@ launchctl bootout gui/$(id -u)/tend.daemon             # stop and unload
 ## Develop
 
 ```sh
-just setup   # hook, prerequisites (cargo, just, restic >= 0.19.1, git), crates
+just setup   # hook, prerequisites (cargo, just, restic >= 0.19.1, git, ps, lsof), crates
 just ci      # formatting, Clippy, quality baseline, tests; GitHub Actions runs it on Linux
 ```
 

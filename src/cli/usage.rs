@@ -75,17 +75,6 @@ struct Failed<'a> {
 }
 
 pub fn run(
-    locations: &Locations,
-    state: &StateDir,
-    measure: bool,
-    json: bool,
-) -> anyhow::Result<ExitCode> {
-    super::with_config(locations, "usage", json, |config| {
-        show(config, locations, state, measure, json)
-    })
-}
-
-fn show(
     config: &Config,
     locations: &Locations,
     state: &StateDir,

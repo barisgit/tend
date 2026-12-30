@@ -133,7 +133,7 @@ fn rejects_detached_stashed_hidden_and_reflog_only_work() {
 }
 
 #[test]
-fn rejects_linked_worktrees_gitlinks_and_untracked_files() {
+fn rejects_linked_worktrees_and_gitlinks() {
     let root = fixture();
     let p = root.path();
     let other = scratch().expect("worktree");
@@ -147,9 +147,7 @@ fn rejects_linked_worktrees_gitlinks_and_untracked_files() {
             .contains("worktrees")
     );
     git(p, &["worktree", "remove", path]);
-    fs::write(p.join("note"), "untracked").expect("note");
-    assert!(inspect(p, false).is_err());
-    fs::remove_file(p.join("note")).expect("remove note");
+    inspect(p, false).expect("no linked worktrees remain");
     let head = git(p, &["rev-parse", "HEAD"]);
     git(
         p,

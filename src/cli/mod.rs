@@ -354,48 +354,50 @@ pub fn run(cli: Cli) -> ExitCode {
     let state = StateDir::new(locations.state_dir.clone());
     let result = match command {
         Command::Archive { apply, json, .. } => with_config(&locations, "archive", json, |c| {
-            archive::run(c, &locations, &state, apply, json)
+            Ok(archive::run(c, &locations, &state, apply, json))
         }),
         Command::Restore { marker, json } => with_config(&locations, "restore", json, |c| {
-            archive::restore(c, &locations, &state, &marker, json)
+            Ok(archive::restore(c, &locations, &state, &marker, json))
         }),
         Command::CheckConfig { json } => Ok(check_config::run(&locations, json)),
-        Command::Init { destination, json } => {
-            load(&locations).and_then(|c| backup::init(&c, &locations, &destination, json))
-        }
-        Command::Backup { set, dest, json } => load(&locations).and_then(|c| {
-            backup::run(
-                &c,
-                &locations,
-                &state,
-                set.as_deref(),
-                dest.as_deref(),
-                json,
-            )
+        Command::Init { destination, json } => with_config(&locations, "init", json, |c| {
+            backup::init(c, &locations, &destination, json)
+        }),
+        Command::Backup { set, dest, json } => with_config(&locations, "backup", json, |c| {
+            backup::run(c, &locations, &state, set.as_deref(), dest.as_deref(), json)
         }),
         Command::Status {
             excluded,
             included,
             json,
-        } => load(&locations).and_then(|c| {
+        } => with_config(&locations, "status", json, |c| {
             let lists = status::Lists { excluded, included };
-            status::run(&c, &locations, &state, lists, json)
+            status::run(c, &locations, &state, lists, json)
         }),
-        Command::Usage { measure, json } => usage::run(&locations, &state, measure, json),
+        Command::Usage { measure, json } => with_config(&locations, "usage", json, |c| {
+            Ok(usage::run(c, &locations, &state, measure, json))
+        }),
         Command::Browse {
             dir,
             recorded,
             json,
         } => with_config(&locations, "browse", json, |c| {
-            browse::run(c, &locations, &state, dir.as_deref(), recorded, json)
+            Ok(browse::run(
+                c,
+                &locations,
+                &state,
+                dir.as_deref(),
+                recorded,
+                json,
+            ))
         }),
         Command::Remove(args) => with_config(&locations, "remove", args.json, |c| {
-            remove::remove(c, &locations, &state, &args)
+            Ok(remove::remove(c, &locations, &state, &args))
         }),
         Command::Removed(args) => Ok(remove::removed(&locations, &state, &args)),
-        Command::Check { destination, json } => {
-            load(&locations).and_then(|c| check::run(&c, &locations, &state, &destination, json))
-        }
+        Command::Check { destination, json } => with_config(&locations, "check", json, |c| {
+            check::run(c, &locations, &state, &destination, json)
+        }),
         Command::Daemon { poll, stall } => daemon::run(&locations, &state, poll, stall),
         Command::Internal(command) => run_internal(command, &locations, &state),
         Command::Agent(AgentCommand::Print { program }) => Ok(agent::print(&locations, &program)),
@@ -404,9 +406,9 @@ pub fn run(cli: Cli) -> ExitCode {
             dry_run,
             all,
             json,
-        } => load(&locations).and_then(|c| {
+        } => with_config(&locations, "clean", json, |c| {
             let flags = clean::Flags { dry_run, all, json };
-            clean::run(&c, &locations, &state, rule.as_deref(), flags)
+            clean::run(c, &locations, &state, rule.as_deref(), flags)
         }),
     };
     result.unwrap_or_else(|e| {
@@ -445,18 +447,18 @@ fn with_config(
     locations: &Locations,
     command: &str,
     json: bool,
-    run: impl FnOnce(&Config) -> ExitCode,
+    run: impl FnOnce(&Config) -> anyhow::Result<ExitCode>,
 ) -> anyhow::Result<ExitCode> {
     if !json {
-        return load(locations).map(|config| run(&config));
+        return load(locations).and_then(|config| run(&config));
     }
-    Ok(match config::load(locations) {
+    match config::load(locations) {
         Ok(config) => run(&config),
         Err(errors) => {
             output::print_json(command, false, &errors, ());
-            ExitCode::FAILURE
+            Ok(ExitCode::FAILURE)
         }
-    })
+    }
 }
 
 /// Loads the config for commands that need a valid one; errors go to stderr.
